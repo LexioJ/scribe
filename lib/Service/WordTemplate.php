@@ -121,7 +121,8 @@ class WordTemplate {
     private function parse(string $content): DOMDocument {
         $xml = new DOMDocument();
         // Word never writes a DOCTYPE; one could pull in other files
-        if (stripos($content, '<!DOCTYPE') !== false || !@$xml->loadXML($content, LIBXML_NONET)) {
+        // The second look finds it in other encodings, where the first one sees no such word.
+        if (stripos($content, '<!DOCTYPE') !== false || !@$xml->loadXML($content, LIBXML_NONET) || $xml->doctype !== null) {
             throw new InvalidArgumentException('The document is damaged');
         }
         return $xml;

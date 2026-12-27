@@ -47,6 +47,8 @@ foreach ([
     'somebody who writes an unknown kind' => ['writing' => [['kind' => 'secret'] + $state['writing'][0]]],
     'somebody without an id' => ['writing' => [['id' => ''] + $state['writing'][0]]],
     'a beat that is no number' => ['writing' => [['beat' => 'x'] + $state['writing'][0]]],
+    'a message that is only text' => ['sent' => ['now']],
+    'more than any meeting needs' => ['suggestions' => array_fill(0, 1000, ['text' => str_repeat('x', 4000)] + $note)],
     'more people than any call has' => ['writing' => array_fill(0, 200, $state['writing'][0])],
 ] as $what => $broken) {
     check("refuses $what", null, NotesState::clean($broken));

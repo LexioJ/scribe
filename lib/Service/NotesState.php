@@ -19,6 +19,8 @@ class NotesState {
     private const MAX_NAME = 255;
     private const MAX_ID = 40;
     private const MAX_WRITING = 100;
+    /** All of it. Long meetings need about 100 kB. */
+    private const MAX_BYTES = 2_000_000;
 
     /** @return array{suggestions: list<array>, handled: list<list<array>>, sent: list<array{now: array, then: array}>, changes: list<string>, isLate: bool, writing: list<array>}|null null if it is something else */
     public static function clean(mixed $state): ?array {
@@ -33,7 +35,7 @@ class NotesState {
             'isLate' => is_bool($state['isLate'] ?? false) ? $state['isLate'] ?? false : null,
             'writing' => is_array($state['writing'] ?? []) && count($state['writing'] ?? []) <= self::MAX_WRITING ? self::cleanList($state['writing'] ?? [], self::cleanWriting(...)) : null,
         ];
-        return in_array(null, $clean, true) ? null : $clean;
+        return in_array(null, $clean, true) || strlen(json_encode($clean, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE)) > self::MAX_BYTES ? null : $clean;
     }
 
     private static function cleanList(mixed $list, callable $clean): ?array {
@@ -51,6 +53,9 @@ class NotesState {
 
     /** A note as it stands in the document, and as it was sent */
     private static function cleanMessage(mixed $message): ?array {
+        if (!is_array($message)) {
+            return null;
+        }
         $now = self::cleanNote($message['now'] ?? null);
         $then = self::cleanNote($message['then'] ?? null);
         return $now === null || $then === null ? null : ['now' => $now, 'then' => $then];

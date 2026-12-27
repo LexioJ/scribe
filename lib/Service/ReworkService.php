@@ -61,10 +61,18 @@ class ReworkService {
         return $this->mapper->insert($recording);
     }
 
-    public function addSound(Recording $recording, int $number, string $data): void {
+    /** @return bool false if the recording would become larger than allowed */
+    public function addSound(Recording $recording, int $number, string $data, int $maxBytes): bool {
+        // Until start() the details only hold the size
+        $bytes = ($recording->getDetails() === null ? 0 : $recording->readDetails()['bytes'] ?? 0) + strlen($data);
+        if ($bytes > $maxBytes) {
+            return false;
+        }
         $this->storage->addChunk($recording->getId(), $number, $data);
+        $recording->setDetails(json_encode(['bytes' => $bytes], JSON_THROW_ON_ERROR));
         $recording->setUpdated($this->time->getTime());
         $this->mapper->update($recording);
+        return true;
     }
 
     public function copySound(Recording $recording, File $source): void {

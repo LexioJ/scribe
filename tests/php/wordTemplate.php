@@ -83,5 +83,14 @@ foreach (['de' => ['Zusammenfassung', 'Beschlüsse', 'Aufgaben', 'Offene Punkte'
 
 refused('kein Zip', 'refuses other files');
 refused(docx('<!DOCTYPE x [<!ENTITY a SYSTEM "file:///etc/passwd">]><x>&a;</x>'), 'refuses a DOCTYPE');
+$wide = docx(p('a'));
+file_put_contents($path = tempnam(sys_get_temp_dir(), 'test'), $wide);
+$zip = new ZipArchive();
+$zip->open($path);
+$zip->addFromString('word/document.xml', mb_convert_encoding('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>', 'UTF-16', 'UTF-8'));
+$zip->close();
+$wide = (string)file_get_contents($path);
+unlink($path);
+refused($wide, 'refuses a DOCTYPE in another encoding');
 refused(docx(p('a'), ['word/vbaProject.bin' => '']), 'refuses macros');
 echo "All good\n";

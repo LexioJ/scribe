@@ -503,21 +503,6 @@ export function safeLocalStorageGet(key, type = 'text') {
 }
 
 /**
- * Strip HTML tags from text (fallback for any HTML content)
- * @param {string} html - HTML string
- * @returns {string} Plain text
- */
-export function stripHTML(html) {
-    if (typeof html !== 'string') {
-        return ''
-    }
-
-    const div = document.createElement('div')
-    div.innerHTML = html
-    return div.textContent || div.innerText || ''
-}
-
-/**
  * Validate and sanitize a string from localStorage
  * localStorage data is considered untrusted
  *

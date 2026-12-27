@@ -25,6 +25,10 @@ class RecordingController extends Controller {
     private const MAX_FILE_BYTES = 2_000_000_000;
     /** More than 24 hours */
     private const MAX_CHUNKS = 10_000;
+    /** At the same time. The sound does not count towards the quota of a user, so it needs a limit of its own. */
+    private const MAX_RECORDINGS = 20;
+    /** A transcript of 24 hours has about 1 MB */
+    private const MAX_TRANSCRIPT_BYTES = 20_000_000;
 
     public function __construct(
         IRequest $request,
@@ -42,6 +46,10 @@ class RecordingController extends Controller {
         if (!$this->speech->isReady()) {
             return new JSONResponse([], 409);
         }
+        $open = array_filter($this->mapper->findByUser((string)$this->userId), fn (Recording $recording): bool => $recording->getStatus() !== Recording::FAILED);
+        if (count($open) >= self::MAX_RECORDINGS) {
+            return new JSONResponse([], 429);
+        }
         return new JSONResponse(['id' => $this->rework->create((string)$this->userId)->getId()], 201);
     }
 
@@ -55,8 +63,7 @@ class RecordingController extends Controller {
         if ($number < 0 || $number >= self::MAX_CHUNKS || !is_string($data) || $data === '' || strlen($data) > self::MAX_CHUNK_BYTES) {
             return new JSONResponse([], 400);
         }
-        $this->rework->addSound($recording, $number, $data);
-        return new JSONResponse([]);
+        return new JSONResponse([], $this->rework->addSound($recording, $number, $data, self::MAX_FILE_BYTES) ? 200 : 413);
     }
 
     /** Use a recording from the user's files instead of sending its sound */
@@ -104,6 +111,9 @@ class RecordingController extends Controller {
         $file = $this->rootFolder->getUserFolder((string)$this->userId)->getFirstNodeById($fileId);
         if ($recording === null || !$file instanceof File) {
             return new JSONResponse([], 404);
+        }
+        if ($file->getMimeType() !== 'text/markdown' || $file->getSize() > self::MAX_TRANSCRIPT_BYTES) {
+            return new JSONResponse([], 400);
         }
         $names = [];
         foreach ($turns as $turn) {

@@ -35,7 +35,17 @@ class ModelService {
 				'generation_config.json',
 				'preprocessor_config.json',
 			],
-			'revision' => 'main',
+			// One fixed version: browsers run what is in these files, so nobody may exchange them later
+			'revision' => '64da57285918e20ea79ea5c88eed7197933abaa8',
+			'sha256' => [
+				'onnx/decoder_model_merged_quantized.onnx' => 'a6beb6baabb66f00b6a686d828c95ffca6146d51900cbad0266cad38f64cf861',
+				'onnx/encoder_model_quantized.onnx' => '3e345e977b55620a37c0c2b2af0644e019afdfad562dcf71eb929bb7274285f9',
+				'tokenizer.json' => '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566',
+				'config.json' => 'd1d347fdb422e6347c2f843a90d375aa67ea3f4b3e20d2c3075f9a9f6243685b',
+				'tokenizer_config.json' => '2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce',
+				'generation_config.json' => '3bba359e33fdd6dc1c10f71846a477d339b0242f462f70ea1dd73274caa38d05',
+				'preprocessor_config.json' => 'a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d',
+			],
 			'size' => 80000000,
 		],
 	];
@@ -198,7 +208,7 @@ class ModelService {
 					'url' => $url,
 				]);
 
-				// Check if file already exists and matches expected size
+				// Keep a file that is there already and unchanged
 				try {
 					// Handle subdirectories in filename (e.g., 'onnx/model.onnx')
 					if (strpos($filename, '/') !== false) {
@@ -211,8 +221,7 @@ class ModelService {
 					}
 					$fileSize = $existingFile->getSize();
 
-					// Only re-download if file is suspiciously small (< 1KB)
-					if ($fileSize > 1024) {
+					if (hash('sha256', $existingFile->getContent()) === $metadata['sha256'][$filename]) {
 						$this->logger->info('[Scribe] File already exists, skipping', [
 							'modelId' => $modelId,
 							'file' => $filename,
@@ -241,6 +250,10 @@ class ModelService {
 						'progress' => ($currentFileIndex + $fileProgress / 100 - 1) / $totalFiles * 100,
 					]);
 				} : null);
+
+				if (hash('sha256', $content) !== $metadata['sha256'][$filename]) {
+					throw new RuntimeException(sprintf('%s is not the expected file', $filename));
+				}
 
 				// Write file to storage
 				$fileSize = strlen($content);
