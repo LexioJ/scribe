@@ -38,10 +38,10 @@
 ![Start page](docs/images/start.png)
 
 - **Meeting**: Several people speak, and the transcript shows who said what
-- **Dictation**: Only you speak, and the text writes itself
+- **Dictation**: Only you speak, and the text writes itself. Continue a finished one whenever you like
 - **Read along**: Large text for lectures and for people who are hard of hearing. It tells whether nobody speaks or the text is only late. Only what you keep is saved
 
-Record the microphone, a browser tab, a video call, or both together. You can keep the audio, too, or record audio only. Pause whenever you like.
+Record the microphone, a browser tab, a video call, or both together. You can keep the audio, too, or record audio only. Pause whenever you like. A small meter shows whether the microphone hears you well.
 
 **Already have a recording?** Turn an audio or video file into a transcript with names and minutes, from your device or from Files. This needs a speech service, see [More Accurate Text Afterwards](#-more-accurate-text-afterwards-optional)
 

@@ -131,7 +131,7 @@ const MOMENT = /^([^–]*\p{Nd}{1,2}[:.]\p{Nd}{2}[^–]*?)(?: – .*)?$/u
  * Nothing happens if the user changed that line.
  *
  * @param {string|null} started as it stands there; null for a transcript that went on, which may have an end already
- * @param {string} ended
+ * @param {string|((written: string) => string)} ended a function gets what stands there
  */
 export function writeEnd(editor, started, ended) {
     const { tr, doc } = editor.state
@@ -139,7 +139,7 @@ export function writeEnd(editor, started, ended) {
     const written = line?.text.trim().slice(PREFIX.length)
     const start = started === null ? written?.match(MOMENT)?.[1] : started
     if (!start || (started !== null && written !== started)) return
-    if (replaceInBlock(tr, line, written, `${start} – ${ended}`)) dispatch(editor, tr)
+    if (replaceInBlock(tr, line, written, `${start} – ${typeof ended === 'function' ? ended(written) : ended}`)) dispatch(editor, tr)
 }
 
 /** @param {string|null} heading name shown above the section, null for text only */

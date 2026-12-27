@@ -105,10 +105,11 @@ class RecordingController extends Controller {
      * @param list<array{start: float, end: float, text: string}> $live What was recognized while recording
      * @param bool $isEdited Whether someone changed the text while recording
      * @param array<string, string> $accounts User ID for names of people with an account
+     * @param int $tail So many paragraphs at the end belong to this recording, 0 for the whole transcript
      * @param string|null $source File name of a recording made elsewhere; there is no live text then
      */
     #[NoAdminRequired]
-    public function finish(int $id, int $fileId, int $chunks, array $turns, array $live, bool $hasHeadings, bool $isEdited, string $language, array $accounts = [], ?string $source = null): JSONResponse {
+    public function finish(int $id, int $fileId, int $chunks, array $turns, array $live, bool $hasHeadings, bool $isEdited, string $language, array $accounts = [], int $tail = 0, ?string $source = null): JSONResponse {
         $recording = $this->find($id, Recording::RECORDING);
         $file = $this->rootFolder->getUserFolder((string)$this->userId)->getFirstNodeById($fileId);
         if ($recording === null || !$file instanceof File) {
@@ -135,6 +136,7 @@ class RecordingController extends Controller {
             'live' => $pieces,
             'hasHeadings' => $hasHeadings,
             'isEdited' => $isEdited,
+            'tail' => max(0, $tail),
             'language' => preg_match('/^[a-z]{2,3}$/', $language) ? $language : 'en',
             // Speech servers look at the extension
             'extension' => $source === null ? 'webm' : $this->extension($source),

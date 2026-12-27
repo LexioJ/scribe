@@ -629,7 +629,13 @@
         "“{title}” is open in another window or at somebody else. Try again when it is closed.": "„{title}“ ist noch in einem anderen Fenster oder bei jemand anderem geöffnet. Versuchen Sie es noch einmal, sobald sie geschlossen ist.",
         "“{words}” could not be found in the conversation.": "„{words}“ war im Gespräch nicht zu finden.",
         "“{words}” is written in the letters of another script.": "„{words}“ enthält Zeichen einer anderen Schrift.",
-        "“{wrong}” replaced with “{right}”. Places: {count}": "„{wrong}“ durch „{right}“ ersetzt. Stellen: {count}"
+        "“{wrong}” replaced with “{right}”. Places: {count}": "„{wrong}“ durch „{right}“ ersetzt. Stellen: {count}",
+        "Too quiet": "Zu leise",
+        "Too loud": "Zu laut",
+        "Good volume": "Gut zu hören",
+        "Move closer to the microphone or speak a little louder.": "Gehen Sie näher ans Mikrofon oder sprechen Sie etwas lauter.",
+        "Move away from the microphone a little or speak more quietly.": "Gehen Sie etwas weiter weg vom Mikrofon oder sprechen Sie leiser.",
+        "Continue dictating": "Weiter diktieren"
     },
     "pluralForm": "nplurals=2; plural=(n != 1);"
 }

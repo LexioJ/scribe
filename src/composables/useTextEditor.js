@@ -52,6 +52,7 @@ export function useTextEditor() {
     let brokenTiptap = null
     let hasWarnedNoTiptap = false
     let untouchedHtml = ''
+    let isPart = false // `segments` are only what was dictated after the rest was finished
 
     /**
      * Recursively walk a Vue 2 component's $children tree (as exposed via the
@@ -210,6 +211,7 @@ export function useTextEditor() {
 
     async function initEditor({ fileId, container, readOnly = false, title = null, documentFormat = 'dialogue', isExisting = false }) {
         format = documentFormat
+        isPart = false
         editorContainer.value = container
         segments = []
         tiptapEditor = null
@@ -294,6 +296,23 @@ export function useTextEditor() {
         }
     }
 
+    /** A dictation goes on: from now on write below what is there, which stays as it is */
+    function beginPart() {
+        format = 'plain'
+        segments = []
+        startedAt = null
+        isPart = true
+    }
+
+    /** How many paragraphs at the end of the document were dictated since beginPart(), 0 for everything */
+    const countPart = () => isPart ? groupSections(segments).length : 0
+
+    /** Somebody may have shared it for reading only */
+    function isChangeable() {
+        findCurrentTiptap()
+        return Boolean(tiptapEditor) && tiptapEditor.isEditable !== false
+    }
+
     /**
      * Write a finalized segment at the end of the transcript.
      *
@@ -354,7 +373,7 @@ export function useTextEditor() {
 
     /** The timer leaves out pauses, so the end cannot be calculated later */
     function markEnd(date = new Date()) {
-        editDocument(() => writeEnd(tiptapEditor, startedAt, date.toLocaleTimeString()))
+        editDocument(() => writeEnd(tiptapEditor, startedAt, line => isPart && !line.includes(date.toLocaleDateString()) ? date.toLocaleString() : date.toLocaleTimeString()))
     }
 
     /** Who said what in the open transcript, whoever wrote it */
@@ -446,7 +465,9 @@ export function useTextEditor() {
         findCurrentTiptap()
         if (!tiptapEditor?.state?.doc) return true // cannot tell
         const words = (texts) => texts.map(({ text }) => text).join(' ').split(/\s+/).filter(Boolean).join(' ')
-        return words(listSpoken(tiptapEditor.state.doc)) !== words(groupSections(segments))
+        const spoken = listSpoken(tiptapEditor.state.doc).filter(({ text }) => !isPart || text.trim())
+        // What stands above belongs to the user, and is not replaced
+        return words(isPart ? spoken.slice(-countPart()) : spoken) !== words(groupSections(segments))
     }
 
     /**
@@ -512,6 +533,9 @@ export function useTextEditor() {
         editor,
         isEditorReady,
         initEditor,
+        beginPart,
+        countPart,
+        isChangeable,
         insertFinalizedSegment,
         refreshSpeakers,
         getContent,

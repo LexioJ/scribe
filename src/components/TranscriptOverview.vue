@@ -104,6 +104,7 @@ import PencilIcon from 'vue-material-design-icons/PencilOutline.vue'
 import PersonAvatar from './PersonAvatar.vue'
 import PersonForm from './PersonForm.vue'
 import { isSamePerson, isUnnamed, listChoices, sectionAt, summarize } from '../utils/overview.js'
+import { withPrimary } from '../utils/personColors.js'
 import { shorten } from '../utils/shorten.js'
 import { formatTimestamp, personKey } from '../utils/transcriptDocument.js'
 import { offerUndo, tellError } from '../utils/tell.js'
@@ -139,7 +140,8 @@ const COLORS = {
 	dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
 }
 const isDark = useIsDarkTheme()
-const color = (key) => COLORS[isDark.value ? 'dark' : 'light'][colorIndex.get(key)] ?? 'var(--color-text-maxcontrast)'
+const palette = computed(() => withPrimary(COLORS[isDark.value ? 'dark' : 'light']))
+const color = (key) => palette.value[colorIndex.get(key)] ?? 'var(--color-text-maxcontrast)'
 /** Everyone keeps their color when others are joined */
 const colorIndex = new Map()
 

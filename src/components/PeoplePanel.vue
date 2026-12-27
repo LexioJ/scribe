@@ -48,7 +48,7 @@
                         @click="person.isNew ? ask(person) : canChoose && $emit('select', person.id)">
                         <span
                             class="person__avatar"
-                            :style="{ background: person.color, '--ring': person.id === activeId ? `${Math.round(level * 16)}px` : '0px' }"
+                            :style="{ background: person.color, color: person.color === PRIMARY ? 'var(--color-primary-element-text)' : undefined, '--ring': person.id === activeId ? `${Math.round(level * 16)}px` : '0px' }"
                             aria-hidden="true">
                             <PersonAvatar v-if="person.assignedUser" :name="person.name" :user-id="person.assignedUser.id" :size="36" />
                             <template v-else>{{ person.isNew ? '?' : initials(person.name) }}</template>
@@ -81,6 +81,7 @@ import PencilIcon from 'vue-material-design-icons/Pencil.vue'
 import PlusIcon from 'vue-material-design-icons/Plus.vue'
 import PersonAvatar from './PersonAvatar.vue'
 import PersonForm from './PersonForm.vue'
+import { PRIMARY } from '../utils/personColors.js'
 import { personKey } from '../utils/transcriptDocument.js'
 
 const props = defineProps({

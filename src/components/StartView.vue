@@ -65,7 +65,6 @@
 
 <script setup>
 import { computed, reactive, watch } from 'vue'
-import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton } from '@nextcloud/vue'
 import AccountGroupIcon from 'vue-material-design-icons/AccountGroupOutline.vue'
@@ -74,6 +73,7 @@ import UploadIcon from 'vue-material-design-icons/FileUploadOutline.vue'
 import MicrophoneIcon from 'vue-material-design-icons/MicrophoneOutline.vue'
 import { Purpose, purposeLabel } from '../utils/purposes.js'
 import { LANGUAGE_CODES, languageName } from '../utils/languages.js'
+import { readStartChoice, rememberStartChoice, soundToKeep } from '../utils/startChoice.js'
 
 defineProps({
     /** Only with a service that turns recordings into text */
@@ -83,7 +83,6 @@ defineProps({
 })
 const emit = defineEmits(['start', 'import'])
 
-const STORAGE_KEY = 'scribe_start_options'
 const canShareTab = typeof navigator.mediaDevices?.getDisplayMedia === 'function'
 
 const cards = computed(() => [
@@ -112,36 +111,12 @@ const languages = LANGUAGE_CODES
     .map(code => ({ code, name: languageName(code) }))
     .sort((a, b) => a.name.localeCompare(b.name))
 
-const choice = reactive({ source: 'microphone', keep: 'text', language: defaultLanguage(), ...storedChoice() })
+const choice = reactive(readStartChoice())
 if (!canShareTab) choice.source = 'microphone'
-watch(choice, () => {
-    try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...choice, defaultLanguage: defaultLanguage() }))
-    } catch { /* private mode: simply not remembered */ }
-})
-
-function defaultLanguage() {
-    const code = (loadState('scribe', 'config', {}).language || 'en').toLowerCase().split(/[-_]/)[0]
-    return LANGUAGE_CODES.includes(code) ? code : 'en'
-}
-
-function storedChoice() {
-    try {
-        const stored = JSON.parse(localStorage.getItem(STORAGE_KEY)) ?? {}
-        const valid = {}
-        if (['microphone', 'tab', 'both'].includes(stored.source)) valid.source = stored.source
-        if (['text', 'text-audio', 'audio'].includes(stored.keep)) valid.keep = stored.keep
-        // Changing the default in the settings overrides the last choice made here
-        if (LANGUAGE_CODES.includes(stored.language) && stored.defaultLanguage === defaultLanguage()) valid.language = stored.language
-        return valid
-    } catch {
-        return {}
-    }
-}
+watch(choice, () => rememberStartChoice(choice))
 
 function start(purpose) {
-    // Captions and dictation are about text; "audio only" makes sense for meetings
-    const keep = purpose !== Purpose.MEETING && choice.keep === 'audio' ? 'text-audio' : choice.keep
+    const keep = soundToKeep(purpose, choice.keep)
     emit('start', { purpose, ...choice, keep })
 }
 </script>

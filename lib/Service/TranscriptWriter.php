@@ -262,13 +262,36 @@ class TranscriptWriter {
         return [substr($content, 0, $start), substr($content, $start)];
     }
 
-    /** Whether the spoken text changed; a new title does not count */
-    public function hashBody(string $content): string {
-        return hash('sha256', trim($this->split($content)[1]));
+    /**
+     * Separate the last paragraphs from everything above.
+     *
+     * @param int $paragraphs 0 for the whole spoken text
+     * @return array{string, string} Both parts joined are the whole content
+     */
+    private function splitEnd(string $content, int $paragraphs): array {
+        [$header, $body] = $this->split($content);
+        if ($paragraphs === 0) {
+            return [$header, $body];
+        }
+        preg_match_all('/\S.*?(?=\s*\n[ \t]*\n|\s*\z)/s', $body, $found, PREG_OFFSET_CAPTURE);
+        $start = $found[0][max(0, count($found[0]) - $paragraphs)][1] ?? 0;
+        return [$header . substr($body, 0, $start), substr($body, $start)];
     }
 
-    public function replaceBody(string $content, string $body): string {
-        $header = rtrim($this->split($content)[0]);
+    /** Whether these paragraphs are what was recognized, whatever the punctuation and markup */
+    public function endsWith(string $content, int $paragraphs, array $texts): bool {
+        $letters = fn (string $text): string => mb_strtolower(preg_replace('/[^\p{L}\p{N}]+/u', '', html_entity_decode($text)) ?? '');
+        $spoken = $letters(implode(' ', $texts));
+        return $spoken !== '' && $letters($this->splitEnd($content, $paragraphs)[1]) === $spoken;
+    }
+
+    /** Whether the spoken text changed; a new title does not count */
+    public function hashBody(string $content, int $paragraphs = 0): string {
+        return hash('sha256', trim($this->splitEnd($content, $paragraphs)[1]));
+    }
+
+    public function replaceBody(string $content, string $body, int $paragraphs = 0): string {
+        $header = rtrim($this->splitEnd($content, $paragraphs)[0]);
         return ($header === '' ? '' : $header . "\n\n") . $body . "\n";
     }
 

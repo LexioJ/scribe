@@ -30,7 +30,13 @@
                     <template #icon><ShareIcon :size="20" /></template>
                     {{ t('scribe', 'Share') }}
                 </NcButton>
-                <NcButton v-if="file" variant="secondary" @click="$emit('minutes')">
+                <!-- A dictation has nobody who decides something, so minutes make no sense, but there may be more to say -->
+                <NcButton v-if="file && isDictation" variant="secondary" :disabled="!canCorrect" @click="$emit('go-on')">
+                    <template #icon><MicrophoneIcon :size="20" /></template>
+                    {{ t('scribe', 'Continue dictating') }}
+                </NcButton>
+                <!-- Until the text is there nobody knows which one it will be. The place stays, so that nothing moves. -->
+                <NcButton v-else-if="file" variant="secondary" :class="{ 'result__later': isDictation === null }" @click="$emit('minutes')">
                     <template #icon><MinutesIcon :size="20" /></template>
                     {{ t('scribe', 'Create minutes') }}
                 </NcButton>
@@ -67,6 +73,7 @@ import CheckIcon from 'vue-material-design-icons/Check.vue'
 import CopyIcon from 'vue-material-design-icons/ContentCopy.vue'
 import MinutesIcon from 'vue-material-design-icons/FileDocumentEditOutline.vue'
 import FolderIcon from 'vue-material-design-icons/FolderOutline.vue'
+import MicrophoneIcon from 'vue-material-design-icons/MicrophoneOutline.vue'
 import PlayIcon from 'vue-material-design-icons/Play.vue'
 import CorrectIcon from 'vue-material-design-icons/Spellcheck.vue'
 import PersonIcon from 'vue-material-design-icons/AccountEditOutline.vue'
@@ -85,12 +92,14 @@ const props = defineProps({
     isNew: { type: Boolean, default: false },
     /** Not while the more accurate text is on its way: a changed transcript is not replaced */
     canCorrect: { type: Boolean, default: true },
+    /** Text without names; null: not known yet */
+    isDictation: { type: Boolean, default: false },
     /** The text says who has said what */
     hasPeople: { type: Boolean, default: false },
     /** The administrators allow it to this user */
     canShare: { type: Boolean, default: false },
 })
-defineEmits(['rename', 'share', 'minutes', 'correct', 'person', 'copy', 'new'])
+defineEmits(['rename', 'share', 'minutes', 'go-on', 'correct', 'person', 'copy', 'new'])
 
 const draft = ref(props.title)
 watch(() => props.title, (title) => { draft.value = title })
@@ -123,6 +132,9 @@ const emptyText = computed(() => props.audioFailed
     margin: 2px 0 0;
     font-size: 20px;
     font-weight: 600;
+}
+.result__later {
+    visibility: hidden;
 }
 .result__actions {
     display: flex;

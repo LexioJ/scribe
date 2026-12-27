@@ -26,7 +26,7 @@
                 v-else-if="session.state.value === 'failed'"
                 :problem="session.problem.value"
                 @retry="retry"
-                @back="session.close" />
+                @back="session.giveUp" />
 
             <!-- One layout for all other states: the editor must stay mounted
                  from the first word to the finished transcript -->
@@ -40,6 +40,7 @@
                     :time="session.time.value"
                     :is-too-quiet="session.isTooQuiet.value"
                     :hearing="session.hearing.value"
+                    :meter="hasMicrophone ? session.meter : null"
                     :is-server-away="session.isServerAway.value"
                     @pause="session.pause"
                     @resume="session.resume"
@@ -55,7 +56,9 @@
                     :folder="folder"
                     :is-new="session.purpose.value !== null"
                     @rename="rename"
+                    :is-dictation="improvement.isImport.value ? false : session.isDictation.value"
                     @minutes="openMinutes"
+                    @go-on="goOn"
                     :can-correct="improvement.state.value !== 'working'"
                     :has-people="hasPeople"
                     :can-share="config.canShare"
@@ -220,6 +223,7 @@ import { releaseFile } from './utils/releaseFile.js'
 import { isUnnamed } from './utils/overview.js'
 import { readCaptionLook, rememberReadAlong, wasReadAlong } from './utils/captionLook.js'
 import { replacedText } from './utils/replacedText.js'
+import { readStartChoice, soundToKeep } from './utils/startChoice.js'
 import { savedText } from './utils/savedText.js'
 import { announce, announcement, offerUndo, tell, tellError } from './utils/tell.js'
 
@@ -278,9 +282,17 @@ function confirmStart() {
     start(options)
 }
 
+const hasMicrophone = ref(false)
 function start(options) {
     lastStart = options
+    hasMicrophone.value = options.source !== 'tab'
     return session.start({ ...options, container: editorContainer.value })
+}
+
+/** More for a dictation that was finished, maybe days ago */
+function goOn() {
+    const { keep, language } = readStartChoice()
+    return start({ purpose: Purpose.DICTATION, source: 'microphone', keep: soundToKeep(Purpose.DICTATION, keep), language, goesOn: true })
 }
 
 function retry() {
@@ -299,12 +311,13 @@ async function finish() {
     const isForReading = [Purpose.DICTATION, Purpose.CAPTIONS].includes(session.purpose.value)
     const isReadAlong = session.purpose.value === Purpose.CAPTIONS
     setReadingSize(isReadAlong)
+    const isLonger = lastStart.goesOn
     await session.stop()
     if (isReadAlong && session.file.value) rememberReadAlong(session.file.value.fileId)
-    // Whoever has just finished goes through it
-    showBeginning()
+    // Whoever has just finished goes through it: what is new stands at the end
+    isLonger ? showEnd() : showBeginning()
     // On an enlarged page, title and buttons would be all there is to see
-    if (isForReading && session.file.value && window.innerHeight <= SMALL_PX) {
+    if (isForReading && !isLonger && session.file.value && window.innerHeight <= SMALL_PX) {
         // Behind the title and the date, which are followed by a line
         const text = editorContainer.value.querySelector('.ProseMirror > hr')?.nextElementSibling ?? workspaceDocument.value
         workspace.value.scrollTop += text.getBoundingClientRect().top - workspace.value.getBoundingClientRect().top
@@ -345,6 +358,10 @@ onBeforeUnmount(() => document.removeEventListener('focusin', followFocus))
 /** What scrolls depends on the size of the window */
 function showBeginning() {
     for (const { value } of [workspace, workspaceBody, workspaceDocument]) value.scrollTop = 0
+}
+
+function showEnd() {
+    for (const { value } of [workspace, workspaceBody, workspaceDocument]) value.scrollTop = value.scrollHeight
 }
 
 /** @param {boolean} hasNoMouse whoever opens it with the keyboard or a screen reader wants to be there, not in the list */

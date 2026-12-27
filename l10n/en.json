@@ -629,7 +629,13 @@
         "“{title}” is open in another window or at somebody else. Try again when it is closed.": "“{title}” is open in another window or at somebody else. Try again when it is closed.",
         "“{words}” could not be found in the conversation.": "“{words}” could not be found in the conversation.",
         "“{words}” is written in the letters of another script.": "“{words}” is written in the letters of another script.",
-        "“{wrong}” replaced with “{right}”. Places: {count}": "“{wrong}” replaced with “{right}”. Places: {count}"
+        "“{wrong}” replaced with “{right}”. Places: {count}": "“{wrong}” replaced with “{right}”. Places: {count}",
+        "Too quiet": "Too quiet",
+        "Too loud": "Too loud",
+        "Good volume": "Good to hear",
+        "Move closer to the microphone or speak a little louder.": "Move closer to the microphone or speak a little louder.",
+        "Move away from the microphone a little or speak more quietly.": "Move away from the microphone a little or speak more quietly.",
+        "Continue dictating": "Continue dictating"
     },
     "pluralForm": "nplurals=2; plural=(n != 1);"
 }

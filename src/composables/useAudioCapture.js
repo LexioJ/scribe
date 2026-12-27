@@ -171,7 +171,8 @@ async function getDisplayMedia(constraints) {
     throw new Error('Your browser does not support display media capture. Please use a modern browser.')
 }
 
-export function useAudioCapture() {
+/** @param {{onMicSound?: (rms: number, peak: number) => void}} options told for every picture of the screen how loud the microphone is */
+export function useAudioCapture({ onMicSound = null } = {}) {
     const isRecording = ref(false)
     const isPaused = ref(false)
     const audioLevel = ref(0)
@@ -203,6 +204,7 @@ export function useAudioCapture() {
     let screenAnalyserNode = null
     let pcmTap = null
     let source = null
+    let micSound = null // { node, samples }: exact enough to notice sound that is cut off
     let recording = null // { onSound, sendsPieces, firstPiece }
     let preparedDisplayStream = null
 
@@ -254,6 +256,7 @@ export function useAudioCapture() {
             analyser.fftSize = 256
             analyser.smoothingTimeConstant = 0.8
             source.connect(analyser)
+            if (audioMode === 'microphone') listenToMic(audioContext, source)
 
             // Nobody looks at the level of a call
             if (audioMode !== 'stream') updateLevel()
@@ -402,6 +405,8 @@ export function useAudioCapture() {
         micSource.connect(micAnalyserNode)
         micAnalyserNode.connect(mixDestination)
 
+        listenToMic(mixContext, micSource)
+
         screenSource.connect(screenAnalyserNode)
         screenAnalyserNode.connect(mixDestination)
 
@@ -410,6 +415,33 @@ export function useAudioCapture() {
         audioContext = mixContext
 
         audio('Combined capture started', 'Mic + Screen')
+    }
+
+    function listenToMic(context, microphone) {
+        if (!onMicSound) return
+        const node = context.createAnalyser()
+        // Longer than one picture of the screen, so that nothing is missed in between
+        node.fftSize = 1024
+        microphone.connect(node)
+        micSound = { node, samples: new Float32Array(1024) }
+    }
+
+    function measureMic() {
+        if (!micSound || !isRecording.value) return
+        try {
+            micSound.node.getFloatTimeDomainData(micSound.samples)
+            let sum = 0
+            let peak = 0
+            for (const sample of micSound.samples) {
+                sum += sample * sample
+                peak = Math.max(peak, Math.abs(sample))
+            }
+            onMicSound(Math.sqrt(sum / micSound.samples.length), peak)
+        } catch (err) {
+            // It only shows something, and must never stop the recording
+            warn('Could not measure the microphone', err)
+            micSound = null
+        }
     }
 
     // Helper function to calculate audio level from an analyser node
@@ -453,6 +485,7 @@ export function useAudioCapture() {
     }
 
     function updateLevel() {
+        measureMic()
         if (currentAudioMode.value === 'both') {
             updateMicLevel()
             updateScreenLevel()
@@ -604,6 +637,9 @@ export function useAudioCapture() {
         microphoneStream?.getTracks().forEach(t => t.stop())
         screenStream?.getTracks().forEach(t => t.stop())
         discardPrepared()
+
+        micSound?.node.disconnect()
+        micSound = null
 
         // Disconnect analyser nodes to prevent memory leaks
         if (micAnalyserNode) {

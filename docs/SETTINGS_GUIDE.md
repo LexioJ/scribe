@@ -10,7 +10,7 @@ Every change is saved immediately, except for the server address, which has its 
 |---|---|
 | Ready for recordings? | Checks HTTPS, the Text app, the Whisper model and your own server, and offers the fix where Scribe can do it itself |
 | Preferred speech recognition | What users get unless they choose otherwise: built into the browser, Whisper in the browser, or your own server |
-| Your own server | Address of a WhisperLiveKit server, e.g. `wss://whisper.example.org/asr`. Browsers block `ws://` if Nextcloud uses HTTPS |
+| Your own server | Address of a WhisperLiveKit server, e.g. `wss://whisper.example.org/asr`. Browsers block `ws://` if Nextcloud uses HTTPS. Nextcloud and the browsers of the users both have to reach it |
 | Calls in Talk | Shows what is set up for transcripts of calls. Nothing to set here, see [Transcripts of Talk calls](talk-backend.md) |
 | Templates for minutes | Word documents (`.docx`) with placeholders, see below |
 | More accurate text after the recording | Optional speech service, see [speech-server.md](speech-server.md) |

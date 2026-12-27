@@ -74,6 +74,15 @@ check('replace keeps the header', $doc . "$text\n", $w->replaceBody($doc . "**B*
 check('replace in a dictation', $doc . "Neu.\n", $w->replaceBody($doc . "alt eins\n\nalt zwei\n", 'Neu.'));
 check('new title is no change', $w->hashBody($doc . $text), $w->hashBody(str_replace('Titel', 'Budget', $doc) . "$text\n"));
 check('new word is a change', false, $w->hashBody($doc . $text) === $w->hashBody($doc . "$text!"));
+$long = $doc . "Alt eins.\n\n- Punkt\n- noch einer\n\nAlt zwei \\*wichtig\\*.\n\nneu eins\n\nneu zwei &amp; drei\n";
+check('replace only what was dictated last', $doc . "Alt eins.\n\n- Punkt\n- noch einer\n\nAlt zwei \\*wichtig\\*.\n\nNeu.\n", $w->replaceBody($long, 'Neu.', 2));
+check('knows what was dictated last', true, $w->endsWith($long, 2, ['Neu eins', 'neu zwei & drei.']));
+check('… not one paragraph too many', false, $w->endsWith($long, 3, ['Neu eins', 'neu zwei & drei.']));
+check('… not if it was changed', false, $w->endsWith($long, 2, ['Neu eins', 'neu zwei & vier.']));
+check('… never without text', false, $w->endsWith($doc, 1, ['']));
+check('a change above does not count', $w->hashBody($long, 2), $w->hashBody(str_replace('Alt eins', 'Ganz neu', $long), 2));
+check('a change below does', false, $w->hashBody($long, 2) === $w->hashBody($long . "\nNotiz\n", 2));
+check('more paragraphs than there are', $doc . "Neu.\n", $w->replaceBody($doc . "alt\n", 'Neu.', 5));
 check('split loses nothing', $doc . $text, implode('', $w->split($doc . $text)));
 echo $failed ? "\n$failed failed\n" : "\nall good\n";
 exit($failed ? 1 : 0);

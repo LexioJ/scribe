@@ -178,7 +178,8 @@ const engines = computed(() => [
 const serverInput = ref(settings.serverUrl)
 const serverError = ref('')
 const serverState = ref('busy')
-const isBlockedByBrowser = computed(() => location.protocol === 'https:' && settings.serverUrl.startsWith('ws://'))
+// They allow it for a server on the same computer, as somebody has it who tries Scribe out
+const isBlockedByBrowser = computed(() => location.protocol === 'https:' && /^ws:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])[:/])/.test(settings.serverUrl))
 
 async function saveServer() {
 	const serverUrl = serverInput.value.trim()

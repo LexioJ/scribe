@@ -8,6 +8,7 @@
             <span v-if="hearingText" aria-hidden="true">{{ hearingText }}</span>
         </p>
         <span v-if="state === 'recording' || state === 'paused'" class="bar__time">{{ time }}</span>
+        <MicMeter v-if="meter && (state === 'recording' || state === 'paused')" :meter="meter" />
         <div v-if="state === 'recording' || state === 'paused'" class="bar__actions">
             <NcButton v-if="state === 'recording'" variant="secondary" @click="$emit('pause')">
                 <template #icon><PauseIcon :size="20" /></template>
@@ -38,12 +39,15 @@ import { NcButton, NcLoadingIcon, NcNoteCard } from '@nextcloud/vue'
 import PauseIcon from 'vue-material-design-icons/Pause.vue'
 import PlayIcon from 'vue-material-design-icons/Play.vue'
 import StopIcon from 'vue-material-design-icons/Stop.vue'
+import MicMeter from './MicMeter.vue'
 
 const props = defineProps({
     state: { type: String, required: true },
     step: { type: String, default: 'idle' },
     time: { type: String, default: '' },
     isTooQuiet: { type: Boolean, default: false },
+    /** See useMicMeter(), null if there is no microphone */
+    meter: { type: Object, default: null },
     /** 'soon' | 'quiet' | null, see useHearing() */
     hearing: { type: String, default: null },
     isServerAway: { type: Boolean, default: false },
@@ -86,14 +90,25 @@ const statusText = computed(() => {
     font-weight: 600;
 }
 .bar__dot {
-    width: 12px;
-    height: 12px;
+    position: relative;
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin-inline: 4px; /* for the ring */
     border-radius: 50%;
     background: var(--color-text-maxcontrast);
 }
+/* --color-error is a pale background in current versions of Nextcloud, hardly to be seen */
 .bar__dot--live {
-    background: var(--color-error);
-    animation: pulse 1.6s infinite;
+    background: var(--color-element-error, #d91812);
+}
+.bar__dot--live::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: inherit;
+    animation: pulse 1.6s ease-out infinite;
 }
 .bar__time {
     font-variant-numeric: tabular-nums;
@@ -115,9 +130,11 @@ const statusText = computed(() => {
     }
 }
 @keyframes pulse {
-    50% { opacity: .35; }
+    from { transform: scale(1); opacity: .6; }
+    70%, to { transform: scale(2.3); opacity: 0; }
 }
+/* A ring that stands still */
 @media (prefers-reduced-motion: reduce) {
-    .bar__dot--live { animation: none; }
+    .bar__dot--live::after { animation: none; transform: scale(1.6); opacity: .3; }
 }
 </style>

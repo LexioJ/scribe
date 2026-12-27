@@ -83,14 +83,20 @@ class ReworkService {
     /**
      * All sound has arrived; start working on it.
      *
-     * @param array{turns: array, accounts: array<string, string>, live: array, hasHeadings: bool, isEdited: bool, language: string, extension: string, isImport: bool} $details
+     * @param array{turns: array, accounts: array<string, string>, live: array, hasHeadings: bool, isEdited: bool, tail: int, language: string, extension: string, isImport: bool} $details
      * @return bool false if sound is missing
      */
     public function start(Recording $recording, File $transcript, int $chunks, array $details): bool {
         if (!$this->storage->join($recording->getId(), $chunks)) {
             return false;
         }
-        $details['bodyHash'] = $this->writer->hashBody($transcript->getContent());
+        $content = $transcript->getContent();
+        $tail = $details['tail'] ?? 0;
+        // If the end of the file is not what was dictated last, never replace it
+        if ($tail > 0 && !$this->writer->endsWith($content, $tail, array_column($details['live'], 'text'))) {
+            $details['isEdited'] = true;
+        }
+        $details['bodyHash'] = $this->writer->hashBody($content, $tail);
         $recording->setFileId($transcript->getId());
         $recording->setDetails(json_encode($details, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
         $recording->setStatus(Recording::WAITING);
@@ -182,9 +188,11 @@ class ReworkService {
         }
         $details = $recording->readDetails();
         $content = $file->getContent();
-        $improved = $this->writer->replaceBody($content, $this->storage->result($recording->getId()));
-        $isUnchanged = !$details['isEdited'] && $this->writer->hashBody($content) === $details['bodyHash'];
+        // A dictation that went on: only its last paragraphs are new
+        $tail = $details['tail'] ?? 0;
+        $isUnchanged = !$details['isEdited'] && $this->writer->hashBody($content, $tail) === $details['bodyHash'];
         $isReplaced = $mayReplace && $isUnchanged && $file->isUpdateable();
+        $improved = $this->writer->replaceBody($content, $this->storage->result($recording->getId()), $isUnchanged ? $tail : 0);
         if ($isReplaced) {
             $file->putContent($improved);
         } else {

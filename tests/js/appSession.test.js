@@ -210,6 +210,59 @@ describe('sound for the more accurate text', () => {
     })
 })
 
+describe('a dictation goes on', () => {
+    const texts = (editor) => editor.tiptap.state.doc.children.map(({ textContent }) => textContent).filter(Boolean)
+    async function dictate(text) {
+        recognizers.at(-1).final(text)
+        await stop()
+    }
+    it('below what is there, in the same file', async () => {
+        await start('Dictation')
+        expect(root.querySelector('.meter')).toBeTruthy()
+        await dictate('Der erste Teil')
+        expect(button('Create minutes')).toBeFalsy()
+        await press('Continue dictating')
+        await vi.waitFor(() => expect(button('Finish')).toBeTruthy())
+        await dictate('Der zweite Teil')
+        expect(editors).toHaveLength(1)
+        expect(texts(editors[0]).slice(2)).toEqual(['Der erste Teil', 'Der zweite Teil'])
+        // A third time
+        await press('Continue dictating')
+        await vi.waitFor(() => expect(button('Finish')).toBeTruthy())
+        await dictate('Der dritte Teil')
+        expect(texts(editors[0]).slice(2)).toEqual(['Der erste Teil', 'Der zweite Teil', 'Der dritte Teil'])
+    })
+    it('changes nothing if nothing was said', async () => {
+        await start('Dictation')
+        await dictate('Der erste Teil')
+        const before = editors[0].html
+        await press('Continue dictating')
+        await vi.waitFor(() => expect(button('Finish')).toBeTruthy())
+        await stop()
+        expect(editors[0].html).toBe(before)
+        expect(axios.mock.calls.some(([{ method }]) => method === 'DELETE')).toBe(false)
+        expect(button('Continue dictating')).toBeTruthy()
+    })
+    it('leads back to the text if the microphone is refused', async () => {
+        await start('Dictation')
+        await dictate('Der erste Teil')
+        navigator.mediaDevices.getUserMedia = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }) }
+        await press('Continue dictating')
+        await press('Back')
+        await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy())
+        expect(editors).toHaveLength(1)
+        expect(editors[0].destroyed).toBe(false)
+        expect(editors[0].html).toContain('Der erste Teil')
+    })
+    it('is not offered for a meeting, which gets minutes', async () => {
+        await start()
+        recognizers[0].final('Guten Tag')
+        await stop()
+        expect(button('Create minutes')).toBeTruthy()
+        expect(button('Continue dictating')).toBeFalsy()
+    })
+})
+
 describe('recording session', () => {
     it('stop ends listening, keeps the last words and leaves the transcript open', async () => {
         await start()
@@ -443,9 +496,20 @@ describe('recording session', () => {
         })
 
         it('only opens the transcript without that wish', async () => {
+            written = [['Anna', 0, 9, 'Guten Morgen.']]
             await follow('#transcript=7')
             await vi.waitFor(() => expect(button('Create minutes')).toBeTruthy())
             expect(root.querySelector('.minutes-dialog')).toBeNull()
+            written = []
+        })
+        it('offers to go on with a dictation from an earlier day', async () => {
+            await follow('#transcript=7')
+            await press('Continue dictating')
+            await vi.waitFor(() => expect(button('Finish')).toBeTruthy())
+            recognizers.at(-1).final('Noch etwas')
+            await stop()
+            expect(editors).toHaveLength(1)
+            expect(editors[0].html).toContain('Noch etwas')
         })
 
         describe('shows who spoke when', () => {
@@ -488,6 +552,7 @@ describe('recording session', () => {
     describe('letting others read it', () => {
         afterEach(() => { delete state.config.canShare; written = [] })
         const openFirst = async () => {
+            if (!written.length) written = [['Anna', 0, 9, 'Guten Morgen.']]
             app.unmount()
             app = createApp(App)
             app.mount(root)

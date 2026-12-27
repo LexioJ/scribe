@@ -7,6 +7,7 @@ import { useTextEditor } from './useTextEditor.js'
 import { useTranscriptBuffer } from './useTranscriptBuffer.js'
 import { useHearing } from './useHearing.js'
 import { useLevelHint } from './useLevelHint.js'
+import { useMicMeter } from './useMicMeter.js'
 import { dropRepeatedStart } from '../utils/sections.js'
 import { createCorrection } from '../utils/words.js'
 import { Purpose, PURPOSES, defaultTitle } from '../utils/purposes.js'
@@ -53,7 +54,12 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
     /** The Text app locks an open file. While it is renamed or replaced, the page has no text. */
     const isTextAway = ref(false)
 
-    const capture = useAudioCapture()
+    /** Text without names and times that this user may change, so that more can be dictated. null: not known yet */
+    const isDictation = ref(null)
+
+    const isRecording = computed(() => state.value === 'recording')
+    const meter = useMicMeter(isRecording)
+    const capture = useAudioCapture({ onMicSound: meter.hear })
     const soundFormat = (provider) => provider === Provider.TRANSFORMERS ? 'transformers' : 'whisperlivekit'
     const engine = useTranscriptionEngine({ onProviderChange: takeOver })
     const people = useSpeakers()
@@ -62,7 +68,6 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
     let correct = createCorrection()
 
     const isBusy = computed(() => ['connecting', 'recording', 'paused', 'finishing'].includes(state.value))
-    const isRecording = computed(() => state.value === 'recording')
     const level = computed(() => Math.max(capture.micLevel.value, capture.screenLevel.value))
     const { isTooQuiet } = useLevelHint(level, isRecording)
     const serverLive = shallowRef({ speaker: null, text: '' })
@@ -116,14 +121,23 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
      * @param {'text'|'text-audio'|'audio'} options.keep
      * @param {string} options.language
      * @param {HTMLElement} options.container - Where the editor is mounted
+     * @param {boolean} options.goesOn - Write below the open dictation instead of beginning a new one
      */
     async function start(options) {
         if (isBusy.value) return
-        await close()
-        settings = { keepCaptions: false, ...options }
+        if (options.goesOn) {
+            // Never begin a new file instead
+            if (!file.value || !editor.isEditorReady.value) return
+            buffer.clearAll()
+            audioFile.value = null
+        } else {
+            await close()
+        }
+        settings = { keepCaptions: false, goesOn: false, ...options }
         correct = createCorrection(getWords())
         purpose.value = settings.purpose
-        title.value = defaultTitle(settings.purpose)
+        if (!settings.goesOn) title.value = defaultTitle(settings.purpose)
+        isDictation.value = settings.purpose === Purpose.DICTATION
         state.value = 'connecting'
         problem.value = null
         audioFailed.value = false
@@ -224,6 +238,10 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
     }
 
     async function openDocument() {
+        if (settings.goesOn) {
+            editor.beginPart()
+            return writeNewSegments()
+        }
         const created = await files.create(title.value)
         file.value = created
         title.value = created.title
@@ -407,7 +425,11 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
             if (file.value) {
                 await writeNewSegments() // a pass already running
                 await writeNewSegments() // what that pass did not see
-                if (editor.isUntouched()) {
+                if (settings.goesOn && !buffer.finalizedSegments.value.length) {
+                    // Nothing was said, so the text stays as it was
+                    upload?.cancel()
+                    upload = null
+                } else if (!settings.goesOn && editor.isUntouched()) {
                     editor.destroyEditor()
                     await files.remove(file.value)
                     file.value = null
@@ -443,6 +465,7 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
                 live: buffer.finalizedSegments.value.map(({ startTime, endTime, text }) => ({ start: startTime, end: endTime, text })),
                 hasHeadings: PURPOSES[settings.purpose].documentFormat !== 'plain',
                 isEdited: editor.isEdited(),
+                tail: editor.countPart(),
                 language: settings.language.slice(0, 2),
             })
         } else {
@@ -476,7 +499,7 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
             file.value = { ...file.value, ...renamed }
             title.value = wanted
         } finally {
-            await editor.initEditor({ fileId: file.value.fileId, container, isExisting: true }).finally(() => { isTextAway.value = false })
+            await showExisting(file.value.fileId).finally(() => { isTextAway.value = false })
             if (title.value !== wanted) editor.setTitle(title.value)
         }
     }
@@ -494,7 +517,7 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
         try {
             return await files.whenUnlocked(change)
         } finally {
-            if (file.value?.fileId === fileId) await editor.initEditor({ fileId, container, isExisting: true }).finally(() => { isTextAway.value = false })
+            if (file.value?.fileId === fileId) await showExisting(fileId).finally(() => { isTextAway.value = false })
             isTextAway.value = false
         }
     }
@@ -507,8 +530,21 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
         purpose.value = null
         file.value = entry
         title.value = entry.title
+        isDictation.value = null
         state.value = 'done'
-        await editor.initEditor({ fileId: entry.fileId, container, isExisting: true })
+        await showExisting(entry.fileId)
+    }
+
+    async function showExisting(fileId) {
+        await editor.initEditor({ fileId, container, isExisting: true })
+        if (file.value?.fileId === fileId) isDictation.value = editor.isChangeable() && !editor.getSections().length
+    }
+
+    /** After a problem: back to the dictation that should have gone on, otherwise to the start */
+    async function giveUp() {
+        if (!settings?.goesOn || !file.value) return close()
+        problem.value = null
+        state.value = 'done'
     }
 
     /** Back to the start; saves the open document first. */
@@ -535,13 +571,13 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
 
     return {
         state, problem, purpose, title, file, audioFile, audioFailed, isBusy, isTooQuiet, hearing, level,
-        isServerAway, isTextIncomplete, isTextAway,
+        isServerAway, isTextIncomplete, isTextAway, isDictation, meter,
         step: engine.connectStep,
         time: capture.formattedTime,
         speakers: people.speakers,
         selectedSpeakerId: people.selectedId,
         detectsSpeakers, liveText, liveSpeaker, spokenSegments, saidBy,
-        start, pause, resume, stop, open, close, rename, replaceText, keepCaptions,
+        start, pause, resume, stop, open, close, giveUp, rename, replaceText, keepCaptions,
         selectSpeaker, renameSpeaker,
         addSpeaker,
         getText: editor.getContent,

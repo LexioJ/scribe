@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { warn } from '../utils/logger.js'
+import { withPrimary } from '../utils/personColors.js'
 import { validateSpeakerName, sanitizeUserId } from '../utils/validation.js'
 
 // Readable with white text; people are always shown with their name as well
@@ -23,11 +24,13 @@ function idAt(index) {
 export function useSpeakers() {
     const speakers = ref([])
     const selectedId = ref(null)
+    let colors = withPrimary(COLORS)
 
     const find = (id) => speakers.value.find(speaker => speaker.id === id)
 
     function reset() {
         speakers.value = []
+        colors = withPrimary(COLORS)
         selectedId.value = null
     }
 
@@ -47,7 +50,7 @@ export function useSpeakers() {
         speakers.value.push({
             id,
             name: t('scribe', 'Person {number}', { number: speakers.value.filter(person => !person.isExpected).length + 1 }),
-            color: COLORS[speakers.value.length % COLORS.length],
+            color: colors[speakers.value.length % colors.length],
             assignedUser: null,
             isNew,
             isExpected,
