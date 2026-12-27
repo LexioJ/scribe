@@ -1,0 +1,316 @@
+<template>
+	<div class="scribe-settings">
+		<NcSettingsSection
+			:name="t('scribe', 'Ready for recordings?')"
+			:description="t('scribe', 'What Scribe needs on this Nextcloud.')">
+			<AdminChecks :checks="checks" />
+		</NcSettingsSection>
+
+		<NcSettingsSection
+			:name="t('scribe', 'Preferred speech recognition')"
+			:description="t('scribe', 'For the live text, sound stays in the browser or on your own server. If the preferred option is not available somewhere, Scribe switches to another one.')">
+			<fieldset class="choices">
+				<legend class="hidden-visually">{{ t('scribe', 'Preferred speech recognition') }}</legend>
+				<NcCheckboxRadioSwitch
+					v-for="engine in engines"
+					:key="engine.value"
+					type="radio"
+					name="scribe-provider"
+					:value="engine.value"
+					:model-value="settings.provider"
+					:disabled="engine.disabled"
+					:description="engine.description"
+					@update:model-value="value => save({ provider: value })">
+					{{ engine.name }}
+				</NcCheckboxRadioSwitch>
+			</fieldset>
+		</NcSettingsSection>
+
+		<NcSettingsSection
+			:name="t('scribe', 'Your own server')"
+			:description="t('scribe', 'Optional. A WhisperLiveKit server takes load off slow computers and can tell speakers apart automatically.')">
+			<form class="server" @submit.prevent="saveServer">
+				<NcTextField
+					v-model="serverInput"
+					:label="t('scribe', 'Server address')"
+					placeholder="wss://whisper.example.org/asr"
+					:error="serverError !== ''"
+					:helper-text="serverError || t('scribe', 'Starts with wss:// or ws://. Leave empty if you have no server.')" />
+				<NcButton type="submit" :disabled="serverInput.trim() === settings.serverUrl">
+					{{ t('scribe', 'Save') }}
+				</NcButton>
+			</form>
+			<NcNoteCard v-if="isBlockedByBrowser" type="warning">
+				{{ t('scribe', 'This Nextcloud uses HTTPS, but the server address starts with ws://. Browsers block that. The server needs a certificate and an address with wss://.') }}
+			</NcNoteCard>
+		</NcSettingsSection>
+
+		<AdminTalk />
+
+		<AdminSpeech />
+
+		<AdminTemplates />
+
+		<NcSettingsSection
+			:name="t('scribe', 'Words of your organization')"
+			:description="t('scribe', 'Names and technical terms that Scribe should spell correctly for everyone. Users can add their own in their settings.')">
+			<WordList :words="settings.words" :save="words => save({ words })" />
+		</NcSettingsSection>
+
+		<NcSettingsSection
+			:name="t('scribe', 'Name of this Nextcloud in texts')"
+			:description="t('scribe', 'If users know your Nextcloud by another name, Scribe uses that name in its texts for them. The admin settings keep saying Nextcloud.')">
+			<form class="server" @submit.prevent="saveName">
+				<NcTextField
+					v-model="nameInput"
+					:label="t('scribe', 'Name for users')"
+					:placeholder="config.themingName"
+					maxlength="60"
+					:helper-text="t('scribe', 'Leave empty to use the name from the theming settings: {name}', { name: config.themingName }, undefined, { escape: false, sanitize: false })" />
+				<NcButton type="submit" :disabled="nameInput.trim() === settings.platformName">
+					{{ t('scribe', 'Save') }}
+				</NcButton>
+			</form>
+		</NcSettingsSection>
+
+		<NcSettingsSection
+			:name="t('scribe', 'Consent')"
+			:description="t('scribe', 'Recording conversations usually requires the consent of everyone involved.')">
+			<NcCheckboxRadioSwitch
+				type="switch"
+				:model-value="settings.requireConsent"
+				:description="t('scribe', 'Before meetings and captions, users confirm that everyone has agreed. Dictations start right away.')"
+				@update:model-value="value => save({ requireConsent: value })">
+				{{ t('scribe', 'Ask for confirmation before recording') }}
+			</NcCheckboxRadioSwitch>
+		</NcSettingsSection>
+
+		<NcSettingsSection
+			:name="t('scribe', 'Speaking times')"
+			:description="t('scribe', 'The timeline above a transcript shows who spoke when, so that people can be named. If you like, it also shows roughly how long each person spoke. This can be seen as monitoring of employees. Clarify beforehand whether you may use it, for example with the works council.')">
+			<NcCheckboxRadioSwitch
+				type="switch"
+				:model-value="settings.showOverview"
+				:description="t('scribe', 'Everyone who opens a transcript in Scribe sees the times. They are not stored and do not appear in the file or in minutes.')"
+				@update:model-value="value => save({ showOverview: value })">
+				{{ t('scribe', 'Show speaking times') }}
+			</NcCheckboxRadioSwitch>
+		</NcSettingsSection>
+	</div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import axios from '@nextcloud/axios'
+import { showError, showSuccess } from '@nextcloud/dialogs'
+import '@nextcloud/dialogs/style.css'
+import { loadState } from '@nextcloud/initial-state'
+import { translate as t } from '@nextcloud/l10n'
+import { generateUrl } from '@nextcloud/router'
+import { NcButton, NcCheckboxRadioSwitch, NcNoteCard, NcSettingsSection, NcTextField } from '@nextcloud/vue'
+import AdminChecks from './AdminChecks.vue'
+import AdminSpeech from './AdminSpeech.vue'
+import AdminTalk from './AdminTalk.vue'
+import AdminTemplates from './AdminTemplates.vue'
+import WordList from './WordList.vue'
+import { Provider } from '../utils/engineChoice.js'
+import { error } from '../utils/logger.js'
+import { WHISPER_MODEL } from '../utils/whisperModel.js'
+
+const config = loadState('scribe', 'config', {})
+const settings = reactive({
+	provider: config.provider,
+	serverUrl: config.serverUrl ?? '',
+	requireConsent: config.requireConsent !== false,
+	platformName: config.platformName ?? '',
+	showOverview: config.showOverview === true,
+	words: config.words ?? [],
+})
+
+/** Save a change right away. Returns false and undoes it if the server refuses. */
+async function save(change) {
+	const previous = { ...settings }
+	Object.assign(settings, change)
+	try {
+		const { data } = await axios.put(generateUrl('/apps/scribe/admin/settings'), change)
+		Object.assign(settings, data)
+		// The list of words shows the change itself
+		if (!change.words) showSuccess(t('scribe', 'Saved'))
+		return true
+	} catch (err) {
+		error('Could not save settings', err)
+		Object.assign(settings, previous)
+		if (err.response?.status !== 400) showError(t('scribe', 'The change could not be saved.'))
+		return false
+	}
+}
+
+// Name for users
+const nameInput = ref(settings.platformName)
+
+async function saveName() {
+	if (await save({ platformName: nameInput.value.trim() })) nameInput.value = settings.platformName
+}
+
+// Speech recognition
+const engines = computed(() => [
+	{
+		value: Provider.WEBSPEECH,
+		name: t('scribe', 'Built into the browser'),
+		description: t('scribe', 'Text appears while people speak. Works in Chrome on a computer, without sending sound to Google. Other browsers use Whisper.'),
+	},
+	{
+		value: Provider.TRANSFORMERS,
+		name: t('scribe', 'Whisper in the browser'),
+		description: t('scribe', 'Works in every current browser. Text appears a few seconds later and contains more mistakes.'),
+	},
+	{
+		value: Provider.WHISPERLIVEKIT,
+		name: t('scribe', 'Your own server'),
+		description: settings.serverUrl
+			? t('scribe', 'Sound goes to the server you entered below.')
+			: t('scribe', 'Enter a server address below first.'),
+		disabled: !settings.serverUrl,
+	},
+])
+
+// Own server
+const serverInput = ref(settings.serverUrl)
+const serverError = ref('')
+const serverState = ref('busy')
+const isBlockedByBrowser = computed(() => location.protocol === 'https:' && settings.serverUrl.startsWith('ws://'))
+
+async function saveServer() {
+	const serverUrl = serverInput.value.trim()
+	const change = { serverUrl }
+	// Without a server it cannot stay the preferred option
+	if (!serverUrl && settings.provider === Provider.WHISPERLIVEKIT) change.provider = Provider.WEBSPEECH
+	serverError.value = ''
+	if (await save(change)) {
+		serverInput.value = settings.serverUrl
+		await checkServer()
+	} else {
+		serverError.value = t('scribe', 'This address does not work. Example: wss://whisper.example.org/asr')
+	}
+}
+
+async function checkServer() {
+	if (!settings.serverUrl) return
+	serverState.value = 'busy'
+	try {
+		const { data } = await axios.post(generateUrl('/apps/scribe/admin/check-server'))
+		serverState.value = data.reachable ? 'ok' : 'problem'
+	} catch (err) {
+		error('Could not check the server', err)
+		serverState.value = 'problem'
+	}
+}
+
+// Whisper model
+const modelStatus = ref(config.modelStatus)
+const isDownloading = ref(false)
+
+async function downloadModel() {
+	const params = { id: WHISPER_MODEL.id }
+	isDownloading.value = true
+	try {
+		await axios.post(generateUrl('/apps/scribe/api/models/download'), null, { params })
+	} catch (err) {
+		// A proxy may give up waiting although the download goes on; the status decides
+		error('Model download request failed', err)
+	}
+	try {
+		const { data } = await axios.get(generateUrl('/apps/scribe/api/models/status'), { params })
+		modelStatus.value = data.data.status
+	} catch (err) {
+		error('Could not read the model status', err)
+	}
+	isDownloading.value = false
+	if (modelStatus.value !== 'available') {
+		showError(t('scribe', 'The model is not complete yet. Check whether your Nextcloud may access huggingface.co, then try again.'))
+	}
+}
+
+const modelText = computed(() => {
+	if (isDownloading.value) return t('scribe', 'Loading. This can take a few minutes, please keep this page open.')
+	if (modelStatus.value === 'available') return t('scribe', 'Loaded. Browsers without speech recognition of their own get it from here.')
+	return modelStatus.value === 'partial'
+		? t('scribe', 'Files are missing, so Whisper does not work.')
+		: t('scribe', 'Still missing. Without it, recordings only work in Chrome or with your own server.')
+})
+
+const checks = computed(() => {
+	const isModelReady = modelStatus.value === 'available'
+	const list = [
+		{
+			id: 'https',
+			name: t('scribe', 'Secure connection'),
+			state: window.isSecureContext ? 'ok' : 'problem',
+			text: window.isSecureContext
+				? t('scribe', 'Browsers allow access to the microphone.')
+				: t('scribe', 'This page was opened without HTTPS. Browsers then block the microphone.'),
+		},
+		{
+			id: 'text',
+			name: t('scribe', 'Text app'),
+			state: config.hasTextApp ? 'ok' : 'problem',
+			text: config.hasTextApp
+				? t('scribe', 'Transcripts can be written and edited.')
+				: t('scribe', 'Please enable the "Text" app. Scribe writes transcripts with it.'),
+		},
+		{
+			id: 'model',
+			name: t('scribe', 'Whisper model'),
+			state: isDownloading.value ? 'busy' : isModelReady ? 'ok' : 'problem',
+			text: modelText.value,
+			action: !isModelReady && !isDownloading.value && {
+				label: modelStatus.value === 'partial'
+					? t('scribe', 'Load missing files')
+					: t('scribe', 'Load now ({size} MB)', { size: WHISPER_MODEL.megabytes }),
+				run: downloadModel,
+			},
+		},
+	]
+	if (settings.serverUrl) {
+		list.push({
+			id: 'server',
+			name: t('scribe', 'Your own server'),
+			state: serverState.value === 'ok' && isBlockedByBrowser.value ? 'problem' : serverState.value,
+			text: {
+				busy: t('scribe', 'Checking…'),
+				ok: isBlockedByBrowser.value
+					? t('scribe', 'Answers, but browsers block the address. See the note below.')
+					: t('scribe', 'Answers.'),
+				problem: t('scribe', 'Does not answer at {address}. Scribe uses the browser instead.', { address: settings.serverUrl }),
+			}[serverState.value],
+			action: serverState.value !== 'busy' && { label: t('scribe', 'Check again'), run: checkServer },
+		})
+	}
+	return list
+})
+
+onMounted(checkServer)
+</script>
+
+<style scoped>
+.choices,
+.server {
+	max-width: 640px;
+}
+.choices {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.server {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+}
+.server :deep(.input-field) {
+	flex: 1;
+}
+.server button {
+	margin-top: 6px;
+}
+</style>

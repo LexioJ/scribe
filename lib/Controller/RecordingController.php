@@ -1,0 +1,195 @@
+<?php
+declare(strict_types=1);
+namespace OCA\Scribe\Controller;
+
+use OCA\Scribe\AppInfo\Application;
+use OCA\Scribe\Db\Recording;
+use OCA\Scribe\Db\RecordingMapper;
+use OCA\Scribe\Service\ReworkService;
+use OCA\Scribe\Service\SpeechService;
+use OCP\AppFramework\Controller;
+use OCP\AppFramework\Db\DoesNotExistException;
+use OCP\AppFramework\Http\Attribute\NoAdminRequired;
+use OCP\AppFramework\Http\JSONResponse;
+use OCP\Files\File;
+use OCP\Files\IRootFolder;
+use OCP\Files\NotPermittedException;
+use OCP\Files\Storage\ISharedStorage;
+use OCP\IRequest;
+use OCP\Lock\LockedException;
+
+/** Sound for the more accurate transcript. Everyone only reaches their own recordings. */
+class RecordingController extends Controller {
+    /** 10 seconds are about 40 kB */
+    private const MAX_CHUNK_BYTES = 4_000_000;
+    private const MAX_FILE_BYTES = 2_000_000_000;
+    /** More than 24 hours */
+    private const MAX_CHUNKS = 10_000;
+
+    public function __construct(
+        IRequest $request,
+        private RecordingMapper $mapper,
+        private ReworkService $rework,
+        private SpeechService $speech,
+        private IRootFolder $rootFolder,
+        private ?string $userId,
+    ) {
+        parent::__construct(Application::APP_ID, $request);
+    }
+
+    #[NoAdminRequired]
+    public function create(): JSONResponse {
+        if (!$this->speech->isReady()) {
+            return new JSONResponse([], 409);
+        }
+        return new JSONResponse(['id' => $this->rework->create((string)$this->userId)->getId()], 201);
+    }
+
+    #[NoAdminRequired]
+    public function addChunk(int $id, int $number): JSONResponse {
+        $recording = $this->find($id, Recording::RECORDING);
+        if ($recording === null) {
+            return new JSONResponse([], 404);
+        }
+        $data = file_get_contents('php://input', length: self::MAX_CHUNK_BYTES + 1);
+        if ($number < 0 || $number >= self::MAX_CHUNKS || !is_string($data) || $data === '' || strlen($data) > self::MAX_CHUNK_BYTES) {
+            return new JSONResponse([], 400);
+        }
+        $this->rework->addSound($recording, $number, $data);
+        return new JSONResponse([]);
+    }
+
+    /** Use a recording from the user's files instead of sending its sound */
+    #[NoAdminRequired]
+    public function copy(int $id, int $fileId): JSONResponse {
+        $recording = $this->find($id, Recording::RECORDING);
+        $file = $this->rootFolder->getUserFolder((string)$this->userId)->getFirstNodeById($fileId);
+        if ($recording === null || !$file instanceof File || !$file->isReadable()) {
+            return new JSONResponse([], 404);
+        }
+        if (!preg_match('#^(audio|video)/#', $file->getMimeType()) || $file->getSize() > self::MAX_FILE_BYTES) {
+            return new JSONResponse([], 400);
+        }
+        if (!$this->mayDownload($file)) {
+            return new JSONResponse([], 403);
+        }
+        $this->rework->copySound($recording, $file);
+        return new JSONResponse([]);
+    }
+
+    /** Someone may share a file for viewing only */
+    private function mayDownload(File $file): bool {
+        $storage = $file->getStorage();
+        if (!$storage->instanceOfStorage(ISharedStorage::class)) {
+            return true;
+        }
+        /** @var ISharedStorage $storage */
+        return $storage->getShare()->getAttributes()?->getAttribute('permissions', 'download') !== false;
+    }
+
+    /**
+     * The recording is over.
+     *
+     * @param int $fileId The live transcript
+     * @param int $chunks How many were sent
+     * @param list<array{from: float, name: string}> $turns Who was speaking from when on
+     * @param list<array{start: float, end: float, text: string}> $live What was recognized while recording
+     * @param bool $isEdited Whether someone changed the text while recording
+     * @param array<string, string> $accounts User ID for names of people with an account
+     * @param string|null $source File name of a recording made elsewhere; there is no live text then
+     */
+    #[NoAdminRequired]
+    public function finish(int $id, int $fileId, int $chunks, array $turns, array $live, bool $hasHeadings, bool $isEdited, string $language, array $accounts = [], ?string $source = null): JSONResponse {
+        $recording = $this->find($id, Recording::RECORDING);
+        $file = $this->rootFolder->getUserFolder((string)$this->userId)->getFirstNodeById($fileId);
+        if ($recording === null || !$file instanceof File) {
+            return new JSONResponse([], 404);
+        }
+        $names = [];
+        foreach ($turns as $turn) {
+            if (is_array($turn) && is_numeric($turn['from'] ?? null) && is_string($turn['name'] ?? null)) {
+                $names[] = ['from' => (float)$turn['from'], 'name' => mb_substr($turn['name'], 0, 200)];
+            }
+        }
+        $pieces = [];
+        foreach ($live as $piece) {
+            if (is_array($piece) && is_numeric($piece['start'] ?? null) && is_numeric($piece['end'] ?? null) && is_string($piece['text'] ?? null)) {
+                $pieces[] = ['start' => (float)$piece['start'], 'end' => (float)$piece['end'], 'text' => $piece['text']];
+            }
+        }
+        $isStarted = $chunks <= self::MAX_CHUNKS && $this->rework->start($recording, $file, $chunks, [
+            'turns' => $names,
+            'accounts' => array_filter($accounts, is_string(...)),
+            'live' => $pieces,
+            'hasHeadings' => $hasHeadings,
+            'isEdited' => $isEdited,
+            'language' => preg_match('/^[a-z]{2,3}$/', $language) ? $language : 'en',
+            // Speech servers look at the extension
+            'extension' => $source === null ? 'webm' : $this->extension($source),
+            'isImport' => $source !== null,
+        ]);
+        return new JSONResponse([], $isStarted ? 200 : 409);
+    }
+
+    /** State of the work on a transcript, null if there is none */
+    #[NoAdminRequired]
+    public function status(int $fileId): JSONResponse {
+        $recording = $this->mapper->findByFile($fileId, (string)$this->userId);
+        return new JSONResponse($recording === null ? null : ['id' => $recording->getId(), 'status' => $recording->getStatus(), 'isImport' => $recording->readDetails()['isImport'] ?? false]);
+    }
+
+    /**
+     * Use the finished text now; the browser has just closed the transcript.
+     *
+     * @param bool $notify Whether the user is not looking at the page
+     */
+    #[NoAdminRequired]
+    public function apply(int $id, bool $notify = false): JSONResponse {
+        $recording = $this->find($id, Recording::READY);
+        if ($recording === null) {
+            return new JSONResponse([], 404);
+        }
+        try {
+            $isOpen = $this->rework->isOpen((int)$recording->getFileId(), $this->userId);
+            $result = $this->rework->apply($recording, !$isOpen, $notify);
+        } catch (LockedException) {
+            return new JSONResponse([], 423);
+        } catch (NotPermittedException) {
+            return new JSONResponse([], 403);
+        }
+        if ($result === null) {
+            return new JSONResponse([], 404);
+        }
+        $home = $this->rootFolder->getUserFolder((string)$this->userId);
+        return new JSONResponse([
+            'isReplaced' => $result['isReplaced'],
+            'fileId' => $result['file']->getId(),
+            'path' => ltrim((string)$home->getRelativePath($result['file']->getPath()), '/'),
+        ]);
+    }
+
+    /** Cancel, or dismiss a failure */
+    #[NoAdminRequired]
+    public function delete(int $id): JSONResponse {
+        $recording = $this->find($id);
+        if ($recording === null) {
+            return new JSONResponse([], 404);
+        }
+        $this->rework->discard($recording);
+        return new JSONResponse([]);
+    }
+
+    private function extension(string $name): string {
+        $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        return preg_match('/^[a-z0-9]{2,4}$/', $extension) ? $extension : 'webm';
+    }
+
+    private function find(int $id, ?string $status = null): ?Recording {
+        try {
+            $recording = $this->mapper->find($id, (string)$this->userId);
+        } catch (DoesNotExistException) {
+            return null;
+        }
+        return $status === null || $recording->getStatus() === $status ? $recording : null;
+    }
+}

@@ -1,0 +1,116 @@
+import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from 'vitest'
+import { createApp } from 'vue'
+
+vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn() }))
+vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
+
+import { createFakeTiptap } from './fakeTiptap.js'
+import { useSpeakers } from '../../src/composables/useSpeakers.js'
+import { useTextEditor } from '../../src/composables/useTextEditor.js'
+
+let app
+let editor
+let tiptap
+const anna = { id: 'A', name: 'Anna' }
+const ben = { id: 'B', name: 'Ben' }
+
+beforeEach(async () => {
+    tiptap = createFakeTiptap()
+    window.OCA = {
+        Text: {
+            createEditor: async ({ el, onLoaded }) => {
+                el.innerHTML = '<div class="ProseMirror"></div>'
+                el.firstChild.editor = tiptap
+                setTimeout(onLoaded)
+                return { save() {}, destroy() {} }
+            },
+        },
+    }
+    app = createApp({ setup() { editor = useTextEditor(); return () => null } })
+    app.mount(document.createElement('div'))
+    await editor.initEditor({ fileId: 1, container: document.createElement('div'), title: 'Budgetrunde' })
+})
+afterEach(() => app.unmount())
+// The editor gives up the focus a moment after it has opened. Without this the page of the test is gone by then.
+afterAll(() => new Promise(resolve => setTimeout(resolve, 60)))
+
+const say = (person, text, startTime, endTime) => editor.insertFinalizedSegment({ speaker: person.id, text, startTime, endTime }, person)
+/** Text of the sections without title, date and headings */
+const spoken = () => tiptap.getText().split('\n\n').slice(3).filter(line => line && !/\(\d\d:\d\d/.test(line))
+
+describe('punctuation that arrives with the next sentence', () => {
+    it('belongs to the sentence before', () => {
+        say(anna, 'Ich mache das bis Freitag', 0, 4)
+        say(anna, '. Danach kommt das Budget', 4, 8)
+        say(anna, ', und zwar alles', 8, 10)
+        expect(spoken()).toEqual(['Ich mache das bis Freitag. Danach kommt das Budget, und zwar alles'])
+    })
+
+    it('belongs to the last section of that person even if somebody else spoke in between', () => {
+        say(anna, 'Wer macht das', 0, 4)
+        say(ben, 'Ich mache das', 4, 6)
+        say(anna, '? Danke dir', 6, 8)
+        say(ben, '. Gern', 8, 9)
+        expect(spoken()).toEqual(['Wer macht das?', 'Ich mache das.', 'Danke dir', 'Gern'])
+    })
+
+    it('does not become a section of its own', () => {
+        say(anna, 'Wer macht das', 0, 4)
+        say(ben, 'Ich mache das', 4, 6)
+        say(anna, '?', 6, 7)
+        say(ben, 'bis Freitag', 7, 8)
+        expect(spoken()).toEqual(['Wer macht das?', 'Ich mache das bis Freitag'])
+    })
+
+    it('is not needed twice, and not after a text that somebody corrected', () => {
+        say(anna, 'Wer macht das?', 0, 4)
+        say(ben, 'Ich mache das', 4, 6)
+        say(anna, '. Danke dir', 6, 8)
+        tiptap.type('Ich mache das', 'Das übernehme ich gern!')
+        say(ben, '. Gern', 8, 9)
+        expect(spoken()).toEqual(['Wer macht das?', 'Das übernehme ich gern!', 'Danke dir', 'Gern'])
+    })
+})
+
+it('shows a new name above everything the person has said so far', () => {
+    const people = useSpeakers()
+    const { id } = people.add()
+    say(people.find(id), 'Guten Morgen zusammen.', 0, 2)
+    say(ben, 'Hallo.', 3, 4)
+    say(people.find(id), 'Fangen wir an.', 5, 6)
+    people.rename(id, 'Anna Berger')
+    editor.refreshSpeakers(people.speakers.value)
+    expect(tiptap.getText()).toContain('Anna Berger (00:00:00 - 00:00:02)')
+    expect(tiptap.getText()).toContain('Anna Berger (00:00:05 - 00:00:06)')
+})
+
+describe('the Text app', () => {
+    it('may still be loading', async () => {
+        const text = window.OCA.Text
+        window.OCA.Text = undefined
+        setTimeout(() => { window.OCA.Text = text }, 300)
+        await editor.initEditor({ fileId: 2, container: document.createElement('div') })
+        expect(editor.isEditorReady.value).toBe(true)
+    })
+
+    it('may be missing altogether', async () => {
+        vi.useFakeTimers()
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+        window.OCA.Text = undefined
+        const opened = editor.initEditor({ fileId: 2, container: document.createElement('div') }).catch(err => err.message)
+        await vi.advanceTimersByTimeAsync(11_000)
+        vi.useRealTimers()
+        expect(await opened).toContain('Text app not available')
+        log.mockRestore()
+    })
+})
+
+it('goes on writing even if something else in the document fails', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(editor.inDocument((tiptap, word) => `${word} ${tiptap.state.doc.childCount > 0}`, 'ok')).toBe('ok true')
+    expect(editor.inDocument(() => { throw new Error('broken') })).toBeUndefined()
+    say(anna, 'Guten Morgen zusammen.', 0, 2)
+    say(anna, 'Fangen wir an.', 2, 4)
+    expect(spoken()).toEqual(['Guten Morgen zusammen. Fangen wir an.'])
+    console.error.mockRestore()
+})

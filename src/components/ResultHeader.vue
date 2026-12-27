@@ -1,0 +1,133 @@
+<template>
+    <header class="result">
+        <NcEmptyContent
+            v-if="!file && !audioFile"
+            :name="audioFailed ? t('scribe', 'The recording could not be saved') : t('scribe', 'Nothing was saved')"
+            :description="emptyText">
+            <template #icon><TextIcon /></template>
+            <template #action>
+                <NcButton variant="primary" @click="$emit('new')">{{ t('scribe', 'New recording') }}</NcButton>
+            </template>
+        </NcEmptyContent>
+        <template v-else>
+            <p v-if="isNew" class="result__saved">
+                <CheckIcon :size="20" />
+                {{ savedText(folder) }}
+            </p>
+            <NcNoteCard v-if="audioFailed" type="error">
+                {{ t('scribe', 'The text is saved, but the audio recording could not be stored.') }}
+            </NcNoteCard>
+            <NcNoteCard v-if="isTextIncomplete" type="warning">
+                {{ t('scribe', 'Speech recognition was interrupted for a while. A part of the text may be missing.') }}
+            </NcNoteCard>
+            <!-- The Enter key also tells the change, and the cursor stays -->
+            <form v-if="file" class="result__title" @submit.prevent>
+                <label for="scribe-title">{{ t('scribe', 'Title') }}</label>
+                <input id="scribe-title" v-model="draft" type="text" maxlength="150" @change="$emit('rename', draft)">
+            </form>
+            <div class="result__actions">
+                <NcButton v-if="file && canShare" variant="primary" @click="$emit('share')">
+                    <template #icon><ShareIcon :size="20" /></template>
+                    {{ t('scribe', 'Share') }}
+                </NcButton>
+                <NcButton v-if="file" variant="secondary" @click="$emit('minutes')">
+                    <template #icon><MinutesIcon :size="20" /></template>
+                    {{ t('scribe', 'Create minutes') }}
+                </NcButton>
+                <NcButton v-if="file" variant="secondary" :disabled="!canCorrect" @click="$emit('correct')">
+                    <template #icon><CorrectIcon :size="20" /></template>
+                    {{ t('scribe', 'Correct a word') }}
+                </NcButton>
+                <NcButton v-if="file && hasPeople" variant="secondary" :disabled="!canCorrect" @click="$emit('person')">
+                    <template #icon><PersonIcon :size="20" /></template>
+                    {{ t('scribe', 'Check names') }}
+                </NcButton>
+                <NcButton v-if="file" variant="secondary" @click="$emit('copy')">
+                    <template #icon><CopyIcon :size="20" /></template>
+                    {{ t('scribe', 'Copy text') }}
+                </NcButton>
+                <NcButton variant="secondary" :href="fileUrl(file ?? audioFile)" target="_blank">
+                    <template #icon><FolderIcon :size="20" /></template>
+                    {{ t('scribe', 'Show in Files') }}<span class="hidden-visually"> {{ t('scribe', '(new tab)') }}</span>
+                </NcButton>
+                <NcButton v-if="file && audioFile" variant="secondary" :href="fileUrl(audioFile)" target="_blank">
+                    <template #icon><PlayIcon :size="20" /></template>
+                    {{ t('scribe', 'Audio recording') }}<span class="hidden-visually"> {{ t('scribe', '(new tab)') }}</span>
+                </NcButton>
+            </div>
+        </template>
+    </header>
+</template>
+
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { translate as t } from '@nextcloud/l10n'
+import { NcButton, NcEmptyContent, NcNoteCard } from '@nextcloud/vue'
+import CheckIcon from 'vue-material-design-icons/Check.vue'
+import CopyIcon from 'vue-material-design-icons/ContentCopy.vue'
+import MinutesIcon from 'vue-material-design-icons/FileDocumentEditOutline.vue'
+import FolderIcon from 'vue-material-design-icons/FolderOutline.vue'
+import PlayIcon from 'vue-material-design-icons/Play.vue'
+import CorrectIcon from 'vue-material-design-icons/Spellcheck.vue'
+import PersonIcon from 'vue-material-design-icons/AccountEditOutline.vue'
+import ShareIcon from 'vue-material-design-icons/ShareVariant.vue'
+import TextIcon from 'vue-material-design-icons/TextBoxOutline.vue'
+import { fileUrl } from '../utils/fileUrl.js'
+import { savedText } from '../utils/savedText.js'
+
+const props = defineProps({
+    title: { type: String, default: '' },
+    file: { type: Object, default: null },
+    audioFile: { type: Object, default: null },
+    audioFailed: { type: Boolean, default: false },
+    isTextIncomplete: { type: Boolean, default: false },
+    folder: { type: String, required: true },
+    isNew: { type: Boolean, default: false },
+    /** Not while the more accurate text is on its way: a changed transcript is not replaced */
+    canCorrect: { type: Boolean, default: true },
+    /** The text says who has said what */
+    hasPeople: { type: Boolean, default: false },
+    /** The administrators allow it to this user */
+    canShare: { type: Boolean, default: false },
+})
+defineEmits(['rename', 'share', 'minutes', 'correct', 'person', 'copy', 'new'])
+
+const draft = ref(props.title)
+watch(() => props.title, (title) => { draft.value = title })
+
+const emptyText = computed(() => props.audioFailed
+    ? t('scribe', 'Please check whether your storage is full and try again.')
+    : t('scribe', 'No speech was recognized, or you chose not to keep the text.'))
+</script>
+
+<style scoped>
+.result {
+    padding: 16px 24px 16px 56px;
+    border-bottom: 1px solid var(--color-border);
+}
+.result__saved {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 8px;
+    font-weight: 600;
+    color: var(--color-success-text, var(--color-main-text));
+}
+.result__title label {
+    display: block;
+    color: var(--color-text-maxcontrast);
+}
+.result__title input {
+    width: 100%;
+    max-width: 560px;
+    margin: 2px 0 0;
+    font-size: 20px;
+    font-weight: 600;
+}
+.result__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+</style>

@@ -1,0 +1,88 @@
+{
+  "words": [
+    {
+      "word": "Szczepanski",
+      "heard": [
+        "Czepanski",
+        "Schipanski"
+      ]
+    },
+    {
+      "word": "ScribeCrate",
+      "heard": [
+        "Skriebe Krate",
+        "Skriebegrate"
+      ]
+    },
+    {
+      "word": "Essen",
+      "heard": []
+    },
+    {
+      "word": "Präs 3",
+      "heard": [
+        "Press 3",
+        "Press drei"
+      ]
+    },
+    {
+      "word": "C++",
+      "heard": [
+        "C plus plus",
+        "zeh++"
+      ]
+    },
+    {
+      "word": "$1 Preis",
+      "heard": [
+        "einser Preis"
+      ]
+    }
+  ],
+  "cases": [
+    [
+      "Frau Czepanski, CZEPANSKI und schipanski.",
+      "Frau Szczepanski, Szczepanski und Szczepanski."
+    ],
+    [
+      "Die Skriebe  Krate und Skriebegrate-Server",
+      "Die ScribeCrate und ScribeCrate-Server"
+    ],
+    [
+      "scribecrate läuft",
+      "ScribeCrate läuft"
+    ],
+    [
+      "Wir essen in essen",
+      "Wir essen in essen"
+    ],
+    [
+      "Czepanskistraße bleibt, Presse 3 auch",
+      "Czepanskistraße bleibt, Presse 3 auch"
+    ],
+    [
+      "Abteilung press drei, in zeh++ und C plus plus",
+      "Abteilung Präs 3, in C++ und C++"
+    ],
+    [
+      "der einser Preis",
+      "der $1 Preis"
+    ],
+    [
+      "Ärzepanski ÄCzepanski",
+      "Ärzepanski ÄCzepanski"
+    ],
+    [
+      "Abgabe bis zum 20. Nähner, sagt Frau Nähner",
+      "Abgabe bis zum 20. Jänner, sagt Frau Nähner"
+    ],
+    [
+      "am zwanzigsten Jenner, ab 1. jähner oder Ende Janer",
+      "am zwanzigsten Jänner, ab 1. Jänner oder Ende Jänner"
+    ],
+    [
+      "Die 20 Nähner und den bekannten Jenner kennt der 3. Jennerweg",
+      "Die 20 Nähner und den bekannten Jenner kennt der 3. Jennerweg"
+    ]
+  ]
+}

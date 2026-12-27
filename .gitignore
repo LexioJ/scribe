@@ -1,0 +1,68 @@
+# Dependencies
+/node_modules/
+/vendor/
+composer.lock
+
+# Built from src/ by "make build"
+/js/
+/css/
+/dist/
+/build/
+.vite/
+
+# Whisper models, loaded by the administrator
+/models/
+
+# Signing keys and secrets
+*.key
+*.csr
+*.crt
+*.pem
+.env
+.env.*
+
+# AI assistants
+AGENTS.md
+AGENTS.*.md
+CLAUDE.md
+CLAUDE.*.md
+.claude/
+.claude.md
+.superpowers/
+GEMINI.md
+.gemini/
+.codex/
+.cursor/
+.cursorrules
+.windsurfrules
+.github/copilot-instructions.md
+.aider*
+.warp.md
+WARP.md
+
+# Internal documents
+/docs/internal/
+/docs/superpowers/
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.code-workspace
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Logs, caches and temporary files
+*.log
+npm-debug.log*
+.cache/
+.php_cs.cache
+.php-cs-fixer.cache
+.phpunit.result.cache
+coverage/
+*.tmp
+*.temp
+*.bak
+*.backup
+*.orig

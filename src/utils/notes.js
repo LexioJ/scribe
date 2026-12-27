@@ -1,0 +1,461 @@
+/**
+ * Notes made during a call: what was decided, who does what, what it was about.
+ *
+ * A note is { kind, text, person, at }. `at` is the beginning of the passage it
+ * comes from, in seconds; a passage is { name, start, end, text }.
+ */
+import { dateTask, takeDeadline } from './deadline.js'
+import { splitDue, withoutDue } from './due.js'
+import { noteSections, parseAnswer, splitText } from './minutes.js'
+import { withDigits } from './phrase.js'
+import { splitSentences } from './sections.js'
+import { isDecision, isPromise, isRequest, splitAtRequest } from './spoken.js'
+import { timeRange } from './transcriptDocument.js'
+import { dropWeeks, nameWeeks } from './weeks.js'
+
+/** About 15 minutes of speech. Reading only the latest minutes mixed up topics and people. */
+const MAX_WINDOW = 12_000
+/** Two minutes; a longer speech has too few times to find a place again */
+const MAX_PASSAGE = 1500
+/** The AI sometimes names the passage before or after the right one */
+const SAME_PLACE_SECONDS = 60
+/** The same passage, or one right next to it */
+const HERE_SECONDS = 10
+/** "Start im März [00:12:31]"; models sometimes write several of them in one line */
+const NOTE_WITH_TIME = /(.+?)[\s([,;]*(\d\d):(\d\d):(\d\d)[)\]\s.,;]*/g
+/**
+ * So many of its longer words, and this part of them, have to stand in one passage if a suggestion has no exact
+ * time. Measured with a local model: 42 of 43 pass, all at the right place, but only 16 of 191 in another conversation.
+ */
+const MIN_SAID = 2
+const MIN_SHARE_SAID = 1 / 3
+/** What models add if nobody mentioned a date */
+const NO_DATE = /[.,;\s(]+((kein|ohne) (Datum|Termin)|no date)\b[^,;)]*\)?$/i
+
+/** What it is about. Many entries have the same date or the same week, and that is half of the words of a short one. */
+const withoutTime = (text) => dropWeeks(withoutDue(text))
+const wordsOf = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+
+/** Words of the first text that are in the other one, too */
+function countCommon(text, other, minLength = 1) {
+    const words = wordsOf(other)
+    return [...wordsOf(text)].filter(word => word.length >= minLength && words.has(word)).length
+}
+/** Little words like "der" or "wir" tell nothing about a topic */
+const countTopics = (text, other) => countCommon(text, other, 4)
+
+/** How much of the shorter text is in the other one, 0 to 1 */
+function overlap(a, b) {
+    const size = Math.min(wordsOf(a).size, wordsOf(b).size)
+    return size ? countCommon(a, b) / size : 0
+}
+
+/** Whether a line of the AI says nothing that does not stand in one of these texts already */
+export function isRepeatedFrom(texts, line) {
+    const { size } = wordsOf(withoutTime(line))
+    return size > 0 && texts.some(text => countCommon(withoutTime(line), text) >= size * 0.9)
+}
+
+/** Cut long speeches between sentences; the times in between are estimated by the length of the text */
+export function cutPassages(passages) {
+    return passages.flatMap((passage) => {
+        const { start, end, text } = passage
+        if (text.length <= MAX_PASSAGE) return [passage]
+        const parts = []
+        for (const piece of splitSentences(text).flatMap(sentence => splitText(sentence, MAX_PASSAGE))) {
+            const longer = `${parts.at(-1) ?? ''} ${piece}`.trim()
+            if (parts.length && longer.length <= MAX_PASSAGE) parts[parts.length - 1] = longer
+            else parts.push(piece)
+        }
+        let position = 0
+        const timeAt = (length) => Math.round(start + (end - start) * Math.min(1, length / text.length))
+        return parts.map((part, i) => {
+            const from = position
+            position += part.length + 1
+            return { ...passage, start: timeAt(from), end: i === parts.length - 1 ? end : timeAt(position), text: part }
+        })
+    })
+}
+
+const isNear = (a, b) => a.at === null || b.at === null || Math.abs(a.at - b.at) <= SAME_PLACE_SECONDS
+
+/** How well two notes fit together: 0 for different things, 1 for the same words, 2 for exactly the same note */
+export function similarity(a, b) {
+    if (a.kind !== b.kind) return 0
+    if (a.text === b.text && a.person === b.person && a.at === b.at) return 2
+    const share = overlap(withoutTime(a.text), withoutTime(b.text))
+    return share > 0.5 && isNear(a, b) ? share : 0
+}
+
+/** The same thing in other words. For lists use pairUp(): two notes may be similar and still different */
+export const isSameNote = (a, b) => similarity(a, b) > 0
+
+/**
+ * Find out which entries of two lists belong together. The best pairs come first
+ * and each entry is used once, so "offer for the printer" and "offer for the
+ * server" stay two notes.
+ *
+ * @returns {Array<[any, any]>}
+ */
+export function pairUp(left, right, fit = similarity) {
+    const candidates = left
+        .flatMap(a => right.map(b => ({ a, b, value: fit(a, b) })))
+        .filter(({ value }) => value > 0)
+        .sort((x, y) => y.value - x.value)
+    const used = new Set()
+    const pairs = []
+    for (const { a, b } of candidates) {
+        if (used.has(a) || used.has(b)) continue
+        used.add(a).add(b)
+        pairs.push([a, b])
+    }
+    return pairs
+}
+
+/** A group holds all versions of one note: as suggested, as accepted, as changed */
+export const fitGroup = (versions, note) => Math.max(...versions.map(version => similarity(version, note)))
+
+/** Only a task has a person. Under another heading the name is a part of the text. */
+export const lineOf = ({ person, text }) => person ? `${person}: ${text}` : text
+
+/** The same line, maybe under another heading */
+export const hasSameWords = (a, b) => isNear(a, b) && (a.text === b.text || lineOf(a) === lineOf(b))
+
+/**
+ * As similarity(), but the note may stand under another heading by now: somebody has made a task of
+ * a decision. That only counts for the very same words, because a task often sounds like its decision.
+ * They count more than similar ones under the same heading.
+ */
+export function fitLater(older, note) {
+    const value = similarity(older, note)
+    if (value === 2 || !hasSameWords(older, note)) return value
+    return older.kind === note.kind ? 1.7 : 1.4
+}
+
+/**
+ * The rows of a list, as { key, note }. A note keeps its key, whatever happens to its words or its place: then it stays the
+ * same element of the page, with the focus and under the mouse. Otherwise a click would hit the note that has moved there.
+ */
+export function keepRows(rows, notes, newKey) {
+    const older = new Map(pairUp(rows.map(({ note }) => note), notes, fitLater).map(([before, note]) => [note, before]))
+    const keys = new Map(rows.map(({ key, note }) => [note, key]))
+    return notes.map(note => ({ key: keys.get(older.get(note)) ?? newKey(), note }))
+}
+
+/**
+ * What somebody has removed. Nothing if it stands there in other words or once more, or if several things have
+ * changed at once: then nobody can tell.
+ *
+ * @returns {object|null}
+ */
+export function findLost(before, now) {
+    const paired = new Map(pairUp(before, now, fitLater))
+    const gone = before.filter(note => !paired.has(note))
+    return gone.length === 1 && paired.size === now.length && !now.some(note => isSameNote(note, gone[0])) ? gone[0] : null
+}
+
+/** An entry for the chat is { now, then }: a note as it stands in the document, and as it was sent */
+export const fitEntry = ({ now }, note) => fitLater(now, note)
+
+/** Whether the chat has it just like this */
+export const isPosted = ({ then }, note) => ['kind', 'text', 'person'].every(key => then[key] === note[key])
+
+/** @returns {Map<object, 'sent'|'outdated'>} the notes that are in the chat; outdated: in an older version */
+export function findInChat(notes, sent) {
+    return new Map(pairUp(sent, notes, fitEntry).map(([entry, note]) => [note, isPosted(entry, note) ? 'sent' : 'outdated']))
+}
+
+/** "Jonas" or "jonas wolf" → "Jonas Wolf"; null if nobody has that name, or several people do */
+export function findPerson(name, people) {
+    const wanted = name.trim().toLowerCase()
+    const exact = people.find(person => person.toLowerCase() === wanted)
+    const similar = people.filter(person => person.toLowerCase().split(/\s+/).includes(wanted))
+    return exact ?? (similar.length === 1 ? similar[0] : null)
+}
+
+/** "Jonas: Räume buchen" → { person: 'Jonas Wolf', text: 'Räume buchen' }. Other words with a colon stay in the text. */
+export function splitPerson(text, people) {
+    const [, prefix, rest] = text.match(/^([^:]{1,60}):\s+(.+)$/s) ?? []
+    const person = prefix ? findPerson(prefix, people) : null
+    return person ? { person, text: rest } : { person: '', text }
+}
+
+/**
+ * What the AI suggests. Without an existing passage it may be invented, so
+ * nobody gets to see it.
+ *
+ * @param {string} answer
+ * @param {Array} passages the AI has read
+ * @param {string[]} others in the call, who may have a task without having said anything
+ * @param {Date} today what "bis Mittwoch" and "nächste Woche" refer to
+ */
+export function readSuggestions(answer, passages, others = [], today = new Date()) {
+    const sections = noteSections()
+    const people = [...new Set([...passages.map(({ name }) => name), ...others])]
+    return parseAnswer(answer, sections).flatMap((section, i) => [...section.matchAll(NOTE_WITH_TIME)].flatMap(([, found, hours, minutes, seconds]) => {
+        const text = withDigits(found.replace(NO_DATE, ''))
+        const at = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)
+        const { kind } = sections[i]
+        const isTask = kind === 'task'
+        const { person, text: words } = isTask ? splitPerson(text, people) : { person: '', text }
+        const place = findPlace(words, at, passages)
+        return place ? [{ kind, text: nameWeeks(isTask ? dateTask(words, today) : words, today), person: person && whoDoesIt(person, words, place, passages, people), at: place.start }] : []
+    }))
+}
+
+/** Everybody somebody mentions, in this order */
+export const listNamed = (text, people) => (text.match(/\p{L}+/gu) ?? []).map(word => findPerson(word, people)).filter(Boolean)
+
+/** Whoever is asked for something answers right away */
+export const ANSWER_SECONDS = 10
+
+/** "Danke Jonas, Lukas, klärst du das?": the last name before the request, otherwise one after it */
+export function findAsked(request, people) {
+    const [before, after] = splitAtRequest(request)
+    return listNamed(before, people).at(-1) ?? listNamed(after, people)[0]
+}
+
+/** "Ich notiere, dass du das machst" */
+const TO_SOMEBODY = /(?<!\p{L})(?:[Dd]u|[Ii]hr|(?<=\p{L},? )Sie|[Yy]ou)(?!\p{L})/u
+
+/** "Jonas, kannst du drei Angebote einholen?" – "Ja, ich hole sie ein.": the AI often takes whoever asks for the one who does it */
+function whoDoesIt(person, task, place, passages, people) {
+    // Whoever speaks for a while may ask for one thing and tell about another
+    const [meant] = splitSentences(place.text)
+        .map(sentence => ({ sentence, fit: countTopics(task, sentence), isRequest: isRequest(sentence) }))
+        .sort((a, b) => b.fit - a.fit || b.isRequest - a.isRequest)
+    if (person !== place.name) {
+        const isOwn = meant?.fit > 0 && isPromise(meant.sentence) && !TO_SOMEBODY.test(meant.sentence) && !listNamed(meant.sentence, people).includes(person)
+        return isOwn ? place.name : person
+    }
+    if (isPromise(place.text) || !meant?.isRequest) return person
+    const answer = passages[passages.indexOf(place) + 1]
+    const hasAnswered = answer && answer.name !== person && answer.start - place.end <= ANSWER_SECONDS
+    return findAsked(meant.sentence, people.filter(name => name !== person)) ?? (hasAnswered ? answer.name : '')
+}
+
+/** @returns {object|undefined} the passage a suggestion comes from */
+function findPlace(text, at, passages) {
+    const findBest = (candidates) => {
+        const hits = candidates.map(passage => countTopics(text, passage.text))
+        const most = Math.max(...hits)
+        return { passage: candidates[hits.indexOf(most)], most }
+    }
+    const named = passages.findIndex(({ start }) => start === at)
+    // The AI sometimes names the passage next to the right one …
+    if (named >= 0) return findBest([named, named - 1, named + 1].map(i => passages[i]).filter(Boolean)).passage
+    // … and small models now and then just some time in between. Then only the words can tell.
+    const { passage, most } = findBest(passages)
+    return most >= MIN_SAID && most >= countTopics(text, text) * MIN_SHARE_SAID ? passage : undefined
+}
+
+/** "bestellt" and "Bestellung", "Budget" and "Budgetfrage" */
+export function isKin(a, b) {
+    const shorter = Math.min(a.length, b.length)
+    let same = 0
+    while (same < shorter && a[same] === b[same]) same++
+    return a === b || (same >= 5 && same >= Math.min(6, shorter))
+}
+
+/** What a note is about, with "12.000" as one number */
+function topicsOf({ text }) {
+    const words = wordsOf(withoutTime(text).replace(/(\d)[.,](?=\d{3}(?!\d))/g, '$1'))
+    return [...words].filter(word => word.length >= 4 || /^\d+$/.test(word))
+}
+const countKin = (words, others) => words.filter(word => others.some(other => isKin(word, other))).length
+
+/**
+ * People write down in their own words what the AI suggests later: "Presseaussendung schreiben". So one word out of
+ * two is enough here, and close by even one of three, or a single one if it is a task of the same person.
+ *
+ * Only together with pairUp(), and only for what stands in the document: what was dismissed may have been wrong.
+ * Measured with 20 answers of a local model about three conversations: 287 of 359 repetitions go, 175 with
+ * similarity() alone. When one of the notes was left out, what the AI suggested about it was still there, except
+ * once in 266 cases, and that stood in another note as well.
+ */
+function fitWritten(note, suggestion) {
+    const exact = similarity(note, suggestion)
+    if (exact || note.kind !== suggestion.kind || !isNear(note, suggestion)) return exact
+    const [written, suggested] = [topicsOf(note), topicsOf(suggestion)]
+    const share = Math.min(countKin(written, suggested), countKin(suggested, written)) / (Math.min(written.length, suggested.length) || 1)
+    const isHere = note.at !== null && suggestion.at !== null && Math.abs(note.at - suggestion.at) <= HERE_SECONDS
+    const isSamePerson = note.person && note.person === suggestion.person
+    if (isHere && isSamePerson) return share
+    return share >= (isHere ? 1 / 3 : 1 / 2) ? share : 0
+}
+
+/** Nobody writes down later what was said before that */
+const LOOK_BACK_SECONDS = 180
+
+/**
+ * When it was said what somebody has typed. A new note begins with the time of the proposed sentence, but many people
+ * replace that sentence with something else, and then the time would lead to the wrong place.
+ */
+export function findTimeOf(note, passages) {
+    if (note.at === null) return null
+    const topics = topicsOf(note)
+    const score = (passage) => {
+        const hits = passage ? countKin(topics, topicsOf(passage)) : 0
+        // Whoever has a task has usually said something about it
+        return hits && note.kind === 'task' && passage.name === note.person ? hits + 1 : hits
+    }
+    const recent = passages.filter(({ start }) => Math.abs(start - note.at) <= LOOK_BACK_SECONDS)
+    const best = recent.reduce((a, b) => score(b) >= score(a) ? b : a, null)
+    return score(best) >= MIN_TOPICS && score(best) > score(passages.findLast(({ start }) => start <= note.at)) ? best.start : note.at
+}
+
+/** One word may be anything */
+const MIN_TOPICS = 2
+/** Of what somebody is typing, so much has to stand in the other note */
+const MIN_SHARE_TYPED = 1 / 2
+
+/**
+ * Whether somebody is about to write down what stands there already, for a hint: two people often do that in the same moment.
+ *
+ * @param {object} note as it stands in the form
+ * @param {Array} notes in the document
+ * @returns {object|null} that note
+ */
+export function findTwin(note, notes) {
+    const topics = topicsOf(note)
+    if (topics.length < MIN_TOPICS) return null
+    const fits = notes.map(other => ({ other, fit: countKin(topics, topicsOf(other)) >= topics.length * MIN_SHARE_TYPED ? fitWritten(other, note) : 0 }))
+    const best = fits.reduce((a, b) => b.fit > a.fit ? b : a, { fit: 0 })
+    return best.other ?? null
+}
+
+/** Sentence by sentence has its own time, but captions may still correct it a little */
+const SAME_MOMENT_SECONDS = 2
+
+/** Whether somebody has written down this sentence already. Then the same button is meant for something else. */
+export function isWrittenDown({ kind, text, person = '', at }, notes) {
+    const topics = topicsOf({ text })
+    const isAbout = note => note.kind === kind && note.at !== null && Math.abs(note.at - at) <= SAME_MOMENT_SECONDS && countKin(topics, topicsOf(note)) > 0
+    return notes.some(isAbout) || findTwin({ kind, text, person, at }, notes) !== null
+}
+
+/** A key point that says hardly more than another note, whatever kind that one has. For decisions and tasks the kind is worth something. */
+function isToldBy(note, suggestion) {
+    if (suggestion.kind !== 'point' || !isNear(note, suggestion)) return false
+    const topics = topicsOf(suggestion)
+    const known = countKin(topics, topicsOf(note))
+    return known > 0 && known >= topics.length * 0.75
+}
+
+/**
+ * The AI often writes down a task as a decision or a key point as well: "Miriam bestellt die Kartons bis Montag".
+ * Such a one says who does it, or until when, and at least half of its words are in the task. "Die alten Lizenzen
+ * werden gekündigt" stays a decision, whoever has to do it. The place alone is not enough: people often decide
+ * something and say at once who does it. Measured with a local model: 42 of 51 repeated decisions go, but none
+ * of 44 real ones, and none of 76 key points of a real conversation.
+ */
+function isRepeated(note, task, today) {
+    if (!isNear(note, task)) return false
+    const { text, due } = takeDeadline(note.text, today)
+    const names = [...wordsOf(task.person)].filter(word => /^\p{L}{3,}$/u.test(word))
+    const isNamed = names.some(name => wordsOf(text).has(name))
+    if (!isNamed && (!due || due !== splitDue(task.text).due)) return false
+    const topics = topicsOf({ text }).filter(word => !names.includes(word))
+    const repeated = countKin(topics, topicsOf(task))
+    return repeated > 0 && repeated >= topics.length / 2
+}
+
+/** So that a suggestion is still the same one after the AI has found other words for it */
+export const newId = () => Math.random().toString(36).slice(2, 12)
+
+/** The same task, once from the request and once from the answer. "An offer for the printer" and "for the server" are two. */
+function isAskedAndAnswered(a, b) {
+    if (a.kind !== 'task' || b.kind !== 'task' || !a.person || a.person !== b.person || a.at === b.at || Math.abs(a.at - b.at) > HERE_SECONDS) return false
+    const [some, others] = [topicsOf(a), topicsOf(b)]
+    const size = Math.min(some.length, others.length)
+    return size > 0 && Math.min(countKin(some, others), countKin(others, some)) >= size * 0.75
+}
+
+/**
+ * The newer answer replaces what nobody has touched in the part the AI has read.
+ *
+ * @param {object} options
+ * @param {Array} options.suggestions shown so far
+ * @param {Array} options.found in the new answer, each with an `id` of its own. This may run several
+ *   times for one answer, see createSharedNotes(), so it must not make them up.
+ * @param {Array<Array>} options.handled dismissed or removed, as groups of versions, see
+ *   fitGroup(); these never come back
+ * @param {Array<Array>} options.written what stands in the document, also as groups of versions;
+ *   the same thing in other words is not suggested either
+ * @param {{from: number, to: number}} options.range what the AI has read
+ * @param {Array} options.passages the AI has read
+ * @param {Date} options.today what "bis Mittwoch" refers to
+ * @returns {Array} with an `id` for each
+ */
+export function updateSuggestions({ suggestions, found, handled, written = [], range, passages = [], today = new Date() }) {
+    const isRead = ({ at }) => at >= range.from && at <= range.to
+    const kept = suggestions.filter(note => !isRead(note))
+    const tasks = [...found, ...kept, ...handled.flat(), ...written.flat()].filter(({ kind }) => kind === 'task')
+    // Then it stays a decision, also if it sounds just like the task
+    const isDecided = ({ at }) => isDecision(passages.find(({ start }) => start === at)?.text ?? '')
+    // The AI sometimes says the same thing twice. With a date it says more. Two people who do the same are two tasks.
+    const isSaidTwice = (a, b) => (similarity(a, b) >= 1 && (a.person === b.person || !a.person || !b.person)) || isAskedAndAnswered(a, b)
+    const hasDue = ({ text }) => Boolean(splitDue(text).due)
+    const distinct = found
+        .filter((note, i) => !found.some((other, j) => other !== note && isSaidTwice(other, note) && (hasDue(other) === hasDue(note) ? j < i : hasDue(other))))
+        .filter(note => note.kind === 'task' || isDecided(note) || !tasks.some(task => isRepeated(note, task, today)))
+    const fit = (group, note) => written.includes(group) ? Math.max(...group.map(version => fitWritten(version, note))) : fitGroup(group, note)
+    const known = pairUp([...handled, ...written, ...kept.map(note => [note])], distinct, fit).map(([, note]) => note)
+    const latest = distinct.filter(note => !known.includes(note) && !written.flat().some(version => isToldBy(version, note)))
+    // Somebody may be about to accept the older version
+    const ids = new Map(pairUp(suggestions.filter(isRead), latest).map(([older, note]) => [note, older.id]))
+    return [...kept, ...latest.map(note => ({ ...note, id: ids.get(note) ?? note.id }))]
+}
+
+/** Somebody may have removed the time in the document */
+const passageAt = (at, passages) => at === null ? undefined : passages.findLast(({ start }) => start <= at)
+
+/** @returns {string} who said what a note is about, '' if nobody knows */
+export const speakerFor = ({ at }, passages) => passageAt(at, passages)?.name ?? ''
+
+/** What was said at the place of a note: the sentence that fits best, and one next to it */
+export function quoteFor({ text, at }, passages) {
+    const passage = passageAt(at, passages)
+    if (!passage) return ''
+    const sentences = splitSentences(passage.text)
+    const hits = sentences.map(sentence => countTopics(text, sentence))
+    const best = hits.indexOf(Math.max(...hits))
+    const isBeforeBetter = (hits[best - 1] ?? -1) > (hits[best + 1] ?? -1)
+    return sentences.slice(isBeforeBetter ? best - 1 : best, isBeforeBetter ? best + 1 : best + 2).join(' ')
+}
+
+/**
+ * What was said about a note that somebody is typing. Nothing if nobody has said that: the words that were proposed
+ * before would stand below something else.
+ *
+ * @returns {{at: number|null, quote: string}}
+ */
+export function findSaid(note, passages) {
+    const at = findTimeOf(note, passages)
+    const quote = quoteFor({ text: note.text, at }, passages)
+    return { at, quote: countKin(topicsOf(note), topicsOf({ text: quote })) ? quote : '' }
+}
+
+/**
+ * The part of the transcript the AI reads now.
+ *
+ * @param {Array} passages of the whole transcript, see cutPassages()
+ * @param {number} since where the current part begins
+ * @returns {{text: string, passages: Array, next: number|null}} next: where to go
+ *   on if there is more text than fits
+ */
+export function windowFrom(passages, since) {
+    const within = []
+    let text = ''
+    for (const passage of passages.filter(({ start }) => start >= since)) {
+        const { name, start, end } = passage
+        const added = `${text && '\n'}${name} ${timeRange({ startTime: start, endTime: end })}\n${passage.text}`
+        if (text.length + added.length > MAX_WINDOW) {
+            // Half of it is read again: what the AI overlooks once, it may find the second time
+            return { text, passages: within, next: within[Math.ceil(within.length / 2)].start }
+        }
+        text += added
+        within.push(passage)
+    }
+    return { text, passages: within, next: null }
+}

@@ -1,0 +1,1192 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { computed, createApp, h, nextTick, reactive, shallowRef, toRefs } from 'vue'
+
+const env = vi.hoisted(() => ({ config: {}, sources: [], session: null, record: null, isEncrypted: false }))
+vi.mock('@nextcloud/initial-state', () => ({ loadState: () => env.config }))
+vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'anna', displayName: 'Anna' }), getRequestToken: () => 'token' }))
+vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
+vi.mock('@nextcloud/router', () => ({ generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all), generateOcsUrl: path => path }))
+const axios = vi.hoisted(() => ({ get: null }))
+vi.mock('@nextcloud/axios', () => ({ default: axios }))
+vi.mock('@nextcloud/vue', async () => {
+    const { defineComponent, h } = await import('vue')
+    const element = (tag, defaults) => defineComponent({ props: ['href'], setup: (props, { slots, attrs }) => () => h(props.href ? 'a' : tag, { ...defaults, ...attrs, href: props.href }, Object.values(slots).map(slot => slot())) })
+    return { NcAvatar: element('i'), NcButton: element('button', { type: 'button' }), NcLoadingIcon: element('i'), NcNoteCard: element('div'), NcPopover: { props: ['shown'], emits: ['update:shown'], render() { return h('div', [h('div', { onClick: () => this.$emit('update:shown', !this.shown) }, this.$slots.trigger()), this.shown ? this.$slots.default() : null]) } } }
+})
+vi.mock('../../src/composables/useCallSession.js', () => ({ useCallSession: () => env.session }))
+vi.mock('../../src/composables/useTranscriptFiles.js', () => ({ useTranscriptFiles: () => ({}) }))
+vi.mock('../../src/talk/callSources.js', () => ({ findSources: async () => env.sources, isEncrypted: () => env.isEncrypted }))
+vi.mock('../../src/talk/callRecord.js', () => ({ findRecord: () => env.record }))
+
+import { createFakeTalk } from './fakeTalk.js'
+import { openCall } from '../../src/talk/talkCall.js'
+import TalkApp from '../../src/TalkApp.vue'
+
+const ROOM = { token: 'abc', displayName: 'Budgetrunde', type: 2, participantType: 1, attributes: 0, objectType: '', liveTranscriptionLanguageId: '' }
+let app
+let page
+let call
+let gone
+let progress
+let state
+let notes
+let sent
+
+async function open(room = ROOM, more = {}) {
+    page = { tab: document.createElement('section'), bar: document.createElement('div'), sync: vi.fn(), openTab: vi.fn(), focusCall: vi.fn(), returnToTab: vi.fn(() => { page.isVisible = true }), isTabVisible: () => page.isVisible, isVisible: true, hasTab: () => page.isKnown, isKnown: true }
+    call = {
+        token: 'abc', isRunning: true, isActive: () => call.isRunning,
+        loadPeople: async () => {}, listPresent: () => [], sendMessage: vi.fn(async () => {}),
+        listPeople: () => [
+            { key: 'users/miriam', name: 'Miriam Kaya', user: { id: 'miriam' } }, { key: 'guests/Gerda', name: 'Gerda', user: null },
+            { key: 'users/ben1', name: 'Ben', user: { id: 'ben1' } }, { key: 'users/ben2', name: 'Ben', user: { id: 'ben2' } },
+        ],
+        ...more,
+    }
+    gone = vi.fn()
+    progress = []
+    const result = ({ file, isOwn, isRunning, startedAt, seconds }) => h('p', { class: 'result' }, JSON.stringify([file.fileId, isOwn, isRunning, startedAt, seconds]))
+    app = createApp({ render: () => h(TalkApp, { page, call, room, onGone: gone, onProgress: (...args) => progress.push(args) }, { result, next: ({ file, isOwn }) => h('p', { class: 'next' }, JSON.stringify([file.fileId, isOwn])) }) })
+    app.mount(page.tab)
+    await vi.advanceTimersByTimeAsync(0)
+    await nextTick()
+}
+const text = () => page.tab.textContent.replace(/\s+/g, ' ')
+const result = () => { const found = page.tab.querySelector('.result'); return found ? JSON.parse(found.textContent) : undefined }
+const button = label => [...page.tab.querySelectorAll('button, a, .talk__views label')].find(b => b.textContent.includes(label))
+
+beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    env.config = { language: 'de', transcriptionMode: 'auto', wsUrl: '', requireConsent: false }
+    env.sources = ['talk-captions', 'transformers']
+    env.record = null
+    env.isEncrypted = false
+    state = reactive({
+        state: 'idle', problem: null, file: null, provider: null, switchedFrom: null, isSilent: false, isBusy: false, hasSaveFailed: false, time: '00:00', live: null,
+        audience: 'none', hasAudienceFailed: false, isHelping: false, startedAt: 1000, seconds: 62,
+    })
+    const stored = new Map()
+    vi.stubGlobal('localStorage', { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) })
+    notes = shallowRef([])
+    sent = shallowRef([])
+    env.session = {
+        ...toRefs(state),
+        start: vi.fn(),
+        join: vi.fn(),
+        stop: vi.fn(),
+        setAudience: vi.fn(),
+        reread: vi.fn(async () => {}),
+        amend: vi.fn(async () => true),
+        accept: vi.fn(async () => true),
+        readRest: vi.fn(),
+        handOver: vi.fn(),
+        notes: {
+            notes, suggestions: shallowRef([]), unsent: computed(() => notes.value.filter(note => !sent.value.includes(note))),
+            hasAi: shallowRef(false), aiState: shallowRef('off'), answeredAt: shallowRef(null), hasFailed: shallowRef(false), isWaiting: shallowRef(false), isRunning: shallowRef(true),
+            claim: vi.fn(async (list) => {
+                const before = sent.value
+                const open = list.filter(note => !before.includes(note))
+                sent.value = [...before, ...open]
+                return { notes: open, giveBack: () => { sent.value = before } }
+            }),
+            chatState: note => sent.value.includes(note) ? 'sent' : null, latest: kind => ({ kind, text: '', person: '', at: 0 }), readPassages: () => [], readWords: () => [], isSettled: () => true, hasRest: shallowRef(false), skipRest: vi.fn(), isLate: shallowRef(false), others: shallowRef([]), lost: shallowRef(null), canWrite: () => true, tellWriting: vi.fn(), recent: () => [], settledAs: () => null, dismiss: vi.fn(async () => {}),
+        },
+    }
+    axios.get = vi.fn(async () => ({ data: { hasAi: true, summaryBot: null } }))
+    axios.post = vi.fn(async () => ({ data: { contacts: [] } }))
+})
+afterEach(() => {
+    app.unmount()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+})
+
+it('only uses what a real call offers', async () => {
+    await open()
+    window.OCA = { Talk: { SimpleWebRTC: createFakeTalk() } }
+    const real = openCall('abc')
+    delete window.OCA
+    const used = Object.keys(call).filter(name => typeof call[name] === 'function')
+    expect(used.filter(name => !(name in real))).toEqual([])
+})
+
+describe('before a transcript', () => {
+    it('says what will happen and starts with one click', async () => {
+        await open()
+        expect(text()).toContain('Everyone can read and edit it. No sound is recorded. To finish, just hang up.')
+        expect(text()).toMatch(/Speech recognition: ?Server of your organization \(Talk\)/)
+        button('Start transcript').click()
+        expect(env.session.start).toHaveBeenCalledWith({
+            call, sources: ['talk-captions', 'transformers'], language: 'de', container: expect.any(HTMLElement), record: null, audience: 'none',
+        })
+    })
+
+    it('says that guests can read along', async () => {
+        await open({ ...ROOM, type: 3 })
+        expect(text()).toContain('Guests can read along too')
+    })
+
+    it('says that the transcript of an encrypted call can be read on the server', async () => {
+        env.config.platformName = 'Amtscloud'
+        await open()
+        expect(text()).not.toContain('encrypted')
+        app.unmount()
+        env.isEncrypted = true
+        await open()
+        expect(text()).toContain('This call is end-to-end encrypted, the transcript is not: it is stored in Amtscloud as readable text.')
+    })
+
+    it('asks for consent with the same click', async () => {
+        env.config.requireConsent = true
+        await open()
+        expect(text()).toContain('Ask them briefly: “Scribe is writing along here. Does everyone agree?”')
+        expect(button('Everyone agrees')).toBeTruthy()
+    })
+
+    it('mentions the load on the computer', async () => {
+        env.sources = ['transformers']
+        await open()
+        expect(text()).toContain('Recognition runs on your computer')
+    })
+
+    it('uses the language of the captions if the conversation has one', async () => {
+        await open({ ...ROOM, liveTranscriptionLanguageId: 'cs' })
+        expect(page.tab.querySelector('#scribe-talk-language').value).toBe('cs')
+        expect(text()).not.toContain('captions of everyone')
+        page.tab.querySelector('select').value = 'en'
+        page.tab.querySelector('select').dispatchEvent(new Event('change'))
+        await nextTick()
+        expect(text()).toContain('This language then applies to the captions of everyone.')
+    })
+
+    it('says that the language applies to everyone if Talk guessed it so far', async () => {
+        await open()
+        expect(text()).toContain('This language then applies to the captions of everyone.')
+    })
+
+    it('explains why there is nothing to start with', async () => {
+        env.sources = []
+        await open()
+        expect(text()).toContain('There is no server for speech recognition')
+        expect(button('Start transcript')).toBeUndefined()
+    })
+
+    it('offers to continue after reloading the page', async () => {
+        env.record = { file: { fileId: 7 }, startedAt: 5 }
+        await open()
+        button('Continue transcript').click()
+        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record }))
+    })
+
+    it.each([['talk', 'Talk does not answer'], ['role', 'Only moderators'], ['engine', 'does not answer'], ['share', 'could not be shared'], ['document', 'could not be opened'], ['document', 'whether your storage is full']])(
+        'explains a problem (%s) and can start again', async (problem, expected) => {
+            Object.assign(state, { state: 'failed', problem })
+            await open()
+            expect(text()).toContain(expected)
+            expect(button('Start transcript')).toBeTruthy()
+        })
+})
+
+describe('the keyboard focus', () => {
+    it('stays in the tab when the pressed button disappears', async () => {
+        await open()
+        page.tab.tabIndex = 0
+        document.body.append(page.tab)
+        button('Start transcript').focus()
+        Object.assign(state, { state: 'connecting', isBusy: true })
+        await nextTick()
+        await nextTick()
+        expect(document.activeElement).toBe(page.tab)
+        page.tab.remove()
+    })
+
+    it('leads from the end of the tab to the buttons of the call, which are far away without a mouse, but not after the call', async () => {
+        await open()
+        const last = () => [...page.tab.querySelectorAll('button, select, input')].at(-1)
+        expect(last().textContent).toBe('Go to the buttons of the call')
+        last().click()
+        expect(page.focusCall).toHaveBeenCalledOnce()
+        Object.assign(state, { state: 'recording', isBusy: true })
+        await nextTick()
+        expect(last().textContent).toBe('Go to the buttons of the call')
+        // Next to the clock nobody knows what "Only me" is about
+        expect([...page.tab.querySelector('.talk__audience').options].map(({ text }) => text)).toEqual(['Work on it: only me', 'With moderators', 'With everyone'])
+    })
+
+    it('comes to the result after hanging up: the button for that is gone, and with it the place on the page', async () => {
+        await open()
+        page.tab.tabIndex = 0
+        document.body.append(page.tab)
+        Object.assign(state, { state: 'recording', isBusy: true })
+        await nextTick()
+        document.activeElement.blur()
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        await nextTick()
+        expect(document.activeElement).toBe(page.tab)
+        page.tab.remove()
+    })
+
+    it('is not taken away from Talk', async () => {
+        await open()
+        const chat = document.body.appendChild(document.createElement('input'))
+        document.body.append(page.tab)
+        chat.focus()
+        Object.assign(state, { state: 'done' })
+        await nextTick()
+        await nextTick()
+        expect(document.activeElement).toBe(chat)
+        page.tab.remove()
+        chat.remove()
+    })
+})
+
+it('explains a long wait for Whisper', async () => {
+    Object.assign(state, { state: 'connecting', isBusy: true, provider: 'transformers' })
+    await open()
+    expect(text()).toContain('The first time can take a minute')
+    expect(button('Cancel')).toBeTruthy()
+})
+
+describe('during a transcript', () => {
+    beforeEach(async () => {
+        Object.assign(state, { state: 'recording', isBusy: true, time: '12:41', provider: 'talk-captions', live: { text: 'Die könnte ich', person: { name: 'Miriam Kaya' } } })
+        await open()
+    })
+
+    it('shows time, live text and where the text comes from', () => {
+        expect(text()).toContain('12:41')
+        expect(text()).toContain('Miriam Kaya')
+        expect(text()).toContain('Die könnte ich')
+        expect(text()).toContain('Speech recognition: Server of your organization (Talk)')
+        // "Leave call" stands above: somebody who only hears the buttons did not know what of both ends here
+        expect(button('Finish').getAttribute('aria-label')).toBe('Finish the transcript')
+        button('Finish').click()
+        expect(env.session.stop).toHaveBeenCalled()
+    })
+
+    it('something can be written down from the full text as well: three of four people had to guess that the overview is for that', async () => {
+        const place = () => page.tab.querySelector('.talk__source [role=group]')
+        expect([...place().querySelectorAll('button')].map(b => b.textContent.trim())).toEqual(['Decision', 'Task', 'Open question', 'Note'])
+        env.session.notes.latest = kind => ({ kind, text: 'Wir nehmen den zweiten Februar', person: '', at: 5 })
+        place().querySelector('[data-capture=decision]').click()
+        await vi.advanceTimersByTimeAsync(0)
+        await nextTick()
+        expect(place()).toBeNull()
+        const form = page.tab.querySelector('.notes form')
+        expect(form.closest('.notes').style.display).toBe('')
+        expect(form.querySelector('textarea').value).toContain('2. Februar')
+    })
+
+    it('the way to the buttons of the call is short in both directions: with Shift and Tab it led through every entry, 32 steps', async () => {
+        notes.value = [{ kind: 'decision', text: 'Start im März', person: '', at: 5 }]
+        const before = (view) => {
+            const all = [...page.tab.querySelectorAll(`${view} :is(button, a, input, select, [tabindex="0"])`)]
+            return all[all.findIndex(b => b.dataset.capture === 'decision') - 1]
+        }
+        expect(before('.talk__source').textContent).toBe('Go to the buttons of the call')
+        button('Overview').click()
+        await nextTick()
+        await nextTick()
+        const way = before('.notes')
+        expect(way.textContent).toBe('Go to the buttons of the call')
+        way.click()
+        expect(page.focusCall).toHaveBeenCalled()
+    })
+
+    it('announces the state but not every second', () => {
+        const status = page.tab.querySelector('[role="status"]')
+        expect(status.textContent).toContain('Scribe is writing along')
+        expect(status.textContent).not.toContain('12:41')
+    })
+
+    it('tells when the source changed or none delivers', async () => {
+        Object.assign(state, { provider: 'transformers', switchedFrom: 'talk-captions' })
+        await nextTick()
+        expect(text()).toContain('No text arrived from “Server of your organization (Talk)”.')
+        state.isSilent = true
+        await nextTick()
+        expect(text()).toContain('no text arrives')
+    })
+
+    it('says that the text is far behind, wherever people look, and also to those who help', async () => {
+        const warning = 'Speech recognition cannot keep up at the moment, the text comes late. What has not arrived when the call ends stays missing.'
+        expect(text()).not.toContain('cannot keep up')
+        env.session.notes.isLate.value = true
+        await nextTick()
+        expect(text()).toContain(warning)
+        button('Overview').click()
+        await nextTick()
+        expect(text()).toContain(warning)
+        state.isHelping = true
+        await nextTick()
+        expect(text()).toContain(warning)
+        // Above the buttons, because they must not move when it comes or goes
+        const all = [...page.tab.querySelectorAll('.notes__footer .notes__warning, .notes__footer .kinds')]
+        expect(all.map(element => element.matches('.kinds') ? 'buttons' : 'warning')).toEqual(['warning', 'buttons'])
+        // Whoever has written it down has finished
+        env.session.notes.isRunning.value = false
+        await nextTick()
+        expect(text()).not.toContain(warning)
+        expect(text()).toContain('Speech recognition could not keep up. The last part of the call is missing in the transcript.')
+    })
+
+    it('points to the tab from the bar above the call when it is not visible', async () => {
+        expect(page.bar.textContent).toBe('')
+        page.isVisible = false
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(page.bar.textContent).toContain('Scribe is writing along')
+        page.bar.querySelector('button').click()
+        expect(page.openTab).toHaveBeenCalled()
+        // A button that leads nowhere is worse than none, e.g. in a future version of Talk
+        page.isKnown = false
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(page.bar.textContent).toBe('')
+    })
+})
+
+describe('the overview', () => {
+    const TASK = { kind: 'task', text: 'zwei Angebote einholen', person: 'Miriam Kaya', at: 740 }
+    const doc = () => page.tab.querySelector('.talk__document')
+    const press = async (label) => { button(label).click(); await vi.advanceTimersByTimeAsync(0); await nextTick() }
+
+    beforeEach(async () => {
+        Object.assign(state, { state: 'recording', isBusy: true, provider: 'talk-captions', file: { fileId: 7, title: 'Budgetrunde' } })
+        await open()
+        document.body.append(page.tab)
+    })
+    afterEach(() => page.tab.remove())
+
+    it('is one click away, and the document stays where it is', async () => {
+        expect(doc().style.display).toBe('')
+        await press('Overview')
+        expect(doc().style.display).toBe('none')
+        expect(text()).toContain('Write down the following:')
+        await press('Full text')
+        expect(doc().style.display).toBe('')
+    })
+
+    it('offers suggestions if there is an AI', async () => {
+        await press('Overview')
+        expect(button('Switch on suggestions')).toBeTruthy()
+    })
+
+    it('offers everybody who has been in the call for a task, whether they came later or have left already', async () => {
+        const [david, gerda] = ['David Lang', 'Gerda'].map(name => ({ key: `guests/${name}`, name, user: null }))
+        const offered = async () => {
+            await press('Task')
+            page.tab.querySelector('.person-field__button').click()
+            await nextTick()
+            const names = [...page.tab.querySelectorAll('.person-form ul')][0].textContent
+            await press('Cancel') // the choice
+            await press('Cancel')
+            return ['Gerda', 'David Lang'].filter(name => names.includes(name))
+        }
+        call.listPeople = () => [gerda]
+        await press('Overview')
+        expect(await offered()).toEqual(['Gerda'])
+        call.listPeople = () => [david]
+        expect(await offered()).toEqual(['Gerda', 'David Lang'])
+    })
+
+    it('says how many suggestions wait there', async () => {
+        env.session.notes.suggestions.value = [TASK, TASK]
+        await nextTick()
+        // Two what? "Overview (2)" was a riddle for everybody.
+        expect(button('Overview').textContent).toMatch(/^\s*Overview.*2 new\s*$/)
+        expect(button('Overview').querySelector('[aria-label="Suggestions of the AI"]')).toBeTruthy()
+        env.session.notes.suggestions.value = []
+        await nextTick()
+        expect(button('Overview').textContent.trim()).toBe('Overview')
+    })
+
+    it('leads to them with a click on that, also if the overview is open already', async () => {
+        const shown = []
+        window.Element.prototype.scrollIntoView = function () { shown.push(this.textContent.replace(/\s+/g, ' ').trim()) }
+        const again = async () => { page.tab.querySelector('.talk__views input:checked').click(); await nextTick(); await nextTick() }
+        const QUESTION = { id: 's2', kind: 'question', text: 'Wer hält die Rede?', person: '', at: 30 }
+        notes.value = [{ kind: 'decision', text: 'Start im März', person: '', at: 5 }]
+        env.session.notes.suggestions.value = [{ ...TASK, id: 's1' }, QUESTION]
+        await nextTick()
+        await press('Overview')
+        await nextTick()
+        expect(shown).toHaveLength(1)
+        expect(shown[0]).toContain(TASK.text)
+        // The next ones stand under another heading
+        await again()
+        expect(shown[1]).toContain(QUESTION.text)
+        // Not away from what somebody is writing
+        await press('Decision')
+        shown.length = 0
+        await again()
+        expect(shown).toEqual([])
+        // Nothing to show
+        await press('Cancel')
+        env.session.notes.suggestions.value = []
+        await nextTick()
+        shown.length = 0
+        await again()
+        expect(shown).toEqual([])
+        delete window.Element.prototype.scrollIntoView
+    })
+
+    it('goes into the chat, in the format of the bot if it listens', async () => {
+        axios.get.mockResolvedValue({ data: { hasAi: true, summaryBot: 'Protokoll' } })
+        notes.value = [TASK, { ...TASK, person: 'Gerda' }, { ...TASK, person: 'Ben' }, { kind: 'decision', text: 'Start im März', person: '', at: 5 }]
+        await press('Overview')
+        await press('Post all in the chat (4)')
+        expect(axios.get).toHaveBeenLastCalledWith('/apps/scribe/api/talk/abc', expect.anything())
+        // Two people called Ben: better mention nobody than the wrong one
+        expect(call.sendMessage).toHaveBeenCalledWith('- decision: Start im März\n- [ ] @"miriam" zwei Angebote einholen\n- [ ] Gerda: zwei Angebote einholen\n- [ ] Ben: zwei Angebote einholen')
+        expect(text()).toContain('Everything is in the chat.')
+        expect(env.session.stop).not.toHaveBeenCalled()
+        // Only what is new
+        notes.value = [...notes.value, { kind: 'point', text: 'Budget reicht', person: '', at: 9 }]
+        await nextTick()
+        await press('Post in the chat (1)')
+        expect(call.sendMessage).toHaveBeenLastCalledWith('- note: Budget reicht')
+    })
+
+    it('can go into the chat one by one', async () => {
+        const other = { kind: 'decision', text: 'Start im März', person: '', at: 5 }
+        notes.value = [other, TASK]
+        await press('Overview')
+        page.tab.querySelector('[aria-label="Post in the chat: Start im März"]').click()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(call.sendMessage).toHaveBeenCalledWith('**Decision:** Start im März')
+        await press('Post in the chat (1)')
+        expect(call.sendMessage).toHaveBeenLastCalledWith('- [ ] @"miriam" zwei Angebote einholen')
+        expect(call.sendMessage).toHaveBeenCalledTimes(2)
+    })
+
+    it('is not forgotten when finishing', async () => {
+        notes.value = [TASK]
+        await press('Finish')
+        expect(env.session.stop).not.toHaveBeenCalled()
+        expect(text()).toContain('Some entries are not in the chat yet.')
+        await press('Back')
+        expect(text()).not.toContain('Some entries are not in the chat yet.')
+        await press('Finish')
+        call.sendMessage.mockRejectedValueOnce(new Error('no'))
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        await press('Post in the chat and finish')
+        expect(text()).toContain('The message could not be sent.')
+        expect(env.session.stop).not.toHaveBeenCalled()
+        await press('Post in the chat and finish')
+        expect(call.sendMessage).toHaveBeenLastCalledWith('- [ ] @"miriam" zwei Angebote einholen')
+        expect(env.session.stop).toHaveBeenCalledOnce()
+        console.error.mockRestore()
+    })
+
+    it('goes into the chat once, also if somebody else is faster', async () => {
+        notes.value = [TASK]
+        await press('Overview')
+        env.session.notes.claim.mockImplementationOnce(async (list) => { sent.value = list; return { notes: [], giveBack() {} } })
+        await press('Post in the chat (1)')
+        expect(call.sendMessage).not.toHaveBeenCalled()
+        expect(text()).toContain('Everything is in the chat.')
+    })
+
+    it('does not finish by itself when notes are posted one by one', async () => {
+        notes.value = [TASK]
+        await press('Finish')
+        page.tab.querySelector('[aria-label^="Post in the chat: "]').click()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(call.sendMessage).toHaveBeenCalledOnce()
+        expect(env.session.stop).not.toHaveBeenCalled()
+    })
+
+    it('finishes without the chat if somebody wants that', async () => {
+        notes.value = [TASK]
+        await press('Finish')
+        await press('Only finish')
+        expect(call.sendMessage).not.toHaveBeenCalled()
+        expect(env.session.stop).toHaveBeenCalledOnce()
+    })
+
+    it('can still go into the chat after hanging up, but the bot does not listen any more', async () => {
+        axios.get.mockResolvedValue({ data: { hasAi: true, summaryBot: 'Protokoll' } })
+        notes.value = [TASK]
+        call.isRunning = false
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        expect(text()).toContain('One entry is not in the chat yet.')
+        // Others may have corrected something since then
+        env.session.reread.mockImplementation(async () => { notes.value = [{ ...TASK, text: 'drei Angebote einholen' }] })
+        await press('Post in the chat (1)')
+        expect(call.sendMessage).toHaveBeenCalledExactlyOnceWith('- [ ] @"miriam" drei Angebote einholen')
+        expect(text()).toContain('Everything is in the chat.')
+    })
+
+    it('can be chosen one by one after hanging up as well', async () => {
+        const start = { kind: 'decision', text: 'Start im März', person: '', at: 5 }
+        const [school, budget] = ['Wer schult?', 'Reicht das Budget?'].map((question, i) => ({ kind: 'question', text: question, person: '', at: 20 + i }))
+        notes.value = [start, TASK, school, budget]
+        sent.value = [start] // during the call
+        call.isRunning = false
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        const lines = () => [...page.tab.querySelectorAll('.notes-list li')].map(li => li.textContent.replace(/\s+/g, ' ').trim())
+        // Complete, also with what was posted during the call
+        expect(lines()).toEqual(['Start im März in the chat', 'Miriam Kaya: zwei Angebote einholen', 'Wer schult?', 'Reicht das Budget?'])
+        page.tab.querySelector('[aria-label="Post in the chat: Wer schult?"]').click()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(call.sendMessage).toHaveBeenCalledExactlyOnceWith('**Open question:** Wer schult?')
+        expect(lines()).toEqual(['Start im März in the chat', 'Miriam Kaya: zwei Angebote einholen', 'Wer schult? in the chat', 'Reicht das Budget?'])
+        await press('Post all in the chat (2)')
+        expect(call.sendMessage).toHaveBeenLastCalledWith('**Tasks**\n- [ ] @"miriam" zwei Angebote einholen\n\n**Open questions**\n- Reicht das Budget?')
+        expect(text()).toContain('Everything is in the chat.')
+    })
+
+    it('can be corrected after hanging up, with the names of the people', async () => {
+        notes.value = [TASK]
+        call.isRunning = false
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        page.tab.querySelector('[aria-label="Change: zwei Angebote einholen"]').click()
+        await vi.advanceTimersByTimeAsync(0)
+        page.tab.querySelector('.person-field__button').click()
+        await vi.advanceTimersByTimeAsync(0)
+        // Two people called Ben: both are there
+        expect([...page.tab.querySelectorAll('.person-form section:first-child li button > span:last-child')].map(name => name.textContent.trim())).toEqual(['Miriam Kaya', 'Gerda', 'Ben', 'Ben'])
+        page.tab.querySelector('.person-field__button').click()
+        await nextTick()
+        page.tab.querySelector('textarea').value = 'drei Angebote einholen'
+        page.tab.querySelector('textarea').dispatchEvent(new Event('input'))
+        page.tab.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+        expect(env.session.amend).toHaveBeenCalledExactlyOnceWith(TASK, { ...TASK, text: 'drei Angebote einholen' })
+    })
+
+    describe('what somebody is still typing when the call ends', () => {
+        const field = () => page.tab.querySelector('textarea')
+        const type = async (words) => { field().value = words; field().dispatchEvent(new Event('input')); await nextTick() }
+        const save = () => page.tab.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+        const end = async () => {
+            call.isRunning = false
+            state.state = 'finishing'
+            await nextTick()
+            Object.assign(state, { state: 'done', isBusy: false })
+            await nextTick()
+        }
+
+        beforeEach(async () => {
+            env.session.notes.latest = kind => ({ kind, text: 'Das war der letzte Satz', person: '', at: 5 })
+            await press('Overview')
+        })
+
+        it('is not lost', async () => {
+            await press('Decision')
+            await type('Die Schulung findet im März statt')
+            await end()
+            expect(field().value).toBe('Die Schulung findet im März statt')
+            expect(text()).toContain('You were just writing this. It is not saved yet.')
+            save()
+            const [[, saved]] = env.session.amend.mock.calls
+            expect(saved).toEqual({ kind: 'decision', text: 'Die Schulung findet im März statt', person: '', at: 5 })
+            notes.value = [saved]
+            await vi.advanceTimersByTimeAsync(0)
+            expect(field()).toBeNull()
+            expect(text()).toContain('One entry is not in the chat yet.')
+            expect(text()).not.toContain('It is not saved yet.')
+        })
+
+        it('is not lost either if it corrects something', async () => {
+            notes.value = [TASK]
+            await nextTick()
+            page.tab.querySelector('[aria-label="Change: zwei Angebote einholen"]').click()
+            await nextTick()
+            await type('drei Angebote einholen')
+            await end()
+            // In the place of the old words, not beside them
+            expect(page.tab.querySelectorAll('.notes-list li')).toHaveLength(1)
+            expect(field().value).toBe('drei Angebote einholen')
+            save()
+            expect(env.session.amend).toHaveBeenCalledExactlyOnceWith(TASK, { ...TASK, text: 'drei Angebote einholen' })
+        })
+
+        it('can be thrown away', async () => {
+            await press('Decision')
+            await type('Die Schulung')
+            await end()
+            expect(button('Remove')).toBeUndefined() // it is nowhere yet
+            await press('Cancel')
+            expect(field()).toBeNull()
+            expect(text()).toContain('Nothing has been written down.')
+            expect(env.session.amend).not.toHaveBeenCalled()
+        })
+
+        it('belongs to the suggestion if it was about one', async () => {
+            const MOVE = { id: 'a', kind: 'decision', text: 'Der Umzug ist im Mai', person: '', at: 520 }
+            notes.value = [TASK]
+            env.session.notes.suggestions.value = [MOVE]
+            await nextTick()
+            await press('Change')
+            await type('Der Umzug ist am 3. Mai')
+            await end()
+            expect(page.tab.querySelector('.notes-list form')).toBeNull()
+            expect(page.tab.querySelector('.suggestions form')).toBeTruthy()
+            expect(field().value).toBe('Der Umzug ist am 3. Mai')
+            save()
+            expect(env.session.accept).toHaveBeenCalledExactlyOnceWith(MOVE, { ...MOVE, text: 'Der Umzug ist am 3. Mai' })
+            expect(env.session.amend).not.toHaveBeenCalled()
+        })
+
+        it('is still there if the same transcript goes on and ends again', async () => {
+            const goOn = async (fileId) => {
+                call.isRunning = true
+                Object.assign(state, { state: 'connecting', isBusy: true })
+                await nextTick()
+                Object.assign(state, { state: 'recording', file: { fileId, title: 'Budgetrunde' } })
+                await nextTick()
+            }
+            await press('Decision')
+            await type('Die Schulung')
+            await end()
+            await type('Die Schulung findet im März')
+            await goOn(7)
+            expect(field()).toBeNull()
+            await end()
+            expect(field().value).toBe('Die Schulung findet im März')
+            // It does not belong into another one
+            await goOn(8)
+            await end()
+            expect(field()).toBeNull()
+        })
+
+        it('is only what somebody has typed, not a proposal', async () => {
+            await press('Decision')
+            expect(field().value).toBe('Das war der letzte Satz')
+            await end()
+            expect(field()).toBeNull()
+        })
+    })
+
+    describe('what the AI has suggested', () => {
+        const MOVE = { id: 'a', kind: 'decision', text: 'Der Umzug ist im Mai', person: '', at: 520 }
+        const end = async () => {
+            call.isRunning = false
+            Object.assign(state, { state: 'done', isBusy: false })
+            await vi.advanceTimersByTimeAsync(0)
+            await nextTick()
+        }
+        const block = () => page.tab.querySelector('.suggestions')
+
+        it('is still there after hanging up, below the overview', async () => {
+            notes.value = [TASK]
+            env.session.notes.suggestions.value = [MOVE]
+            await end()
+            expect(page.tab.querySelector('.notes-list').compareDocumentPosition(block())).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+            expect(button('Suggestions of the AI (1)')).toBeTruthy()
+            expect(block().textContent).toContain('Others only see what you accept.')
+            // Whatever is posted, it is not among it
+            await press('Post in the chat (1)')
+            expect(call.sendMessage).toHaveBeenCalledExactlyOnceWith('- [ ] @"miriam" zwei Angebote einholen')
+            await press('Accept')
+            expect(env.session.accept).toHaveBeenCalledExactlyOnceWith(MOVE)
+        })
+
+        it('can be dismissed, and others may see it', async () => {
+            env.session.notes.suggestions.value = [MOVE]
+            state.audience = 'moderators'
+            await end()
+            expect(block().textContent).toContain('Those who work on it see them too.')
+            await press('Dismiss')
+            expect(env.session.notes.dismiss).toHaveBeenCalledExactlyOnceWith(MOVE)
+        })
+
+        it('comes later for what was said last, and nobody has to wait for it', async () => {
+            Object.assign(env.session.notes, { hasRest: shallowRef(true), aiState: shallowRef('working') })
+            app.unmount()
+            await open()
+            await end()
+            expect(block().textContent).toContain('The AI is still reading what was said last.')
+            await press('Cancel')
+            expect(env.session.notes.skipRest).toHaveBeenCalledOnce()
+            env.session.notes.aiState.value = 'failed'
+            await nextTick()
+            await press('Try again')
+            expect(env.session.readRest).toHaveBeenCalledOnce()
+        })
+
+        it('is no topic without any', async () => {
+            notes.value = [TASK]
+            await end()
+            expect(block()).toBeNull()
+            expect(button('Suggestions of the AI')).toBeUndefined()
+        })
+    })
+
+    it('leads to the place in the text', async () => {
+        const scrolled = []
+        const editor = page.tab.querySelector('.talk__editor')
+        editor.innerHTML = '<div class="ProseMirror"><h2>Overview</h2><p>@Anna (00:12:00 - 00:12:10)</p><p>Hallo</p><p>Miriam Kaya (00:12:20 - 00:14:00)</p><p>Gut</p><p>Ben (00:15:00 - 00:15:01)</p></div>'
+        editor.querySelectorAll('p').forEach((p) => { p.scrollIntoView = () => scrolled.push(p.textContent) })
+        notes.value = [TASK]
+        await press('Overview')
+        await press('12:20')
+        expect(doc().style.display).toBe('')
+        expect(scrolled).toEqual(['Miriam Kaya (00:12:20 - 00:14:00)'])
+    })
+})
+
+describe('after a transcript', () => {
+    it('has room for its documents', async () => {
+        await open()
+        Object.assign(state, { state: 'recording', isBusy: true, file: { fileId: 7, title: 'Budgetrunde' } })
+        await nextTick()
+        expect(result()).toBeUndefined()
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        expect(text()).toContain('The transcript is finished')
+        expect(result()).toEqual([7, true, false, 1000, 62])
+        expect(progress).toEqual([['idle', null], ['recording', 7], ['done', 7]])
+    })
+
+    it('goes on at the end of a long list: whoever has worked through it is far away from the beginning', async () => {
+        const note = (i) => ({ kind: 'point', text: `Punkt ${i}`, person: '', at: i })
+        const next = () => page.tab.querySelector('.next')?.textContent
+        notes.value = [1, 2, 3, 4].map(note)
+        Object.assign(state, { state: 'done', file: { fileId: 7, title: 'Budgetrunde' } })
+        await open()
+        expect(next()).toBeUndefined()
+        notes.value = [1, 2, 3, 4, 5].map(note)
+        await nextTick()
+        expect(next()).toBe('[7,true]')
+        expect(page.tab.querySelector('.result').compareDocumentPosition(page.tab.querySelector('.next')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        // Nothing vanishes while somebody clears up
+        notes.value = [1, 2].map(note)
+        await nextTick()
+        expect(next()).toBe('[7,true]')
+        // The next transcript has a list of its own
+        Object.assign(state, { state: 'recording', isBusy: true })
+        await nextTick()
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        expect(next()).toBeUndefined()
+    })
+
+    it('says so if it could not be stored completely', async () => {
+        Object.assign(state, { state: 'done', file: { fileId: 7, title: 'Budgetrunde' } })
+        await open()
+        expect(page.tab.querySelector('[role="alert"]')).toBeNull()
+        state.hasSaveFailed = true
+        await nextTick()
+        expect(page.tab.querySelector('[role="alert"]').textContent).toContain('The transcript could not be saved completely.')
+        expect(result()).toBeTruthy()
+    })
+
+    it('says so if the text had not caught up at the end', async () => {
+        Object.assign(state, { state: 'done', file: { fileId: 7, title: 'Budgetrunde' } })
+        env.session.notes.isLate.value = true
+        await open()
+        expect(page.tab.querySelector('[role="alert"]').textContent).toContain('Speech recognition could not keep up. The last part of the call is missing in the transcript.')
+    })
+
+    it('says so if nobody spoke', async () => {
+        state.state = 'done'
+        await open()
+        expect(text()).toContain('Nothing was said')
+    })
+
+    it('can go on in the same call, with the same explanations as before', async () => {
+        env.config.requireConsent = true
+        Object.assign(state, { state: 'done', file: { fileId: 7, title: 'Budgetrunde' } })
+        env.record = { file: { fileId: 7 }, startedAt: 5 }
+        await open()
+        expect(env.session.handOver).not.toHaveBeenCalled()
+        button('Continue transcript').click()
+        await nextTick()
+        expect(env.session.start).not.toHaveBeenCalled()
+        expect(env.session.handOver).toHaveBeenCalledOnce() // KeptNotes looks after the notes now
+        expect(text()).toContain('Ask them briefly: “Scribe is writing along here. Does everyone agree?”')
+        expect(progress.at(-1)).toEqual(['idle', 7]) // it goes back into the list below
+        button('Continue transcript').click()
+        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record }))
+    })
+})
+
+describe('the end of the call', () => {
+    it('takes Scribe away if there is nothing to show', async () => {
+        await open()
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(gone).not.toHaveBeenCalled()
+        call.isRunning = false
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(gone).toHaveBeenCalled()
+    })
+
+    it('does not hide the transcript, although Talk shows another tab after a call between two people', async () => {
+        Object.assign(state, { state: 'recording', isBusy: true, file: { fileId: 7, title: 'Anna' } })
+        await open({ ...ROOM, type: 1 })
+        await vi.advanceTimersByTimeAsync(2000)
+        call.isRunning = false
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(page.returnToTab).not.toHaveBeenCalled()
+        page.isVisible = false // that takes Talk a moment
+        Object.assign(state, { state: 'done', isBusy: false })
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(page.returnToTab).toHaveBeenCalledOnce()
+        // Later it is somebody's choice
+        page.isVisible = false
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(page.returnToTab).toHaveBeenCalledOnce()
+    })
+
+    it('does not show the tab to somebody who had another one open', async () => {
+        Object.assign(state, { state: 'recording', isBusy: true, file: { fileId: 7, title: 'Anna' } })
+        await open({ ...ROOM, type: 1 })
+        page.isVisible = false
+        await vi.advanceTimersByTimeAsync(2000)
+        call.isRunning = false
+        Object.assign(state, { state: 'done', isBusy: false })
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(page.returnToTab).not.toHaveBeenCalled()
+    })
+
+    it('keeps the finished transcript', async () => {
+        Object.assign(state, { state: 'done', file: { fileId: 7, title: 'Budgetrunde' } })
+        await open()
+        call.isRunning = false
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(gone).not.toHaveBeenCalled()
+    })
+})
+
+describe('working on it together', () => {
+    const select = () => page.tab.querySelector('#scribe-talk-audience, .talk__bar select')
+    const choose = async (value) => { select().value = value; select().dispatchEvent(new Event('change')); await nextTick() }
+    const second = (count = 1) => vi.advanceTimersByTimeAsync(count * 1000)
+    const others = (transcript) => axios.get.mockImplementation(async () => ({ data: { hasAi: true, summaryBot: null, transcript } }))
+    const ANNA = { id: 5, by: 'Anna Berger', canJoin: true }
+
+    describe('as the one who writes', () => {
+        it('says who that is: "Moderators" alone does not tell whether a colleague is one', async () => {
+            const person = (id, name, isModerator) => ({ key: `users/${id}`, name, user: { id, displayName: name }, isModerator })
+            let present = [person('anna', 'Anna Berger', true), person('jonas', 'Jonas Wolf', false), { key: 'guests/Gerda', name: 'Gerda', user: null, isModerator: false }]
+            await open(ROOM, { listPresent: () => present })
+            expect(text()).not.toContain('In the call right now')
+            await choose('moderators')
+            await second(0)
+            expect(text()).toContain('None of them is in the call right now.')
+            // Many come a little later than whoever opens the tab, and some leave
+            present = [...present, person('karim', 'Karim Haddad', true)]
+            await second(5)
+            expect(text()).toContain('In the call right now: Karim Haddad.')
+            await choose('all')
+            expect(text()).toContain('In the call right now: Jonas Wolf, Karim Haddad.')
+            present = present.slice(0, 1)
+            await second(5)
+            expect(text()).toContain('None of them is in the call right now.')
+        })
+
+        it('… but nothing as long as Talk has not answered', async () => {
+            const loadPeople = vi.fn(() => new Promise(() => {}))
+            await open(ROOM, { listPresent: () => [], loadPeople })
+            await choose('moderators')
+            // Nobody knows yet: then it does not say anything wrong
+            expect(text()).not.toContain('in the call right now')
+        })
+
+        it('is a choice at the start, only for oneself unless somebody changes it', async () => {
+            await open()
+            expect(select().value).toBe('none')
+            expect([...select().options].map(({ text }) => text)).toEqual(['Only me', 'Moderators', 'Everyone'])
+            expect(text()).toContain('Nobody else sees the suggestions of the AI.')
+            await choose('moderators')
+            expect(text()).toContain('They also see the suggestions of the AI, and can change everything and post it in the chat.')
+            await choose('all')
+            expect(text()).toContain('except guests without an account')
+            button('Start transcript').click()
+            expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ audience: 'all' }))
+        })
+
+        it('is remembered for this conversation', async () => {
+            await open()
+            await choose('moderators')
+            button('Start transcript').click()
+            app.unmount()
+            await open()
+            expect(select().value).toBe('moderators')
+            app.unmount()
+            await open({ ...ROOM, token: 'xyz' })
+            expect(select().value).toBe('none')
+        })
+
+        it('offers only what makes sense between two people', async () => {
+            await open({ ...ROOM, type: 1 })
+            expect([...select().options].map(({ value }) => value)).toEqual(['none', 'all'])
+        })
+
+        it('says who can edit a public transcript', async () => {
+            await open({ ...ROOM, type: 3 })
+            expect(text()).toContain('Guests can read along too, only you can edit it.')
+            await choose('all')
+            expect(text()).toContain('Guests can read along too. Only you and those who work on it can edit it.')
+        })
+
+        it('can be changed during the call', async () => {
+            Object.assign(state, { state: 'recording', isBusy: true, audience: 'none' })
+            await open()
+            await choose('all')
+            expect(env.session.setAudience).toHaveBeenCalledWith('all')
+            // Also when the transcript goes on later
+            Object.assign(state, { state: 'done', isBusy: false, file: { fileId: 7, title: 'Budgetrunde' } })
+            await nextTick()
+            button('Start transcript').click()
+            await nextTick()
+            expect(select().value).toBe('all')
+            Object.assign(state, { state: 'recording', isBusy: true })
+            state.hasAudienceFailed = true
+            await nextTick()
+            expect(select().value).toBe('none')
+            expect(text()).toContain('This could not be changed. Please try again.')
+        })
+
+        it('tells before the AI starts who sees the suggestions', async () => {
+            Object.assign(state, { state: 'recording', isBusy: true, audience: 'all' })
+            await open()
+            button('Overview').click()
+            await nextTick()
+            expect(text()).toContain('Those who work on it see them too.')
+            state.audience = 'none'
+            await nextTick()
+            expect(text()).toContain('Others only see what you accept.')
+        })
+    })
+
+    describe('as another moderator', () => {
+        it('learns that somebody writes already, and can still do it as well', async () => {
+            others({ ...ANNA, id: null, canJoin: false })
+            await open()
+            await second(3)
+            expect(text()).toContain('Anna Berger is already writing down this call.')
+            expect(button('Start transcript')).toBeUndefined()
+            expect(env.session.join).not.toHaveBeenCalled()
+            button('Write along as well').click()
+            await nextTick()
+            expect(button('Start transcript')).toBeTruthy()
+        })
+
+        const enter = async () => { button('Open the overview').click(); await nextTick(); expect(env.session.join).toHaveBeenCalledOnce() }
+
+        it('gets in after an own attempt has failed', async () => {
+            Object.assign(state, { state: 'failed', problem: 'engine' })
+            others(ANNA)
+            await open()
+            await second()
+            expect(env.session.join).toHaveBeenCalledOnce()
+        })
+
+        it('gets in after finishing an own transcript, but only on demand', async () => {
+            Object.assign(state, { state: 'done', file: { fileId: 9, title: 'Eigene' } })
+            others(ANNA)
+            await open()
+            await second(3)
+            expect(env.session.join).not.toHaveBeenCalled()
+            expect(text()).toContain('The transcript is finished')
+            expect(text()).toContain('Anna Berger is writing along')
+            await enter()
+        })
+
+        it('can continue an own transcript after a reload, or help', async () => {
+            env.record = { file: { fileId: 9 }, startedAt: 5 }
+            others(ANNA)
+            await open()
+            await second(3)
+            expect(env.session.join).not.toHaveBeenCalled()
+            button('Continue transcript').click()
+            await nextTick()
+            button('Continue transcript').click()
+            expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record }))
+        })
+
+        it('can help instead of going on with an own transcript', async () => {
+            env.record = { file: { fileId: 9 }, startedAt: 5 }
+            others(ANNA)
+            await open()
+            await second()
+            await enter()
+        })
+
+        it('learns it as well when somebody starts later', async () => {
+            await open()
+            expect(button('Start transcript')).toBeTruthy()
+            others({ ...ANNA, id: null, canJoin: false })
+            await second(31)
+            expect(text()).toContain('Anna Berger is already writing down this call.')
+            others(null)
+            await second(31)
+            expect(button('Start transcript')).toBeTruthy()
+        })
+    })
+
+    describe('as somebody who is invited', () => {
+        const MEMBER = { ...ROOM, participantType: 3 }
+        async function help() {
+            others(ANNA)
+            await open(MEMBER)
+            await second()
+            Object.assign(state, { state: 'recording', isBusy: true, isHelping: true, time: '24:10', file: { fileId: 7, title: 'Budgetrunde' } })
+            await nextTick()
+        }
+
+        it('opens it with the tab, not before', async () => {
+            others(ANNA)
+            await open(MEMBER)
+            page.isVisible = false
+            await second(5)
+            expect(env.session.join).not.toHaveBeenCalled()
+            expect(page.bar.textContent).toContain('Scribe is writing along')
+            page.isVisible = true
+            await second()
+            expect(env.session.join).toHaveBeenCalledWith({ call, id: 5, container: expect.any(HTMLElement) })
+        })
+
+        it('does not see at the end that it is about to begin, or the full text for a moment', async () => {
+            await help()
+            const doc = () => page.tab.querySelector('.talk__document')
+            Object.assign(state, { state: 'finishing' })
+            await nextTick()
+            expect(text()).toContain('Saving …')
+            expect(text()).not.toContain('Getting ready …')
+            expect(doc().style.display).toBe('none')
+            // Whoever writes it down sees the last words
+            Object.assign(state, { isHelping: false })
+            await nextTick()
+            expect(text()).toContain('Writing down the last words …')
+            expect(doc().style.display).toBe('')
+        })
+
+        it('has the same overview, but does not finish the transcript', async () => {
+            await help()
+            // Nothing to cancel: it opens again as long as the tab is visible
+            Object.assign(state, { state: 'connecting' })
+            await nextTick()
+            expect(button('Cancel')).toBeUndefined()
+            Object.assign(state, { state: 'recording' })
+            await nextTick()
+            expect(text()).toContain('Anna Berger is writing along')
+            expect(text()).toContain('24:10')
+            expect(button('Overview')).toBeTruthy()
+            expect(text()).toContain('Write down the following:')
+            expect(button('Finish')).toBeUndefined()
+            expect(select()).toBeNull()
+            expect(env.session.notes.hasAi.value).toBe(false)
+            expect(text()).not.toContain('Speech recognition:')
+        })
+
+        it('can finish what is left when the transcript is finished', async () => {
+            await help()
+            env.session.notes.isRunning.value = false
+            await nextTick()
+            expect(page.tab.querySelector('[role="status"]').textContent).toContain('The transcript is finished')
+            expect(text()).not.toContain('24:10')
+            notes.value = [{ kind: 'decision', text: 'Start im März', person: '', at: 5 }]
+            others(null)
+            button('Close').click()
+            expect(env.session.stop).toHaveBeenCalledOnce()
+            env.session.join.mockClear()
+            Object.assign(state, { state: 'done', isBusy: false })
+            await second(3)
+            expect(env.session.join).not.toHaveBeenCalled()
+            expect(text()).toContain('One entry is not in the chat yet.')
+            expect(result()).toEqual([7, false, false, 1000, 62])
+            expect(button('Start transcript')).toBeUndefined()
+        })
+
+        it('is invited again when the transcript goes on', async () => {
+            await help()
+            env.session.notes.isRunning.value = false
+            others(null)
+            Object.assign(state, { state: 'done', isBusy: false })
+            await second(3)
+            env.session.join.mockClear()
+            others({ ...ANNA, id: 6 })
+            await second(31)
+            expect(env.session.join).toHaveBeenCalledWith(expect.objectContaining({ id: 6 }))
+        })
+
+        it('does not see again what they have thrown away', async () => {
+            await help()
+            env.session.notes.latest = kind => ({ kind, text: 'Letzter Satz', person: '', at: 5 })
+            button('Decision').click()
+            await nextTick()
+            page.tab.querySelector('textarea').value = 'Start im'
+            page.tab.querySelector('textarea').dispatchEvent(new Event('input'))
+            await nextTick()
+            others(null)
+            Object.assign(state, { state: 'done', isBusy: false })
+            await second(3)
+            expect(page.tab.querySelector('textarea').value).toBe('Start im')
+            button('Cancel').click()
+            others(ANNA) // goes on for a moment
+            await second(31)
+            expect(result()).toBeUndefined()
+            others(null)
+            await second(31)
+            expect(result()).toBeTruthy()
+            expect(page.tab.querySelector('textarea')).toBeNull()
+        })
+
+        it('learns after leaving the call that it goes on', async () => {
+            await help()
+            call.isRunning = false
+            Object.assign(state, { state: 'done', isBusy: false })
+            await second(2)
+            expect(text()).toContain('Anna Berger is writing along')
+            expect(text()).not.toContain('finished')
+        })
+
+        it('can try again if it does not work', async () => {
+            others(ANNA)
+            await open(MEMBER)
+            Object.assign(state, { state: 'failed', problem: 'join' })
+            await second(3)
+            expect(text()).toContain('The overview could not be opened.')
+            expect(env.session.join).not.toHaveBeenCalled()
+            button('Try again').click()
+            expect(env.session.join).toHaveBeenCalledOnce()
+        })
+
+        it('learns why it is not possible', async () => {
+            others(ANNA)
+            await open(MEMBER)
+            Object.assign(state, { state: 'failed', problem: 'rights' })
+            await second(3)
+            expect(text()).toContain('You are not allowed to edit this transcript.')
+            expect(button('Try again')).toBeUndefined()
+            expect(env.session.join).not.toHaveBeenCalled()
+        })
+
+        it('never sees an empty message', async () => {
+            Object.assign(state, { state: 'failed', problem: 'join' })
+            await open() // a moderator, and the other transcript is over
+            expect(page.tab.querySelector('[role="alert"]')).toBeNull()
+            expect(button('Start transcript')).toBeTruthy()
+        })
+
+        it('disappears when nobody wants help any more', async () => {
+            others(ANNA)
+            await open(MEMBER)
+            await second(5)
+            expect(gone).not.toHaveBeenCalled()
+            others(null)
+            await second(30)
+            expect(gone).toHaveBeenCalled()
+        })
+    })
+
+    it('says if the server does not answer', async () => {
+        Object.assign(state, { state: 'recording', isBusy: true, audience: 'all' })
+        await open()
+        button('Overview').click()
+        env.session.notes.isWaiting.value = true
+        await nextTick()
+        expect(text()).toContain('The server does not answer. Your changes are caught up as soon as it does.')
+        env.session.notes.isWaiting.value = false
+        env.session.notes.hasFailed.value = true
+        await nextTick()
+        expect(text()).toContain('This did not work just now. Nothing was changed.')
+    })
+})

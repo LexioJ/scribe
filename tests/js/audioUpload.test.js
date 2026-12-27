@@ -1,0 +1,75 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+const axios = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn(), delete: vi.fn() }))
+vi.mock('@nextcloud/axios', () => ({ default: axios }))
+vi.mock('@nextcloud/router', () => ({ generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key]) }))
+
+import { startAudioUpload } from '../../src/composables/useAudioUpload.js'
+
+let recorder
+beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('MediaRecorder', class {
+        state = 'inactive'
+        constructor() { recorder = this }
+        start() { this.state = 'recording' }
+        stop() {
+            this.state = 'inactive'
+            // The rest arrives after stop()
+            setTimeout(() => { this.say('rest'); this.onstop() }, 5)
+        }
+        say(data) { this.ondataavailable({ data: { size: data.length, data } }) }
+    })
+    axios.post.mockReset().mockImplementation(async (url) => ({ data: url.endsWith('/recordings') ? { id: 3 } : {} }))
+    axios.put.mockReset().mockResolvedValue({})
+    axios.delete.mockReset().mockResolvedValue({})
+})
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+const details = { fileId: 7, turns: [], live: [], hasHeadings: true, isEdited: false, language: 'de' }
+const sent = () => axios.put.mock.calls.map(([url, { data }]) => [Number(url.split('/').pop()), data])
+
+describe('audio upload', () => {
+    it('sends every piece in order, then finishes', async () => {
+        const upload = startAudioUpload({})
+        recorder.say('one')
+        recorder.say('two')
+        const done = upload.finish(details)
+        await vi.runAllTimersAsync()
+        expect(await done).toBe(true)
+        expect(sent()).toEqual([[0, 'one'], [1, 'two'], [2, 'rest']])
+        expect(axios.post).toHaveBeenLastCalledWith('/apps/scribe/api/recordings/3/finish', { ...details, chunks: 3 })
+    })
+
+    it('repeats a piece after a short network failure', async () => {
+        axios.put.mockRejectedValueOnce(new Error('offline'))
+        const upload = startAudioUpload({})
+        recorder.say('one')
+        await vi.advanceTimersByTimeAsync(10)
+        const done = upload.finish(details)
+        await vi.runAllTimersAsync()
+        expect(await done).toBe(true)
+        expect(sent()).toEqual([[0, 'one'], [0, 'one'], [1, 'rest']])
+    })
+
+    it('gives up without disturbing and deletes the sound', async () => {
+        axios.put.mockRejectedValue(new Error('offline'))
+        const upload = startAudioUpload({})
+        recorder.say('one')
+        const done = upload.finish(details)
+        await vi.runAllTimersAsync()
+        expect(await done).toBe(false)
+        expect(axios.delete).toHaveBeenCalledWith('/apps/scribe/api/recordings/3')
+    })
+
+    it('deletes the sound when cancelled', async () => {
+        const upload = startAudioUpload({})
+        recorder.say('one')
+        await vi.advanceTimersByTimeAsync(10)
+        const cancelled = upload.cancel()
+        await vi.runAllTimersAsync()
+        await cancelled
+        expect(axios.delete).toHaveBeenCalledTimes(1)
+        expect(sent()).toHaveLength(1)
+    })
+})
