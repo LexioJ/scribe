@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace OCA\Scribe\Controller;
 
 use OCA\Scribe\AppInfo\Application;
-use OCA\Text\Service\SessionService;
+use OCA\Scribe\Service\TextSessions;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\JSONResponse;
@@ -13,7 +13,6 @@ use OCP\Files\Lock\ILock;
 use OCP\Files\Lock\ILockManager;
 use OCP\Files\Lock\LockContext;
 use OCP\IRequest;
-use OCP\Server;
 use Psr\Log\LoggerInterface;
 
 class TranscriptController extends Controller {
@@ -21,6 +20,7 @@ class TranscriptController extends Controller {
         IRequest $request,
         private IRootFolder $rootFolder,
         private ILockManager $lockManager,
+        private TextSessions $sessions,
         private LoggerInterface $logger,
         private ?string $userId,
     ) {
@@ -40,7 +40,7 @@ class TranscriptController extends Controller {
             return new JSONResponse([], 404);
         }
         try {
-            if ($this->lockManager->isLockProviderAvailable() && !$this->isOpenForOthers($fileId)) {
+            if ($this->lockManager->isLockProviderAvailable() && !$this->sessions->isOpen($fileId, $this->userId)) {
                 $this->lockManager->unlock(new LockContext($file, ILock::TYPE_APP, 'text'));
             }
         } catch (\Throwable $e) {
@@ -48,10 +48,5 @@ class TranscriptController extends Controller {
             $this->logger->warning('[Scribe] Could not unlock transcript', ['exception' => $e]);
         }
         return new JSONResponse([]);
-    }
-
-    private function isOpenForOthers(int $fileId): bool {
-        $sessions = Server::get(SessionService::class)->getActiveSessions($fileId);
-        return array_filter($sessions, fn (array $session): bool => $session['userId'] !== $this->userId) !== [];
     }
 }

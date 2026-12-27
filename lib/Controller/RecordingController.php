@@ -7,6 +7,7 @@ use OCA\Scribe\Db\Recording;
 use OCA\Scribe\Db\RecordingMapper;
 use OCA\Scribe\Service\ReworkService;
 use OCA\Scribe\Service\SpeechService;
+use OCA\Scribe\Service\TextSessions;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
@@ -35,6 +36,7 @@ class RecordingController extends Controller {
         private RecordingMapper $mapper,
         private ReworkService $rework,
         private SpeechService $speech,
+        private TextSessions $sessions,
         private IRootFolder $rootFolder,
         private ?string $userId,
     ) {
@@ -160,7 +162,7 @@ class RecordingController extends Controller {
             return new JSONResponse([], 404);
         }
         try {
-            $isOpen = $this->rework->isOpen((int)$recording->getFileId(), $this->userId);
+            $isOpen = $this->sessions->isOpen((int)$recording->getFileId(), $this->userId);
             $result = $this->rework->apply($recording, !$isOpen, $notify);
         } catch (LockedException) {
             return new JSONResponse([], 423);

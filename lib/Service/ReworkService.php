@@ -6,7 +6,6 @@ use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\BackgroundJob\ReworkRecording;
 use OCA\Scribe\Db\Recording;
 use OCA\Scribe\Db\RecordingMapper;
-use OCA\Text\Service\SessionService;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\BackgroundJob\IJobList;
 use OCP\Files\File;
@@ -14,7 +13,6 @@ use OCP\Files\IRootFolder;
 use OCP\IConfig;
 use OCP\L10N\IFactory;
 use OCP\Notification\IManager as INotificationManager;
-use OCP\Server;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -42,6 +40,7 @@ class ReworkService {
         private TranscriptWriter $writer,
         private ConfigService $settings,
         private WordList $wordList,
+        private TextSessions $sessions,
         private IRootFolder $rootFolder,
         private IJobList $jobList,
         private INotificationManager $notifications,
@@ -202,7 +201,7 @@ class ReworkService {
 
     /** Without a browser: never write into a transcript that is open */
     private function applyWhenClosed(Recording $recording): void {
-        $isOpen = $recording->getFileId() !== null && $this->isOpen($recording->getFileId());
+        $isOpen = $recording->getFileId() !== null && $this->sessions->isOpen($recording->getFileId());
         $hasWaited = $recording->getUpdated() < $this->time->getTime() - self::WAIT_FOR_CLOSING_SECONDS;
         if ($isOpen && !$hasWaited) {
             return;
@@ -213,15 +212,6 @@ class ReworkService {
             // For example a locked file; the next clean-up tries again
             $this->logger->warning('[Scribe] Could not store an improved transcript', ['exception' => $e]);
         }
-    }
-
-    /** @param string|null $exceptUser Ignore sessions of this user */
-    public function isOpen(int $fileId, ?string $exceptUser = null): bool {
-        if (!class_exists(SessionService::class)) {
-            return false;
-        }
-        $sessions = Server::get(SessionService::class)->getActiveSessions($fileId);
-        return array_filter($sessions, fn (array $session): bool => $exceptUser === null || $session['userId'] !== $exceptUser) !== [];
     }
 
     public function discard(Recording $recording): void {
