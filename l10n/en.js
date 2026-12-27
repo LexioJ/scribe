@@ -633,7 +633,7 @@ OC.L10N.register(
     "“{wrong}” replaced with “{right}”. Places: {count}": "“{wrong}” replaced with “{right}”. Places: {count}",
     "Too quiet": "Too quiet",
     "Too loud": "Too loud",
-    "Good volume": "Good to hear",
+    "Good volume": "Good volume",
     "Move closer to the microphone or speak a little louder.": "Move closer to the microphone or speak a little louder.",
     "Move away from the microphone a little or speak more quietly.": "Move away from the microphone a little or speak more quietly.",
     "Continue dictating": "Continue dictating"
