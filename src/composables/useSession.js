@@ -12,6 +12,7 @@ import { dropRepeatedStart } from '../utils/sections.js'
 import { createCorrection } from '../utils/words.js'
 import { Purpose, PURPOSES, defaultTitle } from '../utils/purposes.js'
 import { createServerText } from '../utils/serverText.js'
+import { soundToKeep } from '../utils/startChoice.js'
 import { personKey } from '../utils/transcriptDocument.js'
 import { isStored } from '../utils/transcriptText.js'
 import { ANSWER_MS, limited } from '../utils/limited.js'
@@ -162,7 +163,7 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
             if (!await close() || isBusy.value) return
         }
         showOther()
-        settings = { keepCaptions: false, goesOn: false, ...options }
+        settings = { keepCaptions: false, goesOn: false, ...options, keep: soundToKeep(options.purpose, options.keep) }
         correct = createCorrection(getWords())
         purpose.value = settings.purpose
         if (!settings.goesOn) title.value = defaultTitle(settings.purpose)
@@ -466,7 +467,7 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
         const recording = capture.stopCapture()
         // The sound gets the title of the text, but does not wait for it any longer than that. Whatever happens to the text, it is stored.
         const isCreated = limited(creating?.answer).catch(() => {})
-        const storing = recording && isCreated.then(() => storeSound(recording))
+        const storing = settings.keep !== 'text' && recording && isCreated.then(() => storeSound(recording))
         try {
             if (settings.keep !== 'audio') {
                 const isComplete = await engine.finish().catch((err) => {

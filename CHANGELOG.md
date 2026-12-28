@@ -17,7 +17,7 @@ First public release, after a year of development. This list contains everything
 - **Share and delete without leaving Scribe**: colleagues or groups can read a transcript or its minutes with one click on their name
 - **Calls in Nextcloud Talk**: a tab next to the chat writes along with the names of the people, collects decisions, tasks (who, and by when), open questions and notes, alone or together, with suggestions of the AI if you like, during the call and after it, and lists all transcripts and minutes of a conversation. Recommended with the captions of Talk, see docs/talk-backend.md
 - **Minutes from Word templates**: summary, decisions, tasks, open points, notes and your own sections, taken from the overview of a call or drafted by the AI set up in Nextcloud and checked by you. Below each line stands what was said about it, with the context one click away, and what does not fit is marked: another month or person, only a proposal, amounts and days nobody has mentioned. Deadlines like "by tomorrow" become dates, and "next week" says which one it was. Example templates in English and German
-- **More accurate text after the recording**: optional, through a speech server or another Nextcloud app, with speaker recognition. Not for users who chose "Only on this device"
+- **More accurate text after the recording**: optional, through a speech server or another Nextcloud app, with speaker recognition. Not for live recordings of users who chose "Only on this device"
 - **Existing recordings**: turn audio and video files into transcripts
 - **Dictations can go on**: more text for a dictation that was finished, also days later
 - **Level of the microphone**: shows during a recording whether you are too quiet, good to hear or too loud

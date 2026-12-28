@@ -42,7 +42,7 @@
 
 ### 🔒 Privacy First
 - Live speech recognition in the browser or on your own server
-- Sound for the more accurate text goes to the service your administrator has set up, and is deleted from Nextcloud right after it was used. Whoever chooses "Only on this device" is left out
+- Sound for the more accurate text goes to the service your administrator has set up, and is deleted from Nextcloud right after it was used. With "Only on this device", only a recording you import yourself goes there
 - Asks for consent before recording, no telemetry
 
 ### 🛠️ Requirements

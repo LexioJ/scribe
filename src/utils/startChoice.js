@@ -28,5 +28,11 @@ export function rememberStartChoice(choice) {
     } catch { /* private mode: simply not remembered */ }
 }
 
-/** Captions and dictation are about text; "audio only" makes sense for meetings */
-export const soundToKeep = (purpose, keep) => purpose !== Purpose.MEETING && keep === 'audio' ? 'text-audio' : keep
+/**
+ * What is really kept. Reading along never keeps any sound: the people present have agreed to that, whatever was chosen
+ * for the last meeting. A dictation is about text; "audio only" makes sense for meetings.
+ */
+export function soundToKeep(purpose, keep) {
+    if (purpose === Purpose.CAPTIONS) return 'text'
+    return purpose === Purpose.DICTATION && keep === 'audio' ? 'text-audio' : keep
+}

@@ -65,7 +65,7 @@ Without thinking, answers come much faster. Depending on the model, they were ju
 |---|---|
 | Transcripts | Language suggested for new recordings, and the folder for transcripts |
 | Own words | Right spelling of names and technical terms, and what Scribe writes instead |
-| Where speech is recognized | Automatic, only on this device, or only on the organization's server. With "Only on this device" there is no more accurate text after a recording either. Also applies to calls in Talk, whose captions count as the organization's server |
+| Where speech is recognized | Automatic, only on this device, or only on the organization's server. With "Only on this device" there is no more accurate text after a recording either. Only a recording that users import themselves goes to the speech service. Also applies to calls in Talk, whose captions count as the organization's server |
 | Speech recognition in this browser | What is in use, loading a language pack, loading Whisper in advance |
 
 ## Stored values

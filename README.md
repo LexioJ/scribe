@@ -97,7 +97,7 @@ Three example templates are included, in English and German.
 
 ### 🎯 More Accurate Text Afterwards (optional)
 
-- **Second pass**: After a recording, the speech service set up by your administrator listens again and writes a better text with punctuation. Not for users who chose "Only on this device"
+- **Second pass**: After a recording, the speech service set up by your administrator listens again and writes a better text with punctuation. Not for live recordings of users who chose "Only on this device"
 - **Speaker recognition**: The server can tell voices apart
 - **Existing recordings**: Turn audio and video files into transcripts, from your device or from Files
 - **Nothing gets lost**: If you edited the live text, the better version becomes a second file
@@ -119,7 +119,7 @@ See [docs/SETTINGS_GUIDE.md](docs/SETTINGS_GUIDE.md) for every option and all pl
 | What | Where it goes |
 |---|---|
 | Sound while recording | Stays in the browser, or goes to your own WhisperLiveKit server if you set one up |
-| Sound for the more accurate text | To the speech service the administrator has set up, if any. That can be your own server or a cloud service. Never for users who chose "Only on this device". Scribe keeps it only for this and deletes it right afterwards, after 7 days at the latest, and at once if the app is disabled or removed |
+| Sound for the more accurate text | To the speech service the administrator has set up, if any. That can be your own server or a cloud service. For users who chose "Only on this device", only a recording they import themselves. Scribe keeps it only for this and deletes it right afterwards, after 7 days at the latest, and at once if the app is disabled or removed |
 | Sound of a call in Talk | Stays in the browser, or goes to the caption app or the WhisperLiveKit server of your organization. Never stored |
 | Audio recordings you keep on purpose | Your Nextcloud files |
 | Transcripts and minutes | Your Nextcloud files |
