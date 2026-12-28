@@ -58,7 +58,7 @@ namespace {
         new Task(9, 'assistant', 'anna', Task::STATUS_SUCCESSFUL, NOW - 200 * HOUR),
     ] as $task) $manager->tasks[$task->id] = $task;
 
-    $job = new OCA\Scribe\BackgroundJob\CleanUpAiTasks($time, $manager);
+    $job = new OCA\Scribe\BackgroundJob\CleanUpAiTasks($time, $manager, new class implements Psr\Log\LoggerInterface { public function warning($m, array $c = []) {} public function debug($m, array $c = []) {} });
     $job->start();
     $left = array_keys($manager->tasks);
     check('an answer nobody has fetched for an hour goes, whoever has asked; a newer one stays', [1], array_values(array_intersect($left, [1, 2, 3, 4])));

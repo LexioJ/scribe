@@ -44,7 +44,7 @@ class TalkRooms {
         } catch (RoomNotFoundException|ParticipantNotFoundException) {
             return null;
         } catch (\Throwable $e) {
-            $this->logger->warning('[Scribe] Talk does not tell who is in a conversation', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Talk does not tell who is in a conversation: ' . Failure::describe($e));
             return null;
         }
     }
@@ -57,7 +57,7 @@ class TalkRooms {
         try {
             return $this->container->get(Manager::class)->getRoomForUserByToken($token, $userId)->getDisplayName($userId);
         } catch (\Throwable $e) {
-            $this->logger->warning('[Scribe] Talk does not tell the name of a conversation', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Talk does not tell the name of a conversation: ' . Failure::describe($e));
             return null;
         }
     }
@@ -71,7 +71,7 @@ class TalkRooms {
                 }
             }
         } catch (\Throwable $e) {
-            $this->logger->debug('[Scribe] Could not look for the Call Summary Bot', ['exception' => $e]);
+            $this->logger->debug('[Scribe] Could not look for the Call Summary Bot: ' . Failure::describe($e));
         }
         return null;
     }

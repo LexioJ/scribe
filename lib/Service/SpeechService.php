@@ -48,7 +48,7 @@ class SpeechService {
      *
      * @throws InvalidArgumentException
      */
-    public function updateSettings(?string $source, ?string $url, ?string $model, ?string $key): void {
+    public function updateSettings(?string $source, ?string $url, ?string $model, #[\SensitiveParameter] ?string $key): void {
         if ($source !== null && !in_array($source, [self::OFF, self::NEXTCLOUD, self::SERVER], true)) {
             throw new InvalidArgumentException('Unknown source');
         }
@@ -94,9 +94,15 @@ class SpeechService {
      * @param string $hint Words that may occur. The interface of Nextcloud has no field for it.
      * @throws RuntimeException If the service does not deliver text with times
      */
-    public function transcribe(File $audio, string $userId, string $language, bool $tellVoicesApart, string $extension = 'webm', string $hint = ''): array {
+    public function transcribe(File $audio, string $userId, string $language, bool $tellVoicesApart, string $extension = 'webm', #[\SensitiveParameter] string $hint = ''): array {
         if ($this->getSettings()['source'] === self::NEXTCLOUD) {
-            return $this->askNextcloud($audio, $userId, $language);
+            try {
+                return $this->askNextcloud($audio, $userId, $language);
+            } catch (\Throwable $e) {
+                // Without the previous exception and what it says: Nextcloud writes both into its log, with the arguments
+                // of all functions. They contain the key and what was said.
+                throw new RuntimeException('No app offers subtitles, or the one that does has failed: ' . get_class($e));
+            }
         }
         $response = $this->askServer(fn () => $audio->fopen('r'), 'recording.' . $extension, $language, self::TIMEOUT_SECONDS, $tellVoicesApart, $hint);
         return $this->writer->parseResponse($response)
@@ -139,8 +145,23 @@ class SpeechService {
         return $this->writer->parseSubtitles(is_string($output) ? $output : (string)$output->getData());
     }
 
-    /** @param callable(): (string|resource) $open Called again for a second try */
-    private function askServer(callable $open, string $fileName, string $language, int $timeout, bool $tellVoicesApart, string $hint = ''): array {
+    /**
+     * See transcribe() for the exceptions. The number of the curl error says why there was no answer.
+     *
+     * @param callable(): (string|resource) $open Called again for a second try
+     */
+    private function askServer(callable $open, string $fileName, string $language, int $timeout, bool $tellVoicesApart, #[\SensitiveParameter] string $hint = ''): array {
+        try {
+            $answer = $this->sendSound($open, $fileName, $language, $timeout, $tellVoicesApart, $hint);
+        } catch (\Throwable $e) {
+            $reason = preg_match('/cURL error \d+/', $e->getMessage(), $match) ? " ($match[0])" : '';
+            throw new RuntimeException('The speech server could not be reached: ' . get_class($e) . $reason);
+        }
+        return is_array($answer) ? $answer : throw new RuntimeException("The speech server answered with status $answer and no usable text", $answer);
+    }
+
+    /** @return array|int The answer, or the status if it is not usable */
+    private function sendSound(callable $open, string $fileName, string $language, int $timeout, bool $tellVoicesApart, #[\SensitiveParameter] string $hint): array|int {
         $settings = $this->getSettings();
         $url = $settings['url'] . '/audio/transcriptions';
         $status = 0;
@@ -162,6 +183,8 @@ class SpeechService {
                 ],
                 'timeout' => $timeout,
                 'http_errors' => false,
+                // The sound goes to the address the admin has entered, not to another one
+                'allow_redirects' => false,
                 // Set by the admin, usually a server in the same network
                 'nextcloud' => ['allow_local_address' => true],
             ]);
@@ -174,7 +197,7 @@ class SpeechService {
                 break;
             }
         }
-        throw new RuntimeException("The speech server answered with status $status and no usable text", $status);
+        return $status;
     }
 
     private function key(): string {

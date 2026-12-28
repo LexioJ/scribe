@@ -17,6 +17,7 @@ return [
         ['name' => 'admin#update', 'url' => '/admin/settings', 'verb' => 'PUT'],
         ['name' => 'admin#checkServer', 'url' => '/admin/check-server', 'verb' => 'POST'],
 
+        ['name' => 'transcript#show', 'url' => '/api/transcripts/{fileId}', 'verb' => 'GET'],
         ['name' => 'transcript#release', 'url' => '/api/transcripts/{fileId}/release', 'verb' => 'POST'],
 
         // Calls in Talk

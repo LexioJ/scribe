@@ -129,7 +129,7 @@ class CallNotesService {
      * @return bool false if somebody was faster
      * @throws DoesNotExistException
      */
-    public function write(int $id, string $userId, int $version, array $state): bool {
+    public function write(int $id, string $userId, int $version, #[\SensitiveParameter] array $state): bool {
         $notes = $this->read($id, $userId);
         if ($notes->getAudience() === CallNotes::NOBODY) {
             throw new DoesNotExistException('These notes stay in the browser');
@@ -245,7 +245,7 @@ class CallNotesService {
                 ->setPermissions(Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE));
             return $this->shares->acceptShare($share, $userId);
         } catch (\Exception $e) {
-            $this->logger->warning('[Scribe] Could not let somebody edit a transcript', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Could not let somebody edit a transcript: ' . Failure::describe($e));
             if (isset($share)) {
                 $this->shares->deleteShare($share);
             }

@@ -6,6 +6,7 @@ use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Db\Recording;
 use OCA\Scribe\Db\RecordingMapper;
 use OCA\Scribe\Service\ReworkService;
+use OCA\Scribe\Service\Shares;
 use OCA\Scribe\Service\SpeechService;
 use OCA\Scribe\Service\TextSessions;
 use OCP\AppFramework\Controller;
@@ -15,7 +16,6 @@ use OCP\AppFramework\Http\JSONResponse;
 use OCP\Files\File;
 use OCP\Files\IRootFolder;
 use OCP\Files\NotPermittedException;
-use OCP\Files\Storage\ISharedStorage;
 use OCP\IRequest;
 use OCP\Lock\LockedException;
 
@@ -79,21 +79,11 @@ class RecordingController extends Controller {
         if (!preg_match('#^(audio|video)/#', $file->getMimeType()) || $file->getSize() > self::MAX_FILE_BYTES) {
             return new JSONResponse([], 400);
         }
-        if (!$this->mayDownload($file)) {
+        if (!Shares::mayDownload($file)) {
             return new JSONResponse([], 403);
         }
         $this->rework->copySound($recording, $file);
         return new JSONResponse([]);
-    }
-
-    /** Someone may share a file for viewing only */
-    private function mayDownload(File $file): bool {
-        $storage = $file->getStorage();
-        if (!$storage->instanceOfStorage(ISharedStorage::class)) {
-            return true;
-        }
-        /** @var ISharedStorage $storage */
-        return $storage->getShare()->getAttributes()?->getAttribute('permissions', 'download') !== false;
     }
 
     /**
@@ -109,7 +99,7 @@ class RecordingController extends Controller {
      * @param string|null $source File name of a recording made elsewhere; there is no live text then
      */
     #[NoAdminRequired]
-    public function finish(int $id, int $fileId, int $chunks, array $turns, array $live, bool $hasHeadings, bool $isEdited, string $language, array $accounts = [], int $tail = 0, ?string $source = null): JSONResponse {
+    public function finish(int $id, int $fileId, int $chunks, #[\SensitiveParameter] array $turns, #[\SensitiveParameter] array $live, bool $hasHeadings, bool $isEdited, string $language, #[\SensitiveParameter] array $accounts = [], int $tail = 0, #[\SensitiveParameter] ?string $source = null): JSONResponse {
         $recording = $this->find($id, Recording::RECORDING);
         $file = $this->rootFolder->getUserFolder((string)$this->userId)->getFirstNodeById($fileId);
         if ($recording === null || !$file instanceof File) {

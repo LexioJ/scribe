@@ -61,7 +61,7 @@ class ReworkService {
     }
 
     /** @return bool false if the recording would become larger than allowed */
-    public function addSound(Recording $recording, int $number, string $data, int $maxBytes): bool {
+    public function addSound(Recording $recording, int $number, #[\SensitiveParameter] string $data, int $maxBytes): bool {
         // Until start() the details only hold the size
         $bytes = ($recording->getDetails() === null ? 0 : $recording->readDetails()['bytes'] ?? 0) + strlen($data);
         if ($bytes > $maxBytes) {
@@ -86,7 +86,7 @@ class ReworkService {
      * @param array{turns: array, accounts: array<string, string>, live: array, hasHeadings: bool, isEdited: bool, tail: int, language: string, extension: string, isImport: bool} $details
      * @return bool false if sound is missing
      */
-    public function start(Recording $recording, File $transcript, int $chunks, array $details): bool {
+    public function start(Recording $recording, File $transcript, int $chunks, #[\SensitiveParameter] array $details): bool {
         if (!$this->storage->join($recording->getId(), $chunks)) {
             return false;
         }
@@ -134,7 +134,7 @@ class ReworkService {
             $named = $this->writer->assignNames($segments, $details['turns'], fn (int $n): string => $l->t('Person %s', [(string)$n]));
             $this->storage->finish($recording->getId(), $this->writer->write($named, $details['hasHeadings'], $details['accounts'] ?? []));
         } catch (\Throwable $e) {
-            $this->logger->warning('[Scribe] Could not improve a transcript', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Could not improve a transcript: ' . Failure::describe($e));
             $this->retryOrFail($recording);
             return;
         }
@@ -218,7 +218,7 @@ class ReworkService {
             $this->apply($recording, !$isOpen, true);
         } catch (\Throwable $e) {
             // For example a locked file; the next clean-up tries again
-            $this->logger->warning('[Scribe] Could not store an improved transcript', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Could not store an improved transcript: ' . Failure::describe($e));
         }
     }
 

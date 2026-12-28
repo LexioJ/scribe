@@ -30,7 +30,7 @@ class TextSessions {
             $sessions = $documentId === null ? [] : $service->getActiveSessions($documentId);
             return array_filter($sessions, fn (array $session): bool => $exceptUser === null || $session['userId'] !== $exceptUser) !== [];
         } catch (\Throwable $e) {
-            $this->logger->warning('[Scribe] Text does not tell whether a document is open', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Text does not tell whether a document is open: ' . Failure::describe($e));
             return true;
         }
     }

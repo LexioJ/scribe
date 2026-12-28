@@ -4,6 +4,8 @@ import { translate as t } from '@nextcloud/l10n'
 import { debug, warn, error } from '../utils/logger.js'
 import { groupSections, joinText } from '../utils/sections.js'
 import { appendSection, assignPerson, continueSection, countWord, currentSection, findBeginning, linkAccounts, listCuts, listSections, listSpoken, renameSections, replaceWord, selectedWord, splitSection, timeRange, withoutUndo, writeEnd } from '../utils/transcriptDocument.js'
+import { writeMarkdown, writeText } from '../utils/transcriptText.js'
+import { limited } from '../utils/limited.js'
 import { validateTranscriptText, validateSpeakerName, sanitizeUserId, escapeHTML } from '../utils/validation.js'
 
 // Generous for slow computers: what is said meanwhile is not lost
@@ -29,7 +31,11 @@ async function waitFor(find, ms) {
 // - NC 34: with `window._oc_debug = true` set BEFORE createEditor, the instance
 //   exposes its Vue 2 component tree as `.vm`; one child holds the TipTap editor.
 //
-// If neither path finds TipTap, insertAtCursor remains as append-only fallback.
+// If neither path finds TipTap, the document did not open: Text also says "loaded" when the server has refused
+// its request, for example to a page that is older than the Text app. Then nothing written would ever arrive.
+// With `goesOnWithout` the text is collected here instead, see collectOnly().
+//
+// insertAtCursor remains as append-only fallback for a TipTap that breaks later.
 export function useTextEditor() {
     // shallowRef + markRaw: the OCA.Text editor instance uses JS private class
     // fields (#t, #n, ...). A regular ref() wraps its value in a Vue 3 reactive
@@ -52,6 +58,12 @@ export function useTextEditor() {
     let brokenTiptap = null
     let hasWarnedNoTiptap = false
     let untouchedHtml = ''
+    /** The document did not open. What is said is collected here, and nobody can change it. */
+    const hasFailed = ref(false)
+    const collectedText = shallowRef('') // … to read meanwhile
+    let beganAt = '' // as startedAt, but always there
+    let endedAt = ''
+    let opened = {} // the latest attempt. Whatever comes later from another one, nobody waits for it any more
     let isPart = false // `segments` are only what was dictated after the rest was finished
 
     /**
@@ -194,7 +206,8 @@ export function useTextEditor() {
             const [added] = groupSections([segment])
             if (added) appendSection(tiptapEditor, added, heading)
         })
-        if (!written) appendViaApi(formatSegmentHtml(segment))
+        if (hasFailed.value) showCollected()
+        else if (!written) appendViaApi(formatSegmentHtml(segment))
     }
 
     /**
@@ -209,7 +222,39 @@ export function useTextEditor() {
         editDocument(() => continueSection(tiptapEditor, section, section, mark, format !== 'plain'))
     }
 
-    async function initEditor({ fileId, container, readOnly = false, title = null, documentFormat = 'dialogue', isExisting = false }) {
+    /** What the document would contain, with everything that was said */
+    const collect = () => ({
+        title: headerTitleText,
+        moment: `${beganAt}${endedAt && ` – ${endedAt}`}`,
+        sections: groupSections(segments).map(({ speaker, speakerInfo, startTime, endTime, text }) => ({
+            name: format === 'plain' ? null : resolveSpeakerName({ speaker }, speakerInfo).name,
+            userId: speakerInfo?.assignedUser ? sanitizeUserId(speakerInfo.assignedUser.id) || null : null,
+            startTime,
+            endTime,
+            text,
+        })),
+    })
+    const showCollected = () => { collectedText.value = writeText(collect()) }
+
+    /** Give up on the document, not on what is said */
+    function collectOnly() {
+        opened = {}
+        try {
+            editor.value?.destroy()
+        } catch (err) {
+            warn('Could not close what is left of the editor', err)
+        }
+        editor.value = null
+        tiptapEditor = null
+        hasFailed.value = true
+        isPart = false
+        isEditorReady.value = true
+        showCollected()
+    }
+
+    /** From here on collectOnly() can take over, also if there is no file yet */
+    function begin({ container, title = null, documentFormat = 'dialogue' }) {
+        opened = {}
         format = documentFormat
         isPart = false
         editorContainer.value = container
@@ -218,18 +263,27 @@ export function useTextEditor() {
         brokenTiptap = null
         hasWarnedNoTiptap = false
         fallbackHeaderInserted = false
+        hasFailed.value = false
+        endedAt = ''
+        beganAt = new Date().toLocaleString()
+        headerTitleText = title || t('scribe', 'Voice Transcription')
+    }
+
+    /** @param {boolean} options.goesOnWithout if the document does not open, collect the text instead of failing */
+    async function initEditor({ fileId, container, readOnly = false, title = null, documentFormat = 'dialogue', isExisting = false, goesOnWithout = false }) {
+        begin({ container, title, documentFormat })
+        const own = opened
+        const isClosed = () => own !== opened
         try {
             // Its script comes after ours, and a link can open a transcript right away
             if (!await waitFor(() => window.OCA?.Text?.createEditor, TIPTAP_TIMEOUT_MS)) {
                 throw new Error('Text app not available')
             }
+            if (isClosed()) return
 
-            const titleText = title || t('scribe', 'Voice Transcription')
-            debug('Editor: Using title', titleText)
-            headerTitleText = titleText
-            const now = new Date().toLocaleString()
-            startedAt = isExisting ? null : now
-            headerHtml = `<h1>${escapeHTML(titleText)}</h1><p><em>Scribe - ${escapeHTML(now)}</em></p><hr>`
+            debug('Editor: Using title', headerTitleText)
+            startedAt = isExisting ? null : beganAt
+            headerHtml = `<h1>${escapeHTML(headerTitleText)}</h1><p><em>Scribe - ${escapeHTML(beganAt)}</em></p><hr>`
 
             // Only needed for the NC 34 fallback in findTiptapEditor()
             window._oc_debug = true
@@ -237,13 +291,18 @@ export function useTextEditor() {
             let onLoaded
             const loaded = new Promise((resolve) => { onLoaded = resolve })
 
-            const instance = await window.OCA.Text.createEditor({
+            const creating = window.OCA.Text.createEditor({
                 el: container,
                 fileId: fileId,
                 readOnly: readOnly,
                 autofocus: false,
                 onLoaded, // NC 35+
             })
+            const instance = await limited(creating, LOAD_TIMEOUT_MS).catch((err) => {
+                creating.then(late => late.destroy()).catch(() => {})
+                throw err
+            })
+            if (isClosed()) return instance.destroy()
             editor.value = markRaw(instance)
             instance.onLoaded?.(onLoaded) // up to NC 34
 
@@ -262,14 +321,10 @@ export function useTextEditor() {
             // additionally covered by walking the instance's component tree.
             // On a slow computer "loaded" comes before the editor is on the page.
             const find = () => container.querySelector('.ProseMirror')?.editor ?? findTiptapEditor(instance.vm)
-            const isClosed = () => editor.value !== instance
             const foundTiptapEditor = await waitFor(() => isClosed() || find(), TIPTAP_TIMEOUT_MS)
             if (isClosed()) return
-            // markRaw(null) throws in this Vue version, so only wrap a truthy find.
-            tiptapEditor = foundTiptapEditor ? markRaw(foundTiptapEditor) : null
-            if (!tiptapEditor) {
-                warn('Editor loaded but no TipTap instance found; will use append-only fallback')
-            }
+            if (!foundTiptapEditor) throw new Error('Text says that it has loaded, but there is no editor')
+            tiptapEditor = markRaw(foundTiptapEditor)
 
             // Text gives it no name, and a screen reader only says "edit"
             container.querySelector('.ProseMirror')?.setAttribute('aria-label', t('scribe', 'Text of the transcript'))
@@ -289,7 +344,12 @@ export function useTextEditor() {
             }, 50)
 
         } catch (err) {
+            if (isClosed()) return
             error(`Failed to initialize Text editor: ${err?.message}`, err)
+            if (goesOnWithout) {
+                collectOnly()
+                return
+            }
             showError(t('scribe', 'Failed to initialize editor'))
             isEditorReady.value = false
             throw err
@@ -301,6 +361,8 @@ export function useTextEditor() {
         format = 'plain'
         segments = []
         startedAt = null
+        beganAt = new Date().toLocaleString()
+        endedAt = ''
         isPart = true
     }
 
@@ -324,7 +386,7 @@ export function useTextEditor() {
      * @param {Object} speakerInfo - Speaker metadata for formatting
      */
     function insertFinalizedSegment(segment, speakerInfo) {
-        if (!isEditorReady.value || !editor.value) {
+        if (!isEditorReady.value || (!editor.value && !hasFailed.value)) {
             warn('Editor not ready, skipping finalized segment insertion')
             return
         }
@@ -356,6 +418,7 @@ export function useTextEditor() {
         const byId = new Map(speakers.map(s => [s.id, s]))
         const before = groupSections(segments)
         segments = segments.map(seg => ({ ...seg, speakerInfo: { ...(byId.get(seg.speaker) ?? seg.speakerInfo) } }))
+        if (hasFailed.value) showCollected()
         if (format === 'plain') return
         const changes = groupSections(segments)
             .map((section, i) => ({ section, from: displayName(before[i]), to: displayName(section) }))
@@ -373,6 +436,8 @@ export function useTextEditor() {
 
     /** The timer leaves out pauses, so the end cannot be calculated later */
     function markEnd(date = new Date()) {
+        endedAt = date.toLocaleTimeString()
+        if (hasFailed.value) showCollected()
         editDocument(() => writeEnd(tiptapEditor, startedAt, line => isPart && !line.includes(date.toLocaleDateString()) ? date.toLocaleString() : date.toLocaleTimeString()))
     }
 
@@ -461,13 +526,19 @@ export function useTextEditor() {
         return editWithUndo(() => replaceWord(tiptapEditor, wrong, checked.sanitized))
     }
 
+    /** What has to stand in the file. Without a document that is only what was said here. */
+    function getWords() {
+        findCurrentTiptap()
+        return tiptapEditor ? getContent() : segments.map(({ text }) => text).join('\n\n')
+    }
+
     /** Plain text of the document, including manual edits. */
     function getContent() {
         findCurrentTiptap()
         if (tiptapEditor?.getText) {
             return tiptapEditor.getText({ blockSeparator: '\n\n' })
         }
-        return [headerTitleText, ...groupSections(segments).map(seg => seg.text)].join('\n\n')
+        return writeText(collect())
     }
 
     /** True while the document holds nothing but the generated header. */
@@ -522,6 +593,7 @@ export function useTextEditor() {
     }
 
     function destroyEditor() {
+        opened = {}
         if (editor.value) {
             try {
                 editor.value.destroy()
@@ -531,6 +603,8 @@ export function useTextEditor() {
             editor.value = null
         }
         isEditorReady.value = false
+        hasFailed.value = false
+        collectedText.value = ''
         editorContainer.value = null
         headerHtml = ''
         headerTitleText = ''
@@ -548,6 +622,13 @@ export function useTextEditor() {
     return {
         editor,
         isEditorReady,
+        hasFailed,
+        collectedText,
+        collectOnly,
+        /** All that was said, for the file */
+        getMarkdown: () => writeMarkdown(collect()),
+        getWords,
+        begin,
         initEditor,
         beginPart,
         countPart,

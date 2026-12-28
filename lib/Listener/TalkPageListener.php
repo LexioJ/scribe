@@ -4,6 +4,7 @@ namespace OCA\Scribe\Listener;
 
 use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\RecorderPage;
+use OCA\Scribe\Service\Failure;
 use OCA\Text\Event\LoadEditor;
 use OCP\App\IAppManager;
 use OCP\AppFramework\Http\ContentSecurityPolicy;
@@ -39,7 +40,7 @@ class TalkPageListener implements IEventListener {
             $this->addTo($event);
         } catch (\Throwable $e) {
             // A problem here must never keep anybody from talking
-            $this->logger->error('[Scribe] Could not add Scribe to Talk', ['exception' => $e]);
+            $this->logger->error('[Scribe] Could not add Scribe to Talk: ' . Failure::describe($e));
         }
     }
 

@@ -85,7 +85,7 @@ class TemplateService {
      * @param array<string, string> $values
      * @throws NotFoundException
      */
-    public function fill(string $id, array $values): string {
+    public function fill(string $id, #[\SensitiveParameter] array $values): string {
         return $this->wordTemplate->fill($this->content($id), $values);
     }
 

@@ -52,7 +52,7 @@ class CallNotesController extends Controller {
     }
 
     #[NoAdminRequired]
-    public function write(int $id, int $version, array $state): JSONResponse {
+    public function write(int $id, int $version, #[\SensitiveParameter] array $state): JSONResponse {
         $clean = NotesState::clean($state);
         if ($clean === null) {
             return new JSONResponse([], Http::STATUS_BAD_REQUEST);

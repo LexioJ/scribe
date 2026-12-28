@@ -79,7 +79,8 @@ export function startAudioUpload(stream) {
             return false
         })()
         const isStarted = await Promise.race([work, wait(FINISH_TIMEOUT_MS).then(() => false)]).catch(() => false)
-        if (!isStarted) await cancel()
+        // Nobody waits for that: a server that does not answer would keep the recording from ending
+        if (!isStarted) cancel()
         return isStarted
     }
 

@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace OCA\Scribe\Listener;
 
 use OCA\Scribe\Service\CallDocumentsService;
+use OCA\Scribe\Service\Failure;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
 use OCP\Files\Cache\CacheEntriesRemovedEvent;
@@ -28,7 +29,7 @@ class FilesRemovedListener implements IEventListener {
             $this->documents->forgetFiles(array_map(fn (ICacheEvent $entry): int => $entry->getFileId(), $event->getCacheEntryRemovedEvents()));
         } catch (\Throwable $e) {
             // A problem here must never keep anybody from deleting files
-            $this->logger->warning('[Scribe] Could not forget deleted documents', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Could not forget deleted documents: ' . Failure::describe($e));
         }
     }
 }

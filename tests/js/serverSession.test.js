@@ -101,7 +101,7 @@ beforeEach(async () => {
         setTimeout(onLoaded)
         return { save: async () => {}, destroy() {} }
     } } }
-    const files = { create: async title => ({ fileId: 7, title }), remove: vi.fn() }
+    const files = { create: async title => ({ fileId: 7, title }), remove: vi.fn(), look: async () => ({ path: 'x.md', content: tiptap.getText() }) }
     app = createApp({ setup() { session = useSession({ user: { uid: 'anna', displayName: 'Anna' }, files, improves: true, getWords: () => ownWords }); return () => null } })
     app.mount(document.createElement('div'))
 })

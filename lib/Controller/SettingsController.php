@@ -55,7 +55,7 @@ class SettingsController extends Controller {
         ?string $language = null,
         ?string $defaultFolder = null,
         ?string $transcriptionMode = null,
-        ?array $words = null,
+        #[\SensitiveParameter] ?array $words = null,
     ): JSONResponse {
         // Verify user is authenticated
         if (!$this->userSession->isLoggedIn()) {
@@ -129,7 +129,7 @@ class SettingsController extends Controller {
      * @param string $heard What Scribe wrote instead
      */
     #[NoAdminRequired]
-    public function addWord(string $word, string $heard): JSONResponse {
+    public function addWord(#[\SensitiveParameter] string $word, #[\SensitiveParameter] string $heard): JSONResponse {
         $userId = (string)$this->userId;
         $before = $this->configService->getUserWords($userId);
         try {

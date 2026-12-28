@@ -6,7 +6,7 @@
             :is-loading="files.isLoading.value"
             :has-failed="listFailed"
             :is-locked="session.isBusy.value"
-            @new="session.close"
+            @new="leave"
             @open="openTranscript"
             @remove="removeTranscript"
             @retry="loadFiles" />
@@ -32,7 +32,7 @@
                  from the first word to the finished transcript -->
             <div v-show="showsWorkspace" ref="workspace" role="group" :aria-label="workspaceLabel" class="workspace" :class="{ 'workspace--finished': session.state.value === 'done' }" tabindex="-1">
                 <!-- Only in sight for whoever gets here with the keyboard: otherwise the whole toolbar of the text lies in between -->
-                <button v-if="session.state.value === 'done' && session.file.value" type="button" class="workspace__skip" @click="session.focusText({ fromBeginning: true })">{{ t('scribe', 'Skip to the text') }}</button>
+                <button v-if="session.state.value === 'done' && session.file.value && !session.hasOnlyText.value" type="button" class="workspace__skip" @click="session.focusText({ fromBeginning: true })">{{ t('scribe', 'Skip to the text') }}</button>
                 <RecordingBar
                     v-if="session.isBusy.value"
                     :state="session.state.value"
@@ -42,6 +42,7 @@
                     :hearing="session.hearing.value"
                     :meter="hasMicrophone ? session.meter : null"
                     :is-server-away="session.isServerAway.value"
+                    :has-only-text="session.hasOnlyText.value"
                     @pause="session.pause"
                     @resume="session.resume"
                     @stop="finish" />
@@ -53,6 +54,9 @@
                     :audio-file="session.audioFile.value"
                     :audio-failed="session.audioFailed.value"
                     :is-text-incomplete="session.isTextIncomplete.value"
+                    :is-text-unsaved="session.isTextUnsaved.value"
+                    :has-only-text="session.hasOnlyText.value"
+                    @save="saveAgain"
                     :folder="folder"
                     :is-new="session.purpose.value !== null"
                     @rename="rename"
@@ -66,7 +70,7 @@
                     @correct="selectedWord = session.getSelectedWord()"
                     @person="sectionPerson.open()"
                     @copy="copy"
-                    @new="session.close" />
+                    @new="leave" />
 
                 <ImprovementNote
                     v-if="session.state.value === 'done'"
@@ -125,7 +129,7 @@
                         :is-kept="session.file.value !== null"
                         @keep="keepCaptions" />
                     <div
-                        v-show="session.file.value"
+                        v-show="session.file.value || session.hasOnlyText.value"
                         ref="workspaceDocument"
                         class="workspace__document"
                         :class="{
@@ -135,7 +139,11 @@
                         }"
                         :style="readingSize && { '--reading-size': readingSize }">
                         <NcLoadingIcon v-if="session.isTextAway.value" class="opening" :size="44" :name="t('scribe', 'The text will be back in a moment …')" />
-                        <div ref="editorContainer" class="workspace__editor" :class="{ 'workspace__editor--editing': isEditing }" :style="{ '--edit-hint': editHint }" @click="startEditing" />
+                        <div v-show="!session.hasOnlyText.value" ref="editorContainer" class="workspace__editor" :class="{ 'workspace__editor--editing': isEditing }" :style="{ '--edit-hint': editHint }" @click="startEditing" />
+                        <!-- The document did not open. Always there, because useFollowEnd() looks at what is there in the beginning. -->
+                        <div v-show="session.hasOnlyText.value" class="workspace__collected" role="region" :aria-label="t('scribe', 'Text of the transcript')" tabindex="0">
+                            <p v-for="(paragraph, i) in session.collectedText.value.split('\n\n')" :key="i">{{ paragraph }}</p>
+                        </div>
                         <div v-if="session.isBusy.value" class="workspace__live">
                             <NcButton v-if="isAwayFromEnd" class="workspace__jump" variant="primary" @click="jumpToEnd">
                                 <template #icon><DownIcon :size="20" /></template>
@@ -158,7 +166,7 @@
             :text="minutesText"
             :can-share="config.canShare"
             :can-open="config.hasOffice"
-            :can-name="improvement.state.value !== 'working'"
+            :can-name="improvement.state.value !== 'working' && !session.hasOnlyText.value"
             @name="nameForMinutes"
             @share="share"
             @close="minutesText = null" />
@@ -224,7 +232,7 @@ import { isUnnamed } from './utils/overview.js'
 import { readCaptionLook, rememberReadAlong, wasReadAlong } from './utils/captionLook.js'
 import { replacedText } from './utils/replacedText.js'
 import { readStartChoice, soundToKeep } from './utils/startChoice.js'
-import { savedText } from './utils/savedText.js'
+import { savedText, unsavedText } from './utils/savedText.js'
 import { announce, announcement, offerUndo, tell, tellError } from './utils/tell.js'
 
 const config = loadState('scribe', 'config', {})
@@ -329,6 +337,7 @@ async function finish() {
 /** What the page shows after the end, see ResultHeader */
 function resultText() {
     const [hasFile, hasSound, hasFailed] = [session.file.value, session.audioFile.value, session.audioFailed.value]
+    if (session.isTextUnsaved.value) return unsavedText()
     if (!hasFile && !hasSound) return hasFailed ? t('scribe', 'The recording could not be saved') : t('scribe', 'Nothing was saved')
     return hasFailed ? t('scribe', 'The text is saved, but the audio recording could not be stored.') : savedText(folder)
 }
@@ -360,8 +369,33 @@ function showEnd() {
     for (const { value } of [workspace, workspaceBody, workspaceDocument]) value.scrollTop = value.scrollHeight
 }
 
+/** @returns {Promise<boolean>} false if something would get lost, and somebody wants to stay */
+async function leave() {
+    // While somebody has waited, a recording may have begun
+    if (await session.close() || session.isBusy.value) return !session.isBusy.value
+    const isSure = await showConfirmation({
+        name: t('scribe', 'Discard what is not saved?'),
+        text: unsavedText(),
+        labelConfirm: t('scribe', 'Discard'),
+        labelReject: t('scribe', 'Cancel'),
+    })
+    if (isSure) await session.close({ isSure })
+    return isSure
+}
+async function saveAgain() {
+    await session.saveAgain()
+    if (session.isTextUnsaved.value) tellError(t('scribe', 'The text could not be saved.'))
+}
+/** Whoever has pressed the button, or the page has tried again by itself */
+watch(session.isTextUnsaved, (is) => {
+    if (is || session.state.value !== 'done' || !session.file.value) return
+    announce(savedText(folder))
+    loadFiles()
+})
+
 /** @param {boolean} hasNoMouse whoever opens it with the keyboard or a screen reader wants to be there, not in the list */
 async function openTranscript(file, hasNoMouse = false) {
+    if (!await leave()) return
     announcement.value = ''
     try {
         setReadingSize(wasReadAlong(file.fileId))
@@ -371,8 +405,9 @@ async function openTranscript(file, hasNoMouse = false) {
         announce(t('scribe', '“{title}” is open', { title: file.title }, undefined, { escape: false, sanitize: false }))
     } catch (err) {
         error('Could not open transcript', err)
-        tellError(t('scribe', 'The transcript could not be opened.'))
-        await session.close()
+        // A page that is older than the Text app cannot open anything any more
+        tellError(t('scribe', 'The transcript could not be opened. Reload the page and try again.'))
+        await session.close({ isSure: true })
     }
 }
 
@@ -403,7 +438,7 @@ async function removeTranscript(file) {
     if (!isSure) return
     try {
         // Text keeps an open file locked
-        if (session.file.value?.fileId === file.fileId) await session.close()
+        if (session.file.value?.fileId === file.fileId) await session.close({ isSure: true })
         await files.remove(file)
         tell(t('scribe', '“{title}” is deleted', { title: file.title }, undefined, plain))
     } catch (err) {
@@ -423,7 +458,9 @@ watch(finishedFileId, () => { improvedFile.value = null })
 async function useImprovedText(id) {
     const { data } = await session.replaceText(() => axios.post(generateUrl('/apps/scribe/api/recordings/{id}/apply', { id }), { notify: document.hidden }))
     if (data.isReplaced) {
-        tell(improvement.isImport.value ? t('scribe', 'The text is ready') : t('scribe', 'The text is now more accurate'))
+        // The document cannot be shown here, so the page still has the text from the recording
+        if (session.hasOnlyText.value) tell(t('scribe', 'The more accurate text is saved. Reload the page to see it.'))
+        else tell(improvement.isImport.value ? t('scribe', 'The text is ready') : t('scribe', 'The text is now more accurate'))
         return
     }
     await loadFiles()
@@ -501,11 +538,10 @@ async function saveWords(own) {
 }
 
 async function rename(title) {
-    const before = session.title.value
     try {
-        await session.rename(title)
+        const isShown = await session.rename(title)
         await loadFiles()
-        if (session.title.value !== before) tell(t('scribe', 'Title changed'))
+        if (isShown) tell(t('scribe', 'Title changed'))
     } catch (err) {
         error('Could not rename transcript', err)
         tellError(t('scribe', 'The title could not be changed.'))
@@ -581,7 +617,7 @@ function handleKeydown(event) {
 
 /** Closing the tab mid-recording would lose the last words. */
 function warnBeforeLeaving(event) {
-    if (session.isBusy.value) event.preventDefault()
+    if (session.isBusy.value || session.isTextUnsaved.value || session.soundsUnderWay.value) event.preventDefault()
     // Chrome does not always deliver a beacon sent on pagehide when reloading
     else release()
 }
@@ -676,6 +712,26 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
+}
+.workspace__collected {
+    flex: 1 0 auto;
+    width: calc(100% - 32px);
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 16px;
+    white-space: pre-wrap;
+    user-select: text;
+}
+.workspace__collected p {
+    margin: 0 0 1em;
+}
+.workspace__collected p:first-child {
+    font-size: 1.4em;
+    font-weight: 600;
+}
+.workspace__collected:focus-visible {
+    outline: 2px solid var(--color-main-text);
+    outline-offset: -2px;
 }
 .workspace__document--hidden {
     display: none;

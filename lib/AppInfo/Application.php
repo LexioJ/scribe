@@ -17,6 +17,7 @@ class Application extends App implements IBootstrap {
     }
 
     public function register(IRegistrationContext $context): void {
+        $context->registerMiddleware(\OCA\Scribe\Middleware\FailureMiddleware::class);
         $context->registerNotifierService(\OCA\Scribe\Notification\Notifier::class);
         $context->registerEventListener(\OCP\User\Events\UserDeletedEvent::class, \OCA\Scribe\Listener\UserDeletedListener::class);
         $context->registerEventListener(\OCP\AppFramework\Http\Events\BeforeTemplateRenderedEvent::class, \OCA\Scribe\Listener\TalkPageListener::class);

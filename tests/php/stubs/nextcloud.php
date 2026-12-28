@@ -96,6 +96,7 @@ namespace OCA\Scribe\Db {
 }
 namespace {
     const REPO = __DIR__ . '/../../..';
+    require REPO . '/lib/Service/Failure.php';
     require REPO . '/lib/Db/CallNotes.php';
     require REPO . '/lib/Service/NotesState.php';
     require REPO . '/lib/Db/CallDocument.php';

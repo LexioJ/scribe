@@ -7,6 +7,7 @@ use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\ConfigService;
 use OCA\Scribe\Service\ServerCheck;
 use OCA\Scribe\Service\SpeechService;
+use OCA\Scribe\Service\Failure;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\IRequest;
@@ -37,7 +38,7 @@ class AdminController extends Controller {
      * @param bool|null $showOverview Whether users see how long each person spoke
      * @param list<array{word: string, heard: list<string>}>|null $words Spellings for all users
      */
-    public function update(?string $provider = null, ?string $serverUrl = null, ?bool $requireConsent = null, ?string $platformName = null, ?bool $showOverview = null, ?array $words = null): JSONResponse {
+    public function update(?string $provider = null, ?string $serverUrl = null, ?bool $requireConsent = null, ?string $platformName = null, ?bool $showOverview = null, #[\SensitiveParameter] ?array $words = null): JSONResponse {
         try {
             if ($serverUrl !== null) {
                 $this->configService->setWsUrl($serverUrl);
@@ -80,7 +81,7 @@ class AdminController extends Controller {
      *
      * @param string|null $key Empty to remove it. It is never sent back.
      */
-    public function updateSpeech(?string $source = null, ?string $url = null, ?string $model = null, ?string $key = null): JSONResponse {
+    public function updateSpeech(?string $source = null, ?string $url = null, ?string $model = null, #[\SensitiveParameter] ?string $key = null): JSONResponse {
         try {
             $this->speech->updateSettings($source, $url, $model, $key);
         } catch (InvalidArgumentException $e) {
@@ -95,7 +96,7 @@ class AdminController extends Controller {
             $this->speech->check();
             return new JSONResponse(['works' => true]);
         } catch (\Throwable $e) {
-            $this->logger->info('[Scribe] Speech server check failed', ['exception' => $e]);
+            $this->logger->info('[Scribe] Speech server check failed: ' . Failure::describe($e));
             return new JSONResponse(['works' => false, 'isKeyWrong' => in_array($e->getCode(), [401, 403], true)]);
         }
     }

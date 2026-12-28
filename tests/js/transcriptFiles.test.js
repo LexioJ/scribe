@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 
 const axios = vi.hoisted(() => Object.assign(vi.fn(), { put: vi.fn(), post: vi.fn(), get: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: axios }))
@@ -21,6 +21,7 @@ beforeEach(() => {
     axios.mockReset()
     axios.put.mockReset()
     axios.post.mockReset()
+    axios.get.mockReset()
 })
 
 describe('useTranscriptFiles', () => {
@@ -66,6 +67,45 @@ describe('useTranscriptFiles', () => {
         const file = await make().create(['Jour fixe', 'Jour fixe, 10.00'])
         expect(axios.put.mock.calls.map(([url]) => decodeURIComponent(url.split('/').at(-1)))).toEqual(['Jour fixe.md', 'Jour fixe, 10.00.md', 'Jour fixe, 10.00 (2).md', 'Jour fixe, 10.00 (3).md'])
         expect(file.title).toBe('Jour fixe, 10.00 (3)')
+    })
+
+    describe('a refusal with 412 says which condition has failed', () => {
+        const answer = (header, message = '') => Promise.reject(Object.assign(new Error('412'), { response: { status: 412, data: `<?xml version="1.0"?><d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns"><s:exception>Sabre\\DAV\\Exception\\PreconditionFailed</s:exception><s:message>${message}</s:message><s:header>${header}</s:header></d:error>` } }))
+        const lock = path => answer('If', `Failed to find a valid token/etag combination for files/anna/${path}`)
+        const moves = () => axios.mock.calls.filter(([{ method }]) => method === 'MOVE').map(([{ headers }]) => decodeURIComponent(headers.Destination.split('/').at(-1)))
+        beforeEach(() => vi.useFakeTimers())
+        afterEach(() => vi.useRealTimers())
+        const settle = async (promise) => { const result = promise.catch(err => err); await vi.runAllTimersAsync(); return result }
+
+        it('the file is still locked: waits, and it gets its own name', async () => {
+            axios.mockResolvedValue({}).mockImplementationOnce(() => lock('Scribe/Alt.md')).mockImplementationOnce(() => lock('Scribe/Alt.md'))
+            expect(await settle(make().rename(ALT, 'Neu'))).toMatchObject({ title: 'Neu', path: 'Scribe/Neu.md' })
+            expect(moves()).toEqual(['Neu.md', 'Neu.md', 'Neu.md'])
+        })
+        it('it stays locked: an error, and no other name', async () => {
+            axios.mockImplementation(() => lock('Scribe/Alt.md'))
+            axios.post.mockResolvedValue({})
+            expect(await settle(make().rename(ALT, 'Neu'))).toBeInstanceOf(Error)
+            expect(new Set(moves())).toEqual(new Set(['Neu.md']))
+            expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/2/release'))
+        })
+        it.each([['the name is taken', () => answer('Overwrite')], ['and that file is open', () => lock('Scribe/Neu.md')]])('%s: another name, at once', async (name, refusal) => {
+            axios.mockResolvedValue({}).mockImplementationOnce(refusal)
+            expect(await settle(make().rename(ALT, 'Neu'))).toMatchObject({ path: 'Scribe/Neu (2).md' })
+            expect(moves()).toEqual(['Neu.md', 'Neu (2).md'])
+        })
+        it('writing into the empty file: waits for the lock, and looks again if somebody has written', async () => {
+            const look = (content, etag) => ({ data: { path: 'Scribe/Alt.md', etag, content } })
+            axios.get.mockResolvedValue(look('', 'a'))
+            axios.put.mockReset().mockResolvedValue({}).mockImplementationOnce(() => lock('Scribe/Alt.md'))
+            expect(await settle(make().keep({ ...ALT, title: 'Alt' }, 'Text'))).toMatchObject({ fileId: 2, path: 'Scribe/Alt.md' })
+            expect([axios.put.mock.calls.length, axios.get.mock.calls.length]).toEqual([2, 1])
+
+            axios.get.mockReset().mockResolvedValueOnce(look('', 'a')).mockResolvedValueOnce(look('Text', 'b'))
+            axios.put.mockReset().mockImplementation(() => answer('If-Match'))
+            expect(await settle(make().keep({ ...ALT, title: 'Alt' }, 'Text'))).toMatchObject({ fileId: 2 })
+            expect(axios.put).toHaveBeenCalledTimes(1)
+        })
     })
 
     it.each([[true, 3], [false, 1]])('shares a transcript in a conversation (can edit: %s)', async (canEdit, permissions) => {

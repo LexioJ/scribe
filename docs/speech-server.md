@@ -25,7 +25,7 @@ docker run -d --name scribe-stt --restart=always --env-file env \
 
 The first start downloads about 1.7 GB from Hugging Face. Set `WHISPER_THREADS` to the number of fast processor cores. Only Nextcloud needs to reach the server, so do not open it to the internet, and use HTTPS if it runs on another machine.
 
-Then enter in Nextcloud, under Administration settings → Scribe: address `http://<server>:9000/v1`, model `large-v3-turbo`, and the key.
+Then enter in Nextcloud, under Administration settings → Scribe: address `http://<server>:9000/v1`, model `large-v3-turbo`, and the key. Enter the final address: Scribe follows no redirection, so that no recording goes to a server you have not chosen.
 
 ## Why these settings
 

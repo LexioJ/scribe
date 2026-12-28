@@ -89,7 +89,7 @@ class ConfigService {
         return $this->readWords($this->config->getAppValue(Application::APP_ID, 'words', '[]'));
     }
 
-    public function setWords(array $words): void {
+    public function setWords(#[\SensitiveParameter] array $words): void {
         $this->config->setAppValue(Application::APP_ID, 'words', json_encode($this->wordList->clean($words), JSON_THROW_ON_ERROR));
     }
 
@@ -98,12 +98,12 @@ class ConfigService {
         return $this->readWords($this->config->getUserValue($userId, Application::APP_ID, 'words', '[]'));
     }
 
-    public function setUserWords(string $userId, array $words): void {
+    public function setUserWords(string $userId, #[\SensitiveParameter] array $words): void {
         $this->config->setUserValue($userId, Application::APP_ID, 'words', json_encode($this->wordList->clean($words), JSON_THROW_ON_ERROR));
     }
 
     /** @throws InvalidArgumentException If it cannot be stored */
-    public function addUserWord(string $userId, string $word, string $heard): void {
+    public function addUserWord(string $userId, #[\SensitiveParameter] string $word, #[\SensitiveParameter] string $heard): void {
         $this->setUserWords($userId, $this->wordList->add($this->getUserWords($userId), $word, $heard));
     }
 

@@ -28,6 +28,7 @@ namespace {
         // File 7 is document 900, and nobody has ever opened file 8
         eval('declare(strict_types=1); namespace OCA\Text\Service; class DocumentService { public function getDocumentForFile(int $id): ?object { return $id === 7 ? new class { public function getId(): string { return "900"; } } : null; } }');
     }
+    require __DIR__ . '/../../lib/Service/Failure.php';
     require __DIR__ . '/../../lib/Service/TextSessions.php';
     $container = new class implements Psr\Container\ContainerInterface { public function get(string $id) { return new $id(); } };
     $logger = new class implements Psr\Log\LoggerInterface { public function warning($message, array $context = []) {} };

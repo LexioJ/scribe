@@ -146,6 +146,8 @@ beforeEach(async () => {
             : '',
     }))
     axios.put.mockResolvedValue({})
+    // What Text has stored
+    axios.get.mockImplementation(async url => ({ data: url.includes('/api/transcripts/') ? { path: 'Scribe/x.md', etag: 'a', content: editors.at(-1).tiptap.getText() } : undefined }))
     root = document.body.appendChild(document.createElement('div'))
     app = createApp(App)
     app.mount(root)
@@ -384,6 +386,30 @@ describe('recording session', () => {
         expect(root.querySelector('.workspace button').textContent).toBe('Skip to the text')
         await press('Skip to the text')
         expect(document.activeElement.className).toBe('ProseMirror')
+    })
+
+    it('a new title, and "New recording" right behind it: no message, and the list is asked for after the file has its name', async () => {
+        await start()
+        await say('Guten Tag')
+        await stop()
+        await vi.waitFor(() => expect(button('New recording')).toBeTruthy())
+        for (const show of [showError, showSuccess]) show.mockClear()
+        const answer = axios.getMockImplementation()
+        const asked = []
+        axios.mockImplementation(async (request) => {
+            if (request.method === 'MOVE') await new Promise(resolve => setTimeout(resolve, 100))
+            if (request.method === 'MOVE' || request.headers?.Depth === '1') asked.push(request.method)
+            return answer(request)
+        })
+        const title = root.querySelector('#scribe-title')
+        title.value = 'Umzug'
+        title.dispatchEvent(new Event('input'))
+        title.dispatchEvent(new Event('change'))
+        await press('New recording')
+        await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
+        await vi.waitFor(() => expect(asked).toEqual(['MOVE', 'PROPFIND']))
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect([showError.mock.calls, showSuccess.mock.calls]).toEqual([[], []])
     })
 
     it('a screen reader says where it is, not everything that stands there in one go', async () => {
@@ -701,6 +727,33 @@ describe('recording session', () => {
         expect(axios).toHaveBeenCalledWith(expect.objectContaining({ method: 'DELETE' }))
         expect(root.textContent).toContain('Nothing was saved')
     })
+
+    it('does not say "Saved" if the server has refused the text, tries again, and asks before it is lost', async () => {
+        await start()
+        await say('Das Budget beträgt 5000 Euro')
+        editors[0].save.mockRejectedValue(new Error('Request failed with status code 500'))
+        const answer = axios.get.getMockImplementation()
+        axios.get.mockImplementation(async url => url.includes('/api/transcripts/') ? { data: { path: 'Scribe/x.md', etag: 'a', content: '' } } : answer(url))
+        await press('Finish')
+        const warning = () => root.querySelector('.result').textContent
+        await vi.waitFor(() => expect(warning()).toContain('Not everything could be saved'), { timeout: 5000 })
+        expect(warning()).not.toContain('Saved in Files')
+        expect(root.querySelector('[role="status"].hidden-visually').textContent).toContain('Not everything could be saved')
+        const leaving = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(leaving)
+        expect(leaving.defaultPrevented).toBe(true)
+        showConfirmation.mockReset().mockResolvedValue(false)
+        await press('New recording')
+        await vi.waitFor(() => expect(showConfirmation).toHaveBeenCalledOnce(), { timeout: 5000 })
+        expect(editors[0].destroyed).toBe(false)
+        editors[0].save.mockResolvedValue()
+        axios.get.mockImplementation(answer)
+        await press('Try again')
+        await vi.waitFor(() => expect(warning()).toContain('Saved in Files'))
+        await press('New recording')
+        await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
+        expect(showConfirmation).toHaveBeenCalledOnce()
+    }, 15_000)
 
     it('tells what is saved also if it is only the sound: a screen reader said the opposite of what stood there', async () => {
         const Recorder = window.MediaRecorder

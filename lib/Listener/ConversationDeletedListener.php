@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace OCA\Scribe\Listener;
 
 use OCA\Scribe\Service\CallDocumentsService;
+use OCA\Scribe\Service\Failure;
 use OCA\Talk\Events\RoomDeletedEvent;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
@@ -24,7 +25,7 @@ class ConversationDeletedListener implements IEventListener {
             $this->documents->forgetConversation($event->getRoom()->getToken());
         } catch (\Throwable $e) {
             // A problem here must never keep anybody from deleting a conversation
-            $this->logger->warning('[Scribe] Could not forget the documents of a conversation', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Could not forget the documents of a conversation: ' . Failure::describe($e));
         }
     }
 }

@@ -35,7 +35,7 @@ class MinutesController extends Controller {
      * @param array<string, mixed> $values Text by placeholder name
      */
     #[NoAdminRequired]
-    public function create(int $fileId, string $template, string $name, array $values): JSONResponse {
+    public function create(int $fileId, string $template, #[\SensitiveParameter] string $name, #[\SensitiveParameter] array $values): JSONResponse {
         try {
             $home = $this->rootFolder->getUserFolder((string)$this->userId);
             $transcript = $home->getFirstNodeById($fileId);

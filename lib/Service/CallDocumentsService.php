@@ -82,7 +82,7 @@ class CallDocumentsService {
             $name = $this->rooms->nameOf($token, $userId);
             return $name === null ? null : ['token' => $token, 'name' => $name];
         } catch (\Throwable $e) {
-            $this->logger->warning('[Scribe] Could not assign minutes to a call', ['exception' => $e]);
+            $this->logger->warning('[Scribe] Could not assign minutes to a call: ' . Failure::describe($e));
             return null;
         }
     }
@@ -223,7 +223,7 @@ class CallDocumentsService {
             ] + ($isOwn ? ['path' => ltrim((string)$home->getRelativePath($file->getPath()), '/')] : []);
         } catch (\Exception $e) {
             // One document that cannot be read must not hide the others
-            $this->logger->debug('[Scribe] Could not look at a document of a call', ['exception' => $e]);
+            $this->logger->debug('[Scribe] Could not look at a document of a call: ' . Failure::describe($e));
             return null;
         }
     }

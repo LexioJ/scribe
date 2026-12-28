@@ -4,10 +4,12 @@ namespace OCA\Scribe\Listener;
 
 use OCA\Scribe\Service\CallDocumentsService;
 use OCA\Scribe\Service\CallNotesService;
+use OCA\Scribe\Service\Failure;
 use OCA\Scribe\Service\ReworkService;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
 use OCP\User\Events\UserDeletedEvent;
+use Psr\Log\LoggerInterface;
 
 /** @implements IEventListener<UserDeletedEvent> */
 class UserDeletedListener implements IEventListener {
@@ -15,13 +17,20 @@ class UserDeletedListener implements IEventListener {
         private ReworkService $rework,
         private CallNotesService $callNotes,
         private CallDocumentsService $documents,
+        private LoggerInterface $logger,
     ) {}
 
     public function handle(Event $event): void {
-        if ($event instanceof UserDeletedEvent) {
-            $this->rework->deleteAllOf($event->getUser()->getUID());
-            $this->callNotes->deleteAllOf($event->getUser()->getUID());
-            $this->documents->deleteAllOf($event->getUser()->getUID());
+        if (!$event instanceof UserDeletedEvent) {
+            return;
+        }
+        foreach ([$this->rework, $this->callNotes, $this->documents] as $service) {
+            try {
+                $service->deleteAllOf($event->getUser()->getUID());
+            } catch (\Throwable $e) {
+                // The others still have to go
+                $this->logger->error('[Scribe] Could not delete everything of a deleted user. ' . Failure::describe($e));
+            }
         }
     }
 }

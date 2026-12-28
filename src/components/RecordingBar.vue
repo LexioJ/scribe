@@ -29,6 +29,9 @@
         <NcNoteCard v-else-if="isTooQuiet" type="warning" class="bar__hint">
             {{ t('scribe', 'I can hardly hear you. Move closer to the microphone or check which one is selected.') }}
         </NcNoteCard>
+        <NcNoteCard v-else-if="hasOnlyText" type="warning" class="bar__hint">
+            {{ t('scribe', 'The document does not open.') }} {{ t('scribe', 'The text is collected here and saved at the end. Reload the page only after that.') }}
+        </NcNoteCard>
     </header>
 </template>
 
@@ -51,6 +54,8 @@ const props = defineProps({
     /** 'soon' | 'quiet' | null, see useHearing() */
     hearing: { type: String, default: null },
     isServerAway: { type: Boolean, default: false },
+    /** The document did not open */
+    hasOnlyText: { type: Boolean, default: false },
 })
 defineEmits(['pause', 'resume', 'stop'])
 
