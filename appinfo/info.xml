@@ -93,6 +93,13 @@ After installing, open **Administration settings → Scribe** and load the Whisp
         <job>OCA\Scribe\BackgroundJob\CleanUpAiTasks</job>
     </background-jobs>
 
+    <repair-steps>
+        <!-- Nextcloud also runs this if the app is only disabled -->
+        <uninstall>
+            <step>OCA\Scribe\Migration\EndRecordings</step>
+        </uninstall>
+    </repair-steps>
+
     <settings>
         <admin>OCA\Scribe\Settings\AdminSettings</admin>
         <admin-section>OCA\Scribe\Settings\AdminSection</admin-section>

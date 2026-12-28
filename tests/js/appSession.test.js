@@ -755,6 +755,28 @@ describe('recording session', () => {
         expect(showConfirmation).toHaveBeenCalledOnce()
     }, 15_000)
 
+    it.each([['tab', 'browser'], ['tab', 'monitor'], ['both', 'window']])('says so at once if nothing but the picture was shared: %s, %s', async (source, displaySurface) => {
+        const track = { stop: vi.fn(), getSettings: () => ({ displaySurface }) }
+        const getUserMedia = navigator.mediaDevices.getUserMedia = vi.fn()
+        navigator.mediaDevices.getDisplayMedia = vi.fn(async () => ({ getTracks: () => [track], getVideoTracks: () => [track], getAudioTracks: () => [] }))
+        const Loads = vi.fn(function () { return { addEventListener() {}, postMessage() {}, terminate() {} } }) // Whisper in the browser
+        vi.stubGlobal('Worker', Loads)
+        // The start page only offers what the browser can do
+        app.unmount()
+        app = createApp(App)
+        app.mount(root)
+        const select = [...root.querySelectorAll('select')].find(({ options }) => [...options].some(({ value }) => value === source))
+        select.value = source
+        select.dispatchEvent(new Event('change'))
+        await press('Meeting')
+        await vi.waitFor(() => expect(button('Try again')).toBeTruthy(), { timeout: 3000 })
+        expect(root.textContent).toContain('No sound was shared')
+        expect(root.textContent).not.toContain('may not use the microphone')
+        expect(track.stop).toHaveBeenCalled()
+        // Before speech recognition loads, and before anybody is asked for the microphone
+        expect([Loads.mock.calls.length, getUserMedia.mock.calls.length]).toEqual([0, 0])
+    })
+
     it('tells what is saved also if it is only the sound: a screen reader said the opposite of what stood there', async () => {
         const Recorder = window.MediaRecorder
         vi.stubGlobal('MediaRecorder', class extends Recorder {

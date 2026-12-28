@@ -6,6 +6,7 @@ use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\BackgroundJob\ReworkRecording;
 use OCA\Scribe\Db\Recording;
 use OCA\Scribe\Db\RecordingMapper;
+use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\BackgroundJob\IJobList;
 use OCP\Files\File;
@@ -68,6 +69,9 @@ class ReworkService {
             return false;
         }
         $this->storage->addChunk($recording->getId(), $number, $data);
+        if ($this->isOver($recording, Recording::RECORDING)) {
+            return false;
+        }
         $recording->setDetails(json_encode(['bytes' => $bytes], JSON_THROW_ON_ERROR));
         $recording->setUpdated($this->time->getTime());
         $this->mapper->update($recording);
@@ -76,6 +80,9 @@ class ReworkService {
 
     public function copySound(Recording $recording, File $source): void {
         $this->storage->copy($recording->getId(), $source);
+        if ($this->isOver($recording, Recording::RECORDING)) {
+            return;
+        }
         $recording->setUpdated($this->time->getTime());
         $this->mapper->update($recording);
     }
@@ -87,7 +94,7 @@ class ReworkService {
      * @return bool false if sound is missing
      */
     public function start(Recording $recording, File $transcript, int $chunks, #[\SensitiveParameter] array $details): bool {
-        if (!$this->storage->join($recording->getId(), $chunks)) {
+        if (!$this->storage->join($recording->getId(), $chunks) || $this->isOver($recording, Recording::RECORDING)) {
             return false;
         }
         $content = $transcript->getContent();
@@ -146,7 +153,23 @@ class ReworkService {
         }
     }
 
+    /** Somebody has ended it in the meantime, see abandonAll(). Then nothing that has just been stored may stay. */
+    private function isOver(Recording $recording, string $status): bool {
+        try {
+            if ($this->mapper->find($recording->getId())->getStatus() === $status) {
+                return false;
+            }
+        } catch (DoesNotExistException) {
+            // Cancelled
+        }
+        $this->storage->delete($recording->getId());
+        return true;
+    }
+
     private function retryOrFail(Recording $recording): void {
+        if ($this->isOver($recording, Recording::RUNNING)) {
+            return;
+        }
         $recording->setAttempts($recording->getAttempts() + 1);
         $recording->setUpdated($this->time->getTime());
         if ($recording->getAttempts() < self::MAX_ATTEMPTS) {
@@ -165,8 +188,11 @@ class ReworkService {
     private function fail(Recording $recording): void {
         $recording->setStatus(Recording::FAILED);
         $recording->setUpdated($this->time->getTime());
-        $this->mapper->update($recording);
-        $this->storage->delete($recording->getId());
+        try {
+            $this->mapper->update($recording);
+        } finally {
+            $this->storage->delete($recording->getId());
+        }
         $file = $this->transcript($recording);
         if ($file !== null) {
             $this->notify($recording, $file, $this->isImport($recording) ? 'transcription_failed' : 'improvement_failed');
@@ -245,6 +271,23 @@ class ReworkService {
         }
         foreach ($this->mapper->findCreatedBefore($now - self::KEEP_SECONDS) as $recording) {
             $this->discard($recording);
+        }
+    }
+
+    /**
+     * Nobody looks after them any more: Scribe is being disabled, or removed, which Nextcloud does not tell apart. Its jobs
+     * are lost with that, and so is the promise to delete the sound after a week.
+     */
+    public function abandonAll(): void {
+        foreach ([Recording::RECORDING, Recording::WAITING, Recording::RUNNING, Recording::READY] as $status) {
+            foreach ($this->mapper->findByStatus($status) as $recording) {
+                try {
+                    $this->fail($recording);
+                } catch (\Throwable $e) {
+                    // The others still have to go
+                    $this->logger->error('[Scribe] Could not end a recording. ' . Failure::describe($e));
+                }
+            }
         }
     }
 

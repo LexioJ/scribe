@@ -18,7 +18,7 @@ namespace OCA\Scribe\Db {
     }
     class RecordingMapper {
         public array $ready = [];
-        public function claim(): bool { return true; } public function update(): void {}
+        public function claim(): bool { return true; } public function update(): void {} public function find(): Recording { return new class extends Recording { public function getStatus(): string { return self::RUNNING; } }; }
         public function findByStatus(string $status): array { return $status === 'ready' ? $this->ready : []; } public function findCreatedBefore(int $time): array { return []; }
     }
 }

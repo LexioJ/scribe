@@ -332,10 +332,16 @@ export function useAudioCapture({ onMicSound = null } = {}) {
      * call it before anything slow (loading a model) and startCapture() later.
      */
     async function prepareDisplay() {
-        preparedDisplayStream = await getDisplayMedia({
+        const stream = await getDisplayMedia({
             video: { displaySurface: 'browser', width: 1, height: 1, frameRate: 1 },
             audio: { echoCancellation: false, noiseSuppression: false }
         })
+        // The switch for the sound is easily overlooked. Say so at once, not after speech recognition has loaded.
+        if (stream.getAudioTracks().length === 0) {
+            stream.getTracks().forEach(track => track.stop())
+            throw new Error('Shared without sound')
+        }
+        preparedDisplayStream = stream
     }
 
     /** Give back a tab share that was prepared but never used. */
@@ -355,9 +361,6 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         const stream = await takeDisplayStream()
         // Stop video track, keep audio
         stream.getVideoTracks().forEach(t => t.stop())
-        if (stream.getAudioTracks().length === 0) {
-            throw new Error('No audio. Check "Share tab audio".')
-        }
         return new MediaStream(stream.getAudioTracks())
     }
 
@@ -372,13 +375,6 @@ export function useAudioCapture({ onMicSound = null } = {}) {
 
         // Stop video track
         displayStream.getVideoTracks().forEach(t => t.stop())
-
-        if (displayStream.getAudioTracks().length === 0) {
-            // Clean up mic stream if screen audio fails
-            microphoneStream.getTracks().forEach(t => t.stop())
-            microphoneStream = null
-            throw new Error('No screen audio. Check "Share tab audio".')
-        }
 
         screenStream = new MediaStream(displayStream.getAudioTracks())
 

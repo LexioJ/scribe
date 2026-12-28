@@ -73,3 +73,18 @@ Without thinking, answers come much faster. Depending on the model, they were ju
 App settings (`occ config:app:get scribe <key>`): `provider` (`webspeech`, `transformers`, `whisperlivekit`), `whisperlivekit_endpoint`, `require_consent` (`true`, `false`).
 
 User settings (`occ user:setting <user> scribe <key>`): `language`, `default_folder`, `transcription_mode` (`auto`, `offline`, `server`).
+
+## Removing Scribe
+
+Disabling and removing are the same for Scribe until its files are deleted. Both end recordings that still wait for their more accurate text and delete the sound; whoever waits is notified once Scribe is back. Transcripts and minutes belong to the users and stay in their files. An update through the app store ends nothing.
+
+Settings, the key of the speech server (encrypted), own words, templates and three tables stay, because Scribe may come back. The key alone goes with `occ config:app:delete scribe speech_key`. If Scribe is not to come back, remove the rest after `occ app:remove scribe`:
+
+```sql
+DROP TABLE oc_scribe_recordings, oc_scribe_call_notes, oc_scribe_call_documents;
+DELETE FROM oc_migrations WHERE app = 'scribe';
+DELETE FROM oc_appconfig WHERE appid = 'scribe';
+DELETE FROM oc_preferences WHERE appid = 'scribe';
+```
+
+Your tables may have another prefix than `oc_`. Templates and the Whisper model lie in `data/appdata_…/scribe`; delete this folder and run `occ files:scan-app-data`.
