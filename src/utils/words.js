@@ -3,6 +3,8 @@
  * recognition writes instead. lib/Service/WordList.php does the same for the
  * more accurate text; change both.
  */
+import { DAYS, MONTHS, oneOf, SHORT_MONTHS, WEEKDAYS } from './deadline.js'
+import { numberOf } from './phrase.js'
 
 /** Whole words only, whatever the case, and any space between them */
 function createPattern(spellings) {
@@ -55,12 +57,24 @@ export function findWord(text, wrong, right) {
         .map(({ 0: match, index }) => ({ from: index, to: index + match.length }))
 }
 
+/** What stands beside a number, or in place of one: "9. März", "14 Uhr", "Freitag", "2 PM" */
+const BESIDE_NUMBERS = new RegExp(`(?<!\\p{L})(?:${oneOf(MONTHS, SHORT_MONTHS, WEEKDAYS, DAYS)}|euros?|cent|dollars?|pounds?|franken|prozent|percent|uhr|a\\.?m\\.?|p\\.?m\\.?|o['’]clock|halb|viertel|dreiviertel|half|quarter|past|nach|vor|to|st|nd|rd|th|h|min|minuten?|minutes?|stunden?|hours?|tage?|days?|wochen?|weeks?|monate?|months?|jahre?|years?|(?:kilo|zenti|milli)?meter|k?m|cm|mm|kilo(?:gramm)?s?|k?g|liter|l|quadratmeter|stück|hundert|tausend|hundred|thousand|millionen?|million)(?!\\p{L})`, 'giu')
+/** A time, a date, an amount or any other mere number, also in words. The next recording has others. */
+function isNumber(text) {
+    const rest = text.replace(BESIDE_NUMBERS, ' ').match(/[\p{L}\p{N}]+/gu) ?? []
+    return rest.every(word => /^\d+$/.test(word) || numberOf(word) !== null)
+}
+const lettersOf = (text) => text.toLowerCase().replace(/[^\p{L}]/gu, '')
+const digitsOf = (text) => text.replace(/\D/g, '')
+
 /**
  * Whether a correction is worth remembering without being asked: it is about a name or a term. "sehen" is right in other
- * places, and so is "Kollegen" if somebody makes "Kolleginnen" of it.
+ * places, and so is "Kollegen" if somebody makes "Kolleginnen" of it. A wrong time was wrong once: somebody who had made
+ * 14:15 of 15:15 would have got it in every later recording. The same goes for "Raum 12", but not for "B12" that was "B 12".
  */
 export function isTerm(wrong, right) {
     if (!/\p{Lu}|\d/u.test(wrong) || wrong.split(/\s+/).length > 2) return false
+    if (isNumber(wrong) || (lettersOf(wrong) === lettersOf(right) && digitsOf(wrong) !== digitsOf(right))) return false
     let same = 0
     while (same < wrong.length && wrong[same] === right[same]) same++
     return same <= Math.min(wrong.length, right.length) * 0.6

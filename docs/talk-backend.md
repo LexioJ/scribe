@@ -10,6 +10,8 @@ Where the text comes from, best first:
 | WhisperLiveKit | Server address in Scribe's admin settings | From Talk's signals of who is speaking |
 | Browser of the moderator | Nothing | From Talk's signals of who is speaking |
 
+WhisperLiveKit needs a graphics card to keep up with a lively call. Measured with version 0.2.29 on an Apple M1 Pro and five artificial voices with hardly any pauses: with the small model the text was a minute late after three minutes, and what had not arrived at the end was lost. The large model (`large-v3-turbo`) got more German numbers right than the captions (95 instead of 84 % in single sentences), but needs about twice the graphics power of that computer for every call. Start it with `--log-level WARNING`, otherwise it writes everything people say into its log.
+
 If a source fails during a call, Scribe moves on to the next one and says so. It returns to the captions as soon as they deliver again. Administration settings → Scribe → "Calls in Talk" shows what is set up.
 
 ## Recommended setup

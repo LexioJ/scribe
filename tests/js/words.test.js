@@ -23,7 +23,7 @@ import WordList from '../../src/components/WordList.vue'
 import CorrectionDialog from '../../src/components/CorrectionDialog.vue'
 import { appendSection, countWord, replaceWord, selectedWord } from '../../src/utils/transcriptDocument.js'
 import { createFakeTiptap } from './fakeTiptap.js'
-import { createCorrection, splitHeard, wordAt } from '../../src/utils/words.js'
+import { createCorrection, splitHeard, wordAt, isTerm } from '../../src/utils/words.js'
 import { cases, words } from '../words.json'
 
 describe('createCorrection', () => {
@@ -242,4 +242,15 @@ describe('correcting a word in a transcript', () => {
             expect(page.querySelector('[data-on]').dataset.on).toBe('false')
         })
     })
+})
+
+describe('what is remembered without being asked', () => {
+    it.each([
+        ['15:15', '14:15'], ['15.15', '14.15'], ['15 Uhr', '14 Uhr'], ['15', '14'], ['1.800', '1.600'], ['1.800 Euro', '1.600 Euro'], ['$240', '$420'], ['165 €', '178 €'],
+        ['21. März', '12. März'], ['März', 'April'], ['Dienstag', 'Mittwoch'], ['21.03.2027', '12.03.2027'], ['March 21', 'March 12'], ['21st', '12th'], ['2 PM', '3 PM'], ['2:45 p.m.', '12:45'],
+        ['30 %', '13 %'], ['Vierzehn', 'Vierzig'], ['Fünfzehnten März', '15. März'], ['Viertel', 'Halb'], ['Raum 204', 'Raum 402'], ['Gate 3', 'Gate 13'], ['B12', 'B21'],
+    ])('no number: %s → %s', (wrong, right) => { expect(isTerm(wrong, right)).toBe(false) })
+
+    it.each([['B 12', 'B12'], ['Be 12', 'B12'], ['Fenster 11', 'Windows 11'], ['Nahne', 'Jana'], ['Maier', 'Mayr'], ['Kaja', 'Kaya']])(
+        'but a name or a term, also with a digit: %s → %s', (wrong, right) => { expect(isTerm(wrong, right)).toBe(true) })
 })

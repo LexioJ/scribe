@@ -3,7 +3,7 @@ import { showError } from '@nextcloud/dialogs'
 import { translate as t } from '@nextcloud/l10n'
 import { debug, warn, error } from '../utils/logger.js'
 import { groupSections, joinText } from '../utils/sections.js'
-import { appendSection, assignPerson, continueSection, countWord, currentSection, linkAccounts, listCuts, listSections, listSpoken, renameSections, replaceWord, selectedWord, splitSection, timeRange, withoutUndo, writeEnd } from '../utils/transcriptDocument.js'
+import { appendSection, assignPerson, continueSection, countWord, currentSection, findBeginning, linkAccounts, listCuts, listSections, listSpoken, renameSections, replaceWord, selectedWord, splitSection, timeRange, withoutUndo, writeEnd } from '../utils/transcriptDocument.js'
 import { validateTranscriptText, validateSpeakerName, sanitizeUserId, escapeHTML } from '../utils/validation.js'
 
 // Generous for slow computers: what is said meanwhile is not lost
@@ -420,6 +420,22 @@ export function useTextEditor() {
         }
     }
 
+    /**
+     * With the focus alone there is no cursor, and what is typed is lost: the editor has to put it there itself.
+     *
+     * @param {{fromBeginning?: boolean}} options below title and date, otherwise where the cursor was
+     */
+    function focusText({ fromBeginning = false } = {}) {
+        const element = editorContainer.value?.querySelector('.ProseMirror')
+        // Whoever may only read has no cursor, but can go through the text
+        element?.focus({ preventScroll: true })
+        inDocument(({ state, commands, view }) => {
+            if (fromBeginning) commands.setTextSelection(findBeginning(state.doc))
+            view.focus()
+            if (fromBeginning) commands.scrollIntoView()
+        })
+    }
+
     /** From where on somebody else can have said the rest of a section, see listCuts() */
     function getCuts(section) {
         findCurrentTiptap()
@@ -545,6 +561,7 @@ export function useTextEditor() {
         getCurrentSection,
         getCuts,
         getSectionElement,
+        focusText,
         namePerson,
         inDocument,
         getSelectedWord,

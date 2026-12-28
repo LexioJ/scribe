@@ -1,3 +1,4 @@
+import { vi } from 'vitest'
 import { escapeHTML } from '../../src/utils/validation.js'
 
 /**
@@ -164,11 +165,15 @@ export function createFakeTiptap() {
                 state.selection = tr.selection
                 editor.transactions.push(tr)
             },
+            /** As ProseMirror does it: without this there is no cursor, whatever has the focus */
+            focus: vi.fn(),
             /** There is no page behind it */
             nodeDOM: () => null,
         },
         isEditable: true,
         commands: {
+            setTextSelection(pos) { state.selection = selectionAt(pos) },
+            scrollIntoView: vi.fn(),
             setContent(html) {
                 const root = document.createElement('div')
                 root.innerHTML = html

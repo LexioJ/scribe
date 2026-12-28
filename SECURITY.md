@@ -8,6 +8,7 @@ Please do not open a public issue. Use [GitHub's private vulnerability reporting
 
 ### Sound
 - Live speech recognition runs in the browser or on the WhisperLiveKit server of the organization. The browser's own recognition is only used in its on-device mode.
+- WhisperLiveKit (0.2.29) writes everything that is said into its log unless it is started with `--log-level WARNING`. Scribe cannot change that from outside.
 - Sound for the more accurate text goes to the service the administrator has set up, which may be a cloud service. Live recordings of users who chose "Only on this device" are left out. Until then it lies in the app's storage, not in the user's files. It is deleted after success, after the last failed attempt, when the user account is deleted, and after 7 days in any case.
 - A recording shared without permission to download cannot be turned into text.
 - This sound does not count towards the quota of a user. So there are limits: 2 GB for each recording and 20 at the same time.

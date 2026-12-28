@@ -8,10 +8,12 @@
         popup-role="dialog"
         placement="bottom-start"
         shift-cross-axis
+        @after-show="focusName"
         @update:shown="isShown => isShown || close()">
         <!-- It opens at the name in the text, which belongs to the editor -->
         <template #trigger><span class="section-person__anchor" :style="place" /></template>
         <PersonForm
+            ref="form"
             class="section-person"
             :class="{ 'section-person--steady': isGoingThrough }"
             :label="t('scribe', 'Who said this?')"
@@ -79,6 +81,10 @@ const props = defineProps({
     /** Not during a recording: the text goes on growing, and undo would take away its end */
     canUndo: { type: Boolean, default: true },
 })
+
+/** The popover puts the cursor on the first choice. Then a typed name went nowhere, and the space bar changed the choice. */
+const form = ref(null)
+const focusName = () => form.value?.$el?.querySelector?.('input:not([type=radio])')?.focus()
 /** Everybody has a name now, see openUnnamed() */
 const emit = defineEmits(['done'])
 

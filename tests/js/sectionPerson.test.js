@@ -7,7 +7,7 @@ vi.mock('@nextcloud/vue', async () => {
     return {
         NcButton: { render() { return h('button', { type: 'button' }, this.$slots.default?.()) } },
         NcAvatar: { props: ['user'], render() { return h('i') } },
-        NcPopover: { props: ['shown'], emits: ['update:shown'], render() { return h('div', [this.$slots.trigger(), this.shown ? this.$slots.default() : null]) } },
+        NcPopover: { props: ['shown'], emits: ['update:shown', 'afterShow'], created() { window.showPopover = () => this.$emit('afterShow') }, render() { return h('div', [this.$slots.trigger(), this.shown ? this.$slots.default() : null]) } },
     }
 })
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showSuccess: vi.fn(), showUndo: vi.fn() }))
@@ -72,6 +72,15 @@ afterEach(() => {
     root.remove()
     page.remove()
     vi.unstubAllGlobals()
+})
+
+it('the cursor stands in the field for the name, not on the choice above it: a typed name went nowhere', async () => {
+    page.querySelectorAll('strong, b')[0]?.click()
+    component.open()
+    await nextTick()
+    root.querySelector('input[type=radio]')?.focus()
+    window.showPopover()
+    expect(document.activeElement.matches('.person-form input:not([type=radio])')).toBe(true)
 })
 
 it('two equal sentences can be told apart by what comes after them', async () => {

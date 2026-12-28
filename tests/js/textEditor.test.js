@@ -114,3 +114,25 @@ it('goes on writing even if something else in the document fails', () => {
     expect(spoken()).toEqual(['Guten Morgen zusammen. Fangen wir an.'])
     console.error.mockRestore()
 })
+
+describe('the way into the text', () => {
+    it('puts the cursor there, because the focus alone swallows what is typed', () => {
+        say(anna, 'Guten Morgen zusammen.', 0, 2)
+        tiptap.select(tiptap.state.doc.nodeSize - 3)
+        editor.focusText({ fromBeginning: true })
+        expect(tiptap.view.focus).toHaveBeenCalledOnce()
+        // Behind title, date and line
+        const [title, date, line] = tiptap.state.doc.children
+        expect([title, date, line].map(({ type }) => type.name)).toEqual(['heading', 'paragraph', 'horizontalRule'])
+        expect(tiptap.state.selection.head).toBe(title.nodeSize + date.nodeSize + line.nodeSize + 1)
+    })
+
+    it('leaves the cursor where it was for whoever has only used the toolbar', () => {
+        say(anna, 'Guten Morgen zusammen.', 0, 2)
+        tiptap.select(5)
+        editor.focusText()
+        expect(tiptap.view.focus).toHaveBeenCalledOnce()
+        expect(tiptap.state.selection.head).toBe(5)
+        expect(tiptap.commands.scrollIntoView).not.toHaveBeenCalled()
+    })
+})

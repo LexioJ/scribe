@@ -586,6 +586,7 @@ export function useSession({ user, files, improves = false, getWords = () => [] 
         getCurrentSection: editor.getCurrentSection,
         getCuts: editor.getCuts,
         getSectionElement: editor.getSectionElement,
+        focusText: editor.focusText,
         namePerson,
         getSelectedWord: editor.getSelectedWord,
         countWord: editor.countSpoken,

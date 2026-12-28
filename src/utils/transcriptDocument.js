@@ -80,6 +80,17 @@ export function listBlocks(doc) {
     return blocks
 }
 
+/** Position of the cursor in front of the first word below title and date, also if that stands in a list */
+export function findBeginning(doc) {
+    const line = listBlocks(doc).find(({ node }) => node.type.name === 'horizontalRule')
+    let beginning = null
+    doc.descendants((node, pos) => {
+        if (node.isTextblock && beginning === null && pos > (line?.pos ?? -1)) beginning = pos + 1
+        return beginning === null
+    })
+    return beginning ?? 1
+}
+
 /** Replace text inside one block, keeping its formatting. False if the text is not there. */
 function replaceInBlock(tr, { node, pos }, search, replacement) {
     let from = -1

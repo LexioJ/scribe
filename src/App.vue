@@ -32,7 +32,7 @@
                  from the first word to the finished transcript -->
             <div v-show="showsWorkspace" ref="workspace" role="group" :aria-label="workspaceLabel" class="workspace" :class="{ 'workspace--finished': session.state.value === 'done' }" tabindex="-1">
                 <!-- Only in sight for whoever gets here with the keyboard: otherwise the whole toolbar of the text lies in between -->
-                <button v-if="session.state.value === 'done' && session.file.value" type="button" class="workspace__skip" @click="focusText()">{{ t('scribe', 'Skip to the text') }}</button>
+                <button v-if="session.state.value === 'done' && session.file.value" type="button" class="workspace__skip" @click="session.focusText({ fromBeginning: true })">{{ t('scribe', 'Skip to the text') }}</button>
                 <RecordingBar
                     v-if="session.isBusy.value"
                     :state="session.state.value"
@@ -333,10 +333,6 @@ function resultText() {
     return hasFailed ? t('scribe', 'The text is saved, but the audio recording could not be stored.') : savedText(folder)
 }
 
-function focusText(options) {
-    editorContainer.value.querySelector('.ProseMirror')?.focus(options)
-}
-
 /**
  * The tools of the editor only appear for whoever writes there. Before, they were the first thing above the text: nobody
  * needed them, and many wondered what they are for. In their place it says how to change the text, so nothing moves.
@@ -350,7 +346,7 @@ function followFocus({ target }) {
     else if (target.closest?.('#content-vue')) isEditing.value = false
 }
 function startEditing({ target }) {
-    if (!isEditing.value && target.closest('.text-menubar')) focusText({ preventScroll: true })
+    if (!isEditing.value && target.closest('.text-menubar')) session.focusText()
 }
 onMounted(() => document.addEventListener('focusin', followFocus))
 onBeforeUnmount(() => document.removeEventListener('focusin', followFocus))
