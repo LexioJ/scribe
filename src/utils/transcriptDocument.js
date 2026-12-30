@@ -6,7 +6,9 @@
  * the time range in their heading line instead of by stored positions: that
  * still works after local edits and after edits synced from other people.
  */
-import { endsSentence, joinText } from './sections.js'
+import { findLateParts } from './lateOverview.js'
+import { splitRemark } from './moment.js'
+import { areTooLong, endsSentence, joinText } from './sections.js'
 import { findWord, wordAt } from './words.js'
 
 const TIME_RANGE = /\(\d\d:\d\d:\d\d - \d\d:\d\d:\d\d\)/
@@ -80,6 +82,51 @@ export function listBlocks(doc) {
     return blocks
 }
 
+const findLate = (blocks) => findLateParts(blocks, text => parseHeading(text) !== null)
+
+/** Parts of the overview that have landed between the sections, see lateOverview.js: a list of blocks for each */
+export function listLateParts(doc) {
+    const blocks = listBlocks(doc)
+    return findLate(blocks).map(({ from, to }) => blocks.slice(from, to))
+}
+
+/** All blocks except for those: nobody has said what stands there */
+export function listOwnBlocks(doc) {
+    const blocks = listBlocks(doc)
+    const late = findLate(blocks)
+    return late.length ? blocks.filter((block, i) => !late.some(({ from, to }) => i >= from && i < to)) : blocks
+}
+
+/** What the user reads in a block, a line for each paragraph, as TipTap's getText() writes it */
+function listLines(node) {
+    if (!node.isTextblock) {
+        const lines = []
+        node.forEach(child => lines.push(...listLines(child)))
+        return lines
+    }
+    let line = ''
+    node.descendants((child) => {
+        if (child.isText) line += child.text
+        else if (child.type.name === 'mention') line += `@${child.attrs.label}`
+        else if (child.type.name === 'hardBreak') line += '\n'
+    })
+    return [line]
+}
+
+/**
+ * The plain text with the whole overview above what was said. In text, nobody can tell any more what has landed between
+ * the sections.
+ *
+ * @returns {string|null} null if everything stands in its place
+ */
+export function textWithOverviewAbove(doc) {
+    const late = listLateParts(doc).flat()
+    const own = listOwnBlocks(doc)
+    const first = own.findIndex(({ text }) => parseHeading(text))
+    if (!late.length || first < 0) return null
+    return own.toSpliced(first, 0, ...late).flatMap(({ node }) => listLines(node)).join('\n\n')
+}
+
 /** Position of the cursor in front of the first word below title and date, also if that stands in a list */
 export function findBeginning(doc) {
     const line = listBlocks(doc).find(({ node }) => node.type.name === 'horizontalRule')
@@ -147,20 +194,26 @@ const MOMENT = /^([^–]*\p{Nd}{1,2}[:.]\p{Nd}{2}[^–]*?)(?: – .*)?$/u
 export function writeEnd(editor, started, ended) {
     const { tr, doc } = editor.state
     const line = listBlocks(doc).slice(0, 3).find(({ text }) => text.trim().startsWith(PREFIX))
-    const written = line?.text.trim().slice(PREFIX.length)
+    const written = line && splitRemark(line.text.trim().slice(PREFIX.length))[0]
     const start = started === null ? written?.match(MOMENT)?.[1] : started
     if (!start || (started !== null && written !== started)) return
     if (replaceInBlock(tr, line, written, `${start} – ${typeof ended === 'function' ? ended(written) : ended}`)) dispatch(editor, tr)
 }
 
-/** @param {string|null} heading name shown above the section, null for text only */
+/** Whether a section still stands there as it was written, see findSectionEnd() */
+export const hasSection = (editor, section, hasHeading) => findSectionEnd(listOwnBlocks(editor.state.doc), {
+    range: hasHeading ? timeRange(section) : null,
+    writtenText: section.text,
+}) !== null
+
+/** @param {string|{name: string, userId: string|null}|null} heading name shown above the section, or a person, null for text only */
 export function appendSection(editor, section, heading) {
     const { schema, tr, doc } = editor.state
     const { strong, em } = markMaker(schema)
     const nodes = [schema.nodes.paragraph.create(null, schema.text(section.text))]
     if (heading !== null) {
         nodes.unshift(schema.nodes.paragraph.create(null, [
-            schema.text(heading, strong()),
+            typeof heading === 'string' ? schema.text(heading, strong()) : nameNode(schema, heading),
             schema.text(' '),
             schema.text(timeRange(section), em()),
         ]))
@@ -182,7 +235,7 @@ export function appendSection(editor, section, heading) {
  */
 export function continueSection(editor, written, section, addition, hasHeading) {
     const { schema, tr, doc, selection } = editor.state
-    const blocks = listBlocks(doc)
+    const blocks = listOwnBlocks(doc)
     const found = findSectionEnd(blocks, {
         range: hasHeading ? timeRange(written) : null,
         writtenText: written.text,
@@ -216,7 +269,7 @@ function findMention(node) {
 }
 
 function listHeadings(doc) {
-    return listBlocks(doc).flatMap((block, index) => {
+    return listOwnBlocks(doc).flatMap((block, index) => {
         const heading = block.isTextblock ? parseHeading(block.text) : null
         if (!heading) return []
         const userId = findMention(block.node)?.attrs.id ?? null
@@ -230,7 +283,7 @@ function listHeadings(doc) {
  * @returns {Array<{name: string, userId: string|null, key: string, start: number, end: number, text: string, pos: number}>}
  */
 export function listSections(editor) {
-    const blocks = listBlocks(editor.state.doc)
+    const blocks = listOwnBlocks(editor.state.doc)
     const headings = listHeadings(editor.state.doc)
     return headings.map(({ name, userId, key, start, end, block, index }, i) => ({
         name,
@@ -277,12 +330,15 @@ function replaceName(tr, schema, { node, pos }, person) {
     return true
 }
 
-/** Sections of the same person become one where one directly follows the other */
-function joinSections(tr, wanted) {
+/** Sections of the same person become one where one directly follows the other, but none that is too long to read, see cutLong() */
+function joinSections(tr, wanted, borders) {
     for (let i = 1, all = listHeadings(tr.doc); i < all.length;) {
         const [previous, next] = [all[i - 1], all[i]]
+        const textOf = (heading, behind) => listOwnBlocks(tr.doc).slice(heading.index + 1, behind?.index).map(({ text }) => text.trim()).filter(Boolean).join(' ')
         const belongsTogether = previous.key === wanted && next.key === wanted
             && next.start - previous.end < SECTION_GAP_SECONDS
+            && !borders.includes(next.start)
+            && !areTooLong(textOf(previous, next), textOf(next, all[i + 1]))
         if (!belongsTogether) {
             i++
             continue
@@ -303,8 +359,10 @@ function joinSections(tr, wanted) {
  * @param {string} key person as in listSections()
  * @param {{name: string, userId: string|null}} person
  * @param {{start: number, end: number}|null} only this section of theirs, everything else they have said stays with them
+ * @param {(tr: object, schema: object, from: string, to: string) => void} follow what else has their name, see renameInNotes()
+ * @param {number[]} borders where a section was ended because of its length, in seconds. They stay: one of them may still be growing.
  */
-export function assignPerson(editor, key, person, only = null) {
+export function assignPerson(editor, key, person, only = null, follow = () => {}, borders = []) {
     const { tr, schema } = editor.state
     const headings = listHeadings(tr.doc)
     const theirs = headings.filter(heading => heading.key === key)
@@ -313,7 +371,12 @@ export function assignPerson(editor, key, person, only = null) {
         if (heading) replaceName(tr, schema, listHeadings(tr.doc)[headings.indexOf(heading)].block, person)
     }
     if (!tr.docChanged) return
-    if (!only) joinSections(tr, personKey(person))
+    if (!only) {
+        joinSections(tr, personKey(person), borders)
+        const [{ name }] = theirs
+        // Two people may have the same name, then nobody knows whose it is
+        if (name !== person.name && !headings.some(heading => heading.name === name && heading.key !== key)) follow(tr, schema, name, person.name)
+    }
     editor.view.dispatch(tr)
 }
 
@@ -333,7 +396,7 @@ function findCuts(editor, section) {
     const heading = findSection(headings, section)
     if (!heading) return []
     const i = headings.indexOf(heading)
-    const spoken = listBlocks(doc).slice(heading.index + 1, headings[i + 1]?.index).filter(({ isTextblock }) => isTextblock)
+    const spoken = listOwnBlocks(doc).slice(heading.index + 1, headings[i + 1]?.index).filter(({ isTextblock }) => isTextblock)
     const total = spoken.reduce((sum, { text }) => sum + text.length, 0)
     let before = 0
     return spoken.flatMap((block, i) => {
@@ -430,7 +493,7 @@ export function renameSections(editor, changes) {
 }
 
 /** Text in which every position counts as in the document; mentions take one */
-function readPositions(node) {
+export function readPositions(node) {
     let text = ''
     node.descendants((child) => { text += child.isText ? child.text : '\ufffc' })
     return text

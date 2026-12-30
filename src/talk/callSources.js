@@ -1,20 +1,30 @@
 import { loadState } from '@nextcloud/initial-state'
 import { callEngines, Provider } from '../utils/engineChoice.js'
+import { needsPack, wasUnanswered } from '../utils/languagePack.js'
+import { findModel } from '../utils/modelCache.js'
 import { checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
 
 /** Chrome can recognize any sound; other browsers only listen to the microphone */
-async function canBrowserListen(language, preferredProvider) {
+async function canBrowserListen(language, chosen, isModelReady) {
     if (!('userAgentData' in navigator)) return false
     const status = await checkWebSpeechAvailability(mapToBcp47(language))
     if (status === 'available') return true
-    // As in the app: only load a language pack if the admin wants this engine
-    return ['downloadable', 'downloading'].includes(status) && preferredProvider === Provider.WEBSPEECH
+    if (!needsPack(status)) return false
+    // As in the app: the language pack is loaded when it is needed. Not if Whisper is there, and the administrators have
+    // chosen it, or the pack did not come the last time.
+    return !isModelReady || (chosen !== Provider.TRANSFORMERS && !wasUnanswered(mapToBcp47(language)))
 }
 
 const callConfig = () => loadState('core', 'capabilities', {}).spreed?.config?.call ?? {}
 
 /** The admin of Talk decides this, for all calls */
 export const isEncrypted = () => callConfig()['end-to-end-encryption'] === true
+
+const hasCaptions = () => !isEncrypted() && callConfig()['live-transcription'] === true
+/** For the settings: Scribe is only in calls from Talk 25 on, see TalkPageListener */
+export const hasCalls = () => parseInt(loadState('core', 'capabilities', {}).spreed?.version, 10) >= 25
+/** … and whether the voices of a call can go to a server */
+export const mayCallsUseServer = (hasServer) => hasCalls() && !isEncrypted() && (hasCaptions() || Boolean(hasServer))
 
 /**
  * Where the text of a call can come from in this language, best first.
@@ -23,14 +33,16 @@ export const isEncrypted = () => callConfig()['end-to-end-encryption'] === true
  * although the browser could send it the decrypted sound.
  *
  * @param {string} language
- * @param {{transcriptionMode: string, wsUrl: string, provider: string}} config
+ * @param {{transcriptionMode: string, wsUrl: string, provider: string|null}} config
  * @returns {Promise<string[]>}
  */
 export async function findSources(language, { transcriptionMode, wsUrl, provider }) {
+    const model = await findModel()
     return callEngines({
+        hasModel: model !== 'missing',
         transcriptionMode,
-        hasCaptions: !isEncrypted() && callConfig()['live-transcription'] === true,
+        hasCaptions: hasCaptions(),
         hasServer: !isEncrypted() && Boolean(wsUrl),
-        hasBrowserSpeech: await canBrowserListen(language, provider),
+        hasBrowserSpeech: await canBrowserListen(language, provider, model === 'ready'),
     })
 }

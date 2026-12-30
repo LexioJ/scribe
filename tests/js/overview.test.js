@@ -240,6 +240,54 @@ describe('TranscriptOverview', () => {
         expect(root.querySelector('.person__name').disabled).toBe(true)
     })
 
+    describe('"That\'s me"', () => {
+        const VOICES = [['Person 1', 0, 9, 'Eins.'], ['Person 2', 20, 29, 'Zwei.'], ['Person 3', 40, 49, 'Drei.']]
+        const offers = () => [...root.querySelectorAll('.person__me')].map(b => b.getAttribute('aria-label'))
+        const settle = async () => { for (let i = 0; i < 4; i++) await nextTick() }
+        it('names the voice with one click, can be taken back, and leads to the next one', async () => {
+            await open(VOICES)
+            expect(offers()).toEqual(["That's me: Person 1", "That's me: Person 2", "That's me: Person 3"])
+            root.querySelectorAll('.person__me')[1].click()
+            await settle()
+            expect(names()).toEqual(['Person 1', 'Mia Ich', 'Person 3'])
+            expect(offers()).toEqual([])
+            expect(document.activeElement.dataset.person).toBe('name:Person 3')
+            expect(showUndo).toHaveBeenLastCalledWith('Person 2 is now Mia Ich', expect.any(Function))
+        })
+        it('a typed name leads to the next voice without one as well, and the way back to the voice it was', async () => {
+            await open(VOICES)
+            app._instance.setupState.namingKey = 'name:Person 3'
+            await nextTick()
+            const input = root.querySelector('.person-form input')
+            input.value = 'Hedwig'
+            input.dispatchEvent(new Event('input'))
+            root.querySelector('.person-form').dispatchEvent(new Event('submit', { cancelable: true }))
+            await settle()
+            expect(document.activeElement.dataset.person).toBe('name:Person 1')
+        })
+        it('stays in the form for a second voice of the same person, and joins both', async () => {
+            await open(VOICES)
+            root.querySelectorAll('.person__me')[0].click()
+            await settle()
+            app._instance.setupState.namingKey = 'name:Person 3'
+            await nextTick()
+            root.querySelector('.person-form__me').click()
+            await settle()
+            expect(names()).toEqual(['Mia Ich', 'Person 2'])
+            app._instance.setupState.namingKey = 'user:me'
+            await nextTick()
+            expect(root.querySelector('.person-form')).toBeTruthy()
+            expect(root.querySelector('.person-form__me')).toBeNull()
+        })
+        it('waits for the better text as well, and is not there where nobody has taken part', async () => {
+            await open(VOICES, { canName: false })
+            expect([...root.querySelectorAll('.person__me')].every(({ disabled }) => disabled)).toBe(true)
+            app.unmount()
+            await open(VOICES, { canBeMe: false })
+            expect(offers()).toEqual([])
+        })
+    })
+
     it('follows changes in the text', async () => {
         await open(TALK)
         assignPerson(editor, 'name:Ben <b>', { name: 'Carla', userId: null })

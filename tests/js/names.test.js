@@ -131,6 +131,20 @@ describe('people in a finished transcript', () => {
             expect(rests(editor, 1)).toEqual([])
         })
 
+        it('a short form right at the place changes nothing: what is offered is found again', () => {
+            const text = 'Wir fragen Dr. Huber wegen der Tische. Wir brauchen z. B. Stühle! Dr. Huber hat welche.'
+            const count = rests(transcript(['Gerda', 100, 130, text])).length
+            expect(count).toBeGreaterThan(2)
+            for (let i = 0; i < count; i++) {
+                const editor = transcript(['Gerda', 100, 130, text])
+                const rest = rests(editor)[i]
+                split(editor, rest, 'Anna')
+                const [, first, heading, second] = lines(editor)
+                expect(heading).toMatch(/^Anna \(/)
+                expect([second, `${first} ${second}`]).toEqual([rest, text])
+            }
+        })
+
         it('or any word, if the cursor stands exactly in front of it: not everything has full stops', () => {
             const editor = mixed()
             cursorAt(editor, 'schickst')

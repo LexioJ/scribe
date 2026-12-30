@@ -2,7 +2,7 @@ import { takeDeadline } from './deadline.js'
 import { ANSWER_SECONDS, findAsked, listNamed } from './notes.js'
 import { withDigits } from './phrase.js'
 import { splitSentences } from './sections.js'
-import { asQuestion, isDecision, isPromise, isRequest, isSearch, isUnsettled } from './spoken.js'
+import { asQuestion, COURTESY, isAgreement, isDecision, isGoodbye, isPromise, isRequest, isSearch, isUnsettled, soundsSettled, withoutAsking, withoutGoodbye } from './spoken.js'
 
 /**
  * What the buttons to write something down propose. People press them some seconds after the sentence they mean, and
@@ -95,7 +95,7 @@ function findTask(passages, i, people, today) {
     const dated = listLong(passage.text).findLast(hasDeadline)
     // "Gerne. Das geht sich bis Freitag aus."
     if (dated && asked && countTopics(takeDeadline(dated, today).text) === 0) return accepted()
-    return dated ? { ...from(passage, dated), person: listNamed(dated, people)[0] ?? '' } : null
+    return dated && !isGoodbye(dated, people) ? { ...from(passage, dated), person: listNamed(dated, people)[0] ?? '' } : null
 }
 
 /** "Das ist hiermit beschlossen": only that they have decided it */
@@ -104,12 +104,28 @@ const THAT_IT_IS = /hier ?mit|besch\p{L}+|entschieden|einverstanden|genehmigt|ab
 /** "Gut, dann beschließen wir:" What comes now is the decision. "Dann beschließen wir das" is about something before. */
 const ANNOUNCEMENT = /(?:beschlie(?:ß|ss)en wir|wir beschlie(?:ß|ss)en|we (?:have )?decided?)(?: (?:also|hiermit|jetzt|nun|so|then|now))*(?:,? (?:dass|that))?[\s,:.…]*$/iu
 
+/**
+ * "Der Eintritt ist frei, da sind wir uns einig, oder?" – "Ja, auf jeden Fall." – "Einverstanden.": nobody has said a word
+ * that sounds like a decision. So it is what somebody has said before two others agree. One yes is not enough: it answers
+ * anything.
+ */
+function findAgreed(passages, i) {
+    const isAnswer = (answer, before) => answer && isAgreement(answer.text) && answer.start - before.end <= ANSWER_SECONDS
+    const [said, first, second] = passages.slice(i, i + 3)
+    if (!isAnswer(first, said) || !isAnswer(second, first) || new Set([said, first, second].map(({ name }) => name)).size < 3) return null
+    const text = withoutAsking(listLong(said.text).at(-1) ?? '')
+    const isOther = [isPromise, isRequest, isSearch, isUnsettled, asQuestion].some(test => test(text))
+    return isOther || countTopics(text) === 0 ? null : from(said, text)
+}
+
 /** The sentence that says what they have decided */
 function findDecision(passages, i) {
     const passage = passages[i]
-    if (!isDecision(passage.text)) return null
+    if (!isDecision(passage.text)) return findAgreed(passages, i)
     // "Den geben wir zurück. Das ist hiermit beschlossen."
-    const saysWhat = longestOf(listLong(passage.text).filter(sentence => countTopics(sentence.replace(THAT_IT_IS, '')) >= MIN_TOPICS))
+    const telling = listLong(passage.text).filter(sentence => countTopics(sentence.replace(THAT_IT_IS, '')) >= MIN_TOPICS)
+    // Somebody may have said something else in the same breath, and longer
+    const saysWhat = longestOf(telling.filter(sentence => isDecision(sentence) && NAMES_SOMETHING.test(sentence))) || longestOf(telling)
     const text = saysWhat || findLongest(passage.text)
     // Whoever is still speaking is about to say what
     if (countTopics(text) >= MIN_TOPICS || passage.isOver === false || ANNOUNCEMENT.test(passage.text)) return from(passage, text)
@@ -119,10 +135,10 @@ function findDecision(passages, i) {
     return what ? from(what, findLongest(what.text)) : from(passage, text)
 }
 
-/** Nobody writes down a greeting */
-const COURTESY = /(?<!\p{L})(?:guten (?:morgen|tag|abend)|hallo|servus|mahlzeit|willkommen|danke|auf wieder(?:hören|sehen|schauen)|tschüss|schönen? (?:tag|abend|feierabend|wochenende)|good (?:morning|afternoon|evening|bye)|goodbye|thanks|thank you|have a (?:nice|good|great))(?!\p{L})/iu
 /** A noun in the middle of a German sentence: "Der Saal ist da noch frei" */
 const NAMES_SOMETHING = /[\p{L},] \p{Lu}\p{Ll}{2,}/u
+/** "Wir machen das so" does not */
+export const tellsWhat = (text) => countTopics(text) >= MIN_TOPICS || NAMES_SOMETHING.test(text)
 const hasNumber = (text) => /\d/.test(withDigits(text))
 
 /**
@@ -131,7 +147,7 @@ const hasNumber = (text) => /\d/.test(withDigits(text))
  */
 function findPoint(passages, i) {
     if (isDecision(passages[i].text)) return null
-    const facts = listLong(passages[i].text).filter(sentence => (countTopics(sentence) >= MIN_TOPICS || NAMES_SOMETHING.test(sentence))
+    const facts = listLong(passages[i].text).filter(sentence => tellsWhat(sentence)
         && ![isPromise, isRequest, isSearch, asQuestion].some(test => test(sentence)) && !COURTESY.test(sentence))
     return from(passages[i], facts.findLast(hasNumber) ?? facts.at(-1))
 }
@@ -146,23 +162,36 @@ const FINDERS = { question: findQuestion, task: findTask, decision: findDecision
 export function findMeant(kind, passages, people = [], today = new Date(), isSettled = () => false) {
     const find = FINDERS[kind]
     const now = passages.at(-1)?.end
+    // "Danke euch, bis Samstag" is no task that has to be done until then
+    const about = kind === 'point' ? passages : passages.map(passage => ({ ...passage, text: splitSentences(passage.text).filter(sentence => !isGoodbye(sentence, people, { isAnswer: true })).map(withoutGoodbye).join(' ') }))
     for (let i = passages.length - 1; find && i >= 0 && now - passages[i].end <= RECENT_SECONDS; i--) {
-        const found = find(passages, i, people, today)
+        const found = find(about, i, people, today)
         if (found && !isSettled(found)) return found
     }
     return null
 }
 
+/** What the last sentence has to sound like at least. "Das wissen wir noch nicht" is about a question. */
+const NONE = {
+    decision: text => !isDecision(text) && !soundsSettled(text),
+    question: text => asQuestion(text) === '' && !isUnsettled(text),
+    // Somebody may still be about to say who does it. "Na dann kauft's die Tore" settles it as well.
+    task: (text, isOver) => isOver !== false && !isPromise(text) && !isRequest(text) && !isDecision(text) && !soundsSettled(text),
+}
+
 /**
  * … otherwise the last sentence. Whoever has said it is probably not the one who does it. But a finished question is
- * surely no decision and no task: then nothing is better.
+ * surely no decision and no task: then nothing is better. The same for any other sentence that does not sound as if something
+ * was settled with it: when people only agree ("Ja, auf jeden Fall."), "Der Bezirk sagt, der Verein." stood there as a decision,
+ * and "Anna Berger bestellt die Unterlagen" as an open question.
  */
 export function withoutHint(kind, { text, at, isOver }) {
     const isQuestion = ['decision', 'task'].includes(kind) && isOver !== false && !isRequest(text) && asQuestion(text) !== ''
     // "Das ist hiermit beschlossen": what?
     const rest = text.replace(THAT_IT_IS, '')
     const saysNothing = rest !== text && countTopics(rest) === 0
-    return { text: isQuestion || saysNothing ? '' : text, person: '', at }
+    const isNone = kind !== 'point' && (isGoodbye(text) || (NONE[kind]?.(text, isOver) ?? false))
+    return { text: isQuestion || saysNothing || isNone ? '' : text, person: '', at }
 }
 export const latestFor = (kind, passages, people, today) => findMeant(kind, passages, people, today) ?? withoutHint(kind, latestSentence(passages))
 

@@ -1,5 +1,6 @@
 <template>
 	<div class="scribe-settings">
+		<p class="hidden-visually" role="status">{{ announcement }}</p>
 		<NcSettingsSection
 			:name="t('scribe', 'Ready for recordings?')"
 			:description="t('scribe', 'What Scribe needs on this Nextcloud.')">
@@ -17,7 +18,7 @@
 					type="radio"
 					name="scribe-provider"
 					:value="engine.value"
-					:model-value="settings.provider"
+					:model-value="settings.provider ?? FALLBACK_ORDER[0]"
 					:disabled="engine.disabled"
 					:description="engine.description"
 					@update:model-value="value => save({ provider: value })">
@@ -35,7 +36,7 @@
 					:label="t('scribe', 'Server address')"
 					placeholder="wss://whisper.example.org/asr"
 					:error="serverError !== ''"
-					:helper-text="serverError || t('scribe', 'Starts with wss:// or ws://. Leave empty if you have no server.')" />
+					:helper-text="serverError || t('scribe', 'Live sound goes to exactly this server, so it should be your own. Starts with wss:// or ws://. Leave empty if you have none.')" />
 				<NcButton type="submit" :disabled="serverInput.trim() === settings.serverUrl">
 					{{ t('scribe', 'Save') }}
 				</NcButton>
@@ -49,12 +50,14 @@
 
 		<AdminSpeech />
 
+		<AdminText />
+
 		<AdminTemplates />
 
 		<NcSettingsSection
 			:name="t('scribe', 'Words of your organization')"
-			:description="t('scribe', 'Names and technical terms that Scribe should spell correctly for everyone. Users can add their own in their settings.')">
-			<WordList :words="settings.words" :save="words => save({ words })" />
+			:description="t('scribe', 'For names and abbreviations that Scribe often gets wrong, for example “Szczepanski”. They apply to everyone, and users can add their own. An own server or service for the more accurate text gets this list as well, and the words are then more likely to be right there.')">
+			<WordList :words="settings.words" :is-sent="config.speech?.source === 'server' && config.speech.url !== ''" :save="words => save({ words })" />
 		</NcSettingsSection>
 
 		<NcSettingsSection
@@ -102,7 +105,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import axios from '@nextcloud/axios'
-import { showError, showSuccess } from '@nextcloud/dialogs'
 import '@nextcloud/dialogs/style.css'
 import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
@@ -110,15 +112,19 @@ import { generateUrl } from '@nextcloud/router'
 import { NcButton, NcCheckboxRadioSwitch, NcNoteCard, NcSettingsSection, NcTextField } from '@nextcloud/vue'
 import AdminChecks from './AdminChecks.vue'
 import AdminSpeech from './AdminSpeech.vue'
+import AdminText from './AdminText.vue'
 import AdminTalk from './AdminTalk.vue'
 import AdminTemplates from './AdminTemplates.vue'
 import WordList from './WordList.vue'
-import { Provider } from '../utils/engineChoice.js'
+import { FALLBACK_ORDER, Provider } from '../utils/engineChoice.js'
 import { error } from '../utils/logger.js'
 import { WHISPER_MODEL } from '../utils/whisperModel.js'
+import { announcement } from '../utils/announce.js'
+import { tell, tellError } from '../utils/tell.js'
 
 const config = loadState('scribe', 'config', {})
 const settings = reactive({
+	/** null as long as nobody has chosen: then the first one of the order counts */
 	provider: config.provider,
 	serverUrl: config.serverUrl ?? '',
 	requireConsent: config.requireConsent !== false,
@@ -135,12 +141,12 @@ async function save(change) {
 		const { data } = await axios.put(generateUrl('/apps/scribe/admin/settings'), change)
 		Object.assign(settings, data)
 		// The list of words shows the change itself
-		if (!change.words) showSuccess(t('scribe', 'Saved'))
+		if (!change.words) tell(t('scribe', 'Saved'))
 		return true
 	} catch (err) {
 		error('Could not save settings', err)
 		Object.assign(settings, previous)
-		if (err.response?.status !== 400) showError(t('scribe', 'The change could not be saved.'))
+		if (err.response?.status !== 400) tellError(t('scribe', 'The change could not be saved.'))
 		return false
 	}
 }
@@ -157,12 +163,12 @@ const engines = computed(() => [
 	{
 		value: Provider.WEBSPEECH,
 		name: t('scribe', 'Built into the browser'),
-		description: t('scribe', 'Text appears while people speak. Works in Chrome on a computer, without sending sound to Google. Other browsers use Whisper.'),
+		description: t('scribe', 'Text appears while people speak. Works in Chrome on a computer, without sending sound to Google, and in Firefox from version 160 on. Brave can do it for English. Otherwise Whisper is used, if it is loaded.'),
 	},
 	{
 		value: Provider.TRANSFORMERS,
 		name: t('scribe', 'Whisper in the browser'),
-		description: t('scribe', 'Works in every current browser. Text appears a few seconds later and contains more mistakes.'),
+		description: t('scribe', 'Works in every current browser once it is loaded, see above. Text appears a few seconds later and contains more mistakes.'),
 	},
 	{
 		value: Provider.WHISPERLIVEKIT,
@@ -228,7 +234,7 @@ async function downloadModel() {
 	}
 	isDownloading.value = false
 	if (modelStatus.value !== 'available') {
-		showError(t('scribe', 'The model is not complete yet. Check whether your Nextcloud may access huggingface.co, then try again.'))
+		tellError(t('scribe', 'The model is not complete yet. Check whether your Nextcloud may access huggingface.co, then try again.'))
 	}
 }
 
@@ -237,7 +243,9 @@ const modelText = computed(() => {
 	if (modelStatus.value === 'available') return t('scribe', 'Loaded. Browsers without speech recognition of their own get it from here.')
 	return modelStatus.value === 'partial'
 		? t('scribe', 'Files are missing, so Whisper does not work.')
-		: t('scribe', 'Still missing. Without it, recordings only work in Chrome or with your own server.')
+		: settings.provider === Provider.TRANSFORMERS
+			? t('scribe', 'You prefer Whisper, but it is not loaded. Until then, only browsers with their own speech recognition can record.')
+			: t('scribe', 'Not loaded yet. It lets browsers without speech recognition of their own record as well, and Chrome write down the sound of a tab or a video call.')
 })
 
 const checks = computed(() => {
@@ -260,9 +268,16 @@ const checks = computed(() => {
 				: t('scribe', 'Please enable the "Text" app. Scribe writes transcripts with it.'),
 		},
 		{
+			id: 'browser',
+			name: t('scribe', 'Speech recognition of the browser'),
+			state: 'ok',
+			text: t('scribe', 'Chrome on a computer can record with the microphone right away, without anything else. With the first recording, it loads a language pack once.')
+				+ ' ' + t('scribe', 'Firefox can do that from version 160 on, but not in its long-term version (ESR). It asks its users before it loads up to 785 MB. Except for English, it is often better than Whisper.'),
+		},
+		{
 			id: 'model',
 			name: t('scribe', 'Whisper model'),
-			state: isDownloading.value ? 'busy' : isModelReady ? 'ok' : 'problem',
+			state: isDownloading.value ? 'busy' : isModelReady ? 'ok' : modelStatus.value === 'not_downloaded' ? 'hint' : 'problem',
 			text: modelText.value,
 			action: !isModelReady && !isDownloading.value && {
 				label: modelStatus.value === 'partial'

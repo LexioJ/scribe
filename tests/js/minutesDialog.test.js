@@ -144,6 +144,15 @@ describe('minutes dialog', () => {
             expect(env.axios.post.mock.calls[0][1].values).toMatchObject({ Beschlüsse: 'Die Lizenzen werden gekündigt.\nDer Drucker wird repariert.', Aufgaben: 'Jonas: Beim Hersteller nachfragen (bis Freitag)' })
         })
 
+        it('is marked if its day was named for something else, without a button that puts one in', async () => {
+            env.runTextTask = vi.fn(async () => '### 1 Beschlüsse\n- Der Umzug der Bücherei ist am 19. März.\n### 2 Aufgaben\n-')
+            await open({ text: `${said}\n\nAnna (00:03:00 - 00:03:09)\n\nDen Umzug der Bücherei machen wir am 12. März.\n\nJonas (00:04:20 - 00:04:29)\n\nDas Sommerfest ist am 19. März, das wird knapp.` })
+            await press('Draft with AI')
+            const [line] = linesOf('Beschlüsse')
+            expect(line.textContent).toMatch(/Please check:\s*It says “19. März” here, but they said “12. März”\./)
+            expect(line.textContent).not.toContain('Put in')
+        })
+
         it('is marked if it does not fit: people go by what is marked', async () => {
             env.runTextTask = vi.fn(async () => '### 1 Beschlüsse\n- Ab Februar gibt es drei Tage Homeoffice.\n### 2 Aufgaben\n- Anna: Beim Hersteller nachfragen (bis Freitag)')
             await open({ text: `${said}\n\nAnna (00:03:00 - 00:03:09)\n\nWir probieren ab März drei Tage Homeoffice aus, das ist beschlossen.` })
@@ -360,6 +369,69 @@ describe('minutes dialog', () => {
         })
     })
 
+    describe('a draft in another language than the conversation', () => {
+        const ENGLISH = 'Budget\n\nScribe - 24.12.2026, 08:30\n\nAnna (00:00:01 - 00:00:19)\n\nWe will cancel the licences, and the board has to know that. They have been too expensive, and nobody is using them.\n\nBen (00:00:20 - 00:00:41)\n\nOkay, and we have the opening on March 15, so I need two hundred euros for it. Can you ask them about that?'
+        const answer = '### 1 Beschlüsse\n- Die Lizenzen werden gekündigt, und das muss der Vorstand noch wissen\n- Die Eröffnung ist am 15. März, und wir laden auch die Nachbarn ein\n- Für die Eröffnung gibt es 900 Euro\n### 2 Aufgaben\n- Ben: Das Geld für die Eröffnung holen und mit dem Vorstand reden, wenn er wieder da ist'
+        const again = async (text = answer, talk = ENGLISH) => {
+            env.runTextTask = vi.fn(async () => text)
+            app.unmount()
+            root.remove()
+            await open({ text: talk })
+            await press('Draft with AI')
+        }
+        afterEach(() => { document.documentElement.lang = '' })
+
+        it('says so once, and not at every line that nothing was found', async () => {
+            await again()
+            expect(root.textContent.match(/This draft is in another language than the conversation/g)).toHaveLength(1)
+            expect(root.textContent).not.toMatch(/No passage|This comes closest|compare the lines with the quotes/)
+        })
+        it('… but what is the same in every language is still shown and checked', async () => {
+            await again()
+            const [licences, opening, money] = linesOf('Beschlüsse').map(line => line.textContent)
+            expect(licences).not.toContain('Please check')
+            expect(opening).toContain('we have the opening on March 15')
+            expect(money).toContain('“900 Euro” could not be found in the conversation')
+        })
+        it('the AI is asked with names in the language of the conversation, and the draft has those of the template', async () => {
+            document.documentElement.lang = 'de'
+            await again()
+            expect(env.runTextTask.mock.calls[0][0]).toContain('### 1 Decisions')
+            expect(root.textContent).toContain('Beschlüsse')
+        })
+        it.each([
+            ['one section is, another one is not', '### 1 Beschlüsse\n- We cancel the licences, and the board has to know that\n- The moon is made of cheese, and that is a problem\n### 2 Aufgaben\n- Ben: Das Geld für die Eröffnung holen, und das ist noch nicht alles, wir müssen auch mit dem Vorstand reden und dann noch einmal mit den Nachbarn, wenn sie da sind'],
+            ['a long section is, and beside it stands a short one', '### 1 Beschlüsse\n- Cancel licences\n- Build a swimming pool\n### 2 Aufgaben\n- Ben: Das Geld für die Eröffnung holen, und das ist noch nicht alles, wir müssen auch mit dem Vorstand reden und dann noch einmal mit den Nachbarn, wenn sie da sind'],
+            ['it is too short to be certain', '### 1 Beschlüsse\n- Lizenzen kündigen\n- Schwimmbad bauen\n### 2 Aufgaben\n-'],
+        ])('in case of doubt it is not, and every mark stays: %s', async (what, text) => {
+            await again(text)
+            expect(root.textContent).not.toContain('another language')
+            expect(linesOf('Beschlüsse')[1].textContent).toMatch(/No passage/)
+        })
+    })
+
+    describe('review of d2f8052: marks that have to stay', () => {
+        const again = async (text, answer, templates) => {
+            env.runTextTask = vi.fn(async () => answer)
+            if (templates) env.axios.get = vi.fn(async () => ({ data: { hasAi: true, templates } }))
+            app.unmount()
+            root.remove()
+            await open({ text })
+            await press('Draft with AI')
+        }
+        const MEETING = 'Budget\n\nScribe - 24.12.2026, 08:30\n\nAnna (00:00:01 - 00:00:09)\n\nWir kündigen den Vertrag, und das machen wir noch heuer. Der Termin wird verschoben, das ist beschlossen.\n\nBen (00:00:10 - 00:00:19)\n\nIch habe mit der Firma geredet, und die ist nicht mehr da. Den Drucker kaufen wir auch.'
+        it('an ordinary German meeting, decisions in headline style', async () => {
+            await again(MEETING, '### 1 Beschlüsse\n- Kündigung des Vertrags\n- Verschiebung des Termins\n- Umbau des Schwimmbads\n### 2 Aufgaben\n-')
+            expect(linesOf('Beschlüsse')[2].textContent).toMatch(/No passage/)
+            expect(root.textContent).not.toContain('another language')
+        })
+        it('a template asks for German in one section, the others are in the language of the conversation', async () => {
+            const talk = 'Budget\n\nScribe - 24.12.2026, 08:30\n\nAnna (00:00:01 - 00:00:09)\n\nWe will cancel the licences, and the board has to know that.\n\nBen (00:00:10 - 00:00:19)\n\nOkay, we move the opening to March, and I need the money for it.'
+            await again(talk, '### 1 Beschlüsse\n- Cancel licences\n- Build a swimming pool\n### 2 Kurzfassung\nDie Gruppe hat über die Lizenzen und die Eröffnung gesprochen, und der Vorstand muss das noch wissen.', [{ id: 'a', name: 'A', placeholders: [{ name: 'Beschlüsse', instruction: '' }, { name: 'Kurzfassung', instruction: 'Fasse auf Deutsch zusammen.' }] }])
+            expect(linesOf('Beschlüsse')[1].textContent).toMatch(/No passage/)
+        })
+    })
+
     describe('what Scribe knows better', () => {
         const all = (...names) => names.map(name => ({ name, instruction: '' }))
         const talk = 'Budget\n\nScribe - 21.12.2026, 08:30\n\nAnna (00:00:01 - 00:00:09)\n\nWir probieren ab März drei Tage Homeoffice aus, das ist beschlossen.\n\n'
@@ -546,6 +618,17 @@ describe('minutes dialog', () => {
             expect(root.textContent).toContain('Please check everything.')
         })
 
+        it('Escape closes the dialog also while somebody is in a field: the draft stays', async () => {
+            const onClose = vi.fn()
+            await open({ onClose })
+            await press('Continue without AI')
+            const escape = (more) => root.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...more }))
+            escape({ isComposing: true }) // Somebody chooses a character
+            expect(onClose).not.toHaveBeenCalled()
+            escape()
+            expect(onClose).toHaveBeenCalledTimes(1)
+        })
+
         it('… and can be begun anew', async () => {
             await open()
             await press('Draft with AI')
@@ -564,6 +647,73 @@ describe('minutes dialog', () => {
             await closeAndOpen({ text: text.replace('Anna (', 'Anna Huber (') })
             expect(root.textContent).toContain('Draft with AI')
             expect(root.textContent).not.toContain('This is your draft from before.')
+        })
+
+        describe('and the overview has changed since', () => {
+            const withOverview = (kinds) => text.replace('Anna (', `Overview\n\n${Object.entries(kinds).map(([kind, entries]) => [kind, ...entries.map(entry => `${entry} (00:00:05)`)].join('\n\n')).join('\n\n')}\n\nAnna (`)
+
+            it('takes over a new entry and keeps everything else: that is what people close the dialog for', async () => {
+                await open()
+                await press('Draft with AI')
+                await rewrite('Beschlüsse', 0, 'Alte Lizenzen kündigen')
+                await closeAndOpen({ text: withOverview({ Decisions: ['Der Eintritt ist frei'] }) })
+                expect(root.textContent).toContain('This is your draft from before.')
+                expect(root.textContent).toContain('New: Der Eintritt ist frei')
+                expect(draftOf('Beschlüsse')).toEqual(['Alte Lizenzen kündigen', 'Der Eintritt ist frei'])
+                expect(env.runTextTask).not.toHaveBeenCalled()
+                // It is only told once
+                await closeAndOpen({ text: withOverview({ Decisions: ['Der Eintritt ist frei'] }) })
+                expect(root.textContent).not.toContain('New: ')
+                expect(draftOf('Beschlüsse')).toEqual(['Alte Lizenzen kündigen', 'Der Eintritt ist frei'])
+            })
+
+            it('what the AI has written about the same thing goes, as in a new draft', async () => {
+                await open()
+                await press('Draft with AI')
+                await closeAndOpen({ text: withOverview({ Decisions: ['Alle alten Lizenzen kündigen'] }) })
+                expect(draftOf('Beschlüsse')).toEqual(['Alle alten Lizenzen kündigen'])
+            })
+
+            it('what has changed or is gone there changes here as well', async () => {
+                env.runTextTask = vi.fn(async () => '### 1 Aufgaben\n- Anna: Hersteller anrufen')
+                await open({ text: withOverview({ Decisions: ['Das Fest ist am 20. Juni', 'Kein Feuerwerk'] }) })
+                await press('Draft with AI')
+                await closeAndOpen({ text: withOverview({ Decisions: ['Das Fest ist am 27. Juni'] }) })
+                expect(field('Beschlüsse').value).toBe('Das Fest ist am 27. Juni')
+                expect(draftOf('Aufgaben')).toEqual(['Anna: Hersteller anrufen'])
+                expect(root.textContent).toContain('Changed: Das Fest ist am 27. Juni')
+                expect(root.textContent).toContain('Removed: Kein Feuerwerk')
+                // Nobody has asked the AI about them
+                await closeAndOpen()
+                expect(field('Beschlüsse').value).toBe('')
+                expect(root.textContent).not.toContain('The AI found nothing about this.')
+                expect(env.runTextTask).not.toHaveBeenCalled()
+            })
+
+            it('a corrected line stays although its entry is gone, and the dialog says so', async () => {
+                await open({ text: withOverview({ Decisions: ['Das Fest ist am 20. Juni', 'Kein Feuerwerk'] }) })
+                await press('Draft with AI')
+                const own = 'Das Fest ist am 20. Juni, Beginn 14 Uhr beim Brunnen'
+                field('Beschlüsse').value = `${own}\nKein Feuerwerk`
+                field('Beschlüsse').dispatchEvent(new Event('input'))
+                await closeAndOpen({ text: withOverview({ Decisions: ['Kein Feuerwerk'] }) })
+                expect(field('Beschlüsse').value).toBe(`${own}\nKein Feuerwerk`)
+                expect(root.textContent).toContain(`Removed there, but still here because you have changed it: ${own}`)
+                expect(root.textContent).not.toContain('Removed: ')
+            })
+
+            it('also if another template was chosen in between', async () => {
+                const template = (id, ...names) => ({ id: `${id}.docx`, name: id, placeholders: names.map(name => ({ name, instruction: '' })) })
+                env.axios.get = vi.fn(async () => ({ data: { templates: [template('Kurz', 'Beschlüsse'), template('Lang', 'Beschlüsse', 'Aufgaben')], hasAi: true } }))
+                await open()
+                await press('Draft with AI')
+                await rewrite('Beschlüsse', 0, 'Alte Lizenzen kündigen')
+                await press('Use another template')
+                app._instance.setupState.templateId = 'Lang.docx'
+                await press('Continue without AI')
+                await closeAndOpen({ text: withOverview({ Decisions: ['Der Eintritt ist frei'] }) })
+                expect(draftOf('Beschlüsse')).toEqual(['Alte Lizenzen kündigen', 'Der Eintritt ist frei'])
+            })
         })
 
         it('is forgotten once the document is there, and nothing is kept of another transcript', async () => {
@@ -766,7 +916,7 @@ describe('minutes dialog', () => {
         expect(env.runTextTask.mock.calls[0][0]).not.toContain('Beschlüsse')
         expect(field('Beschlüsse').value).toBe('Start am 1. März.\nHomeoffice bleibt')
         expect(draftOf('Aufgaben')).toEqual(['Anna: Lizenzen kündigen'])
-        expect(root.textContent).toContain('From the overview of the call.')
+        expect(root.textContent).toContain('From the overview.')
     })
 
     describe('with open questions and notes from the call', () => {
@@ -778,7 +928,7 @@ describe('minutes dialog', () => {
         }
 
         it('says before anything else that nobody has to check them a second time', async () => {
-            const promise = 'What stands in the overview of the call is taken over word for word.'
+            const promise = 'What stands in the overview is taken over word for word.'
             useTemplate('Beschlüsse')
             await open(withOverview)
             expect(root.textContent).toContain(promise)
@@ -901,6 +1051,36 @@ describe('minutes dialog', () => {
         expect(root.textContent).not.toContain('Draft with AI')
         await press('Continue')
         expect(field('Titel').value).toBe('Budget')
+    })
+
+    describe('numbers in the captions of a call', () => {
+        const hint = 'Captions sometimes leave something out in numbers.'
+        const places = () => [...root.querySelectorAll('aside')].filter(box => box.textContent.includes(hint))
+
+        it('are mentioned once, in the box that is there anyway', async () => {
+            await open({ isFromCaptions: true })
+            expect(places()).toHaveLength(0)
+            await press('Draft with AI')
+            expect(places()).toHaveLength(1)
+            expect(places()[0].textContent).toContain('AI can sometimes make mistakes')
+        })
+
+        it('also if the sections are filled in by hand', async () => {
+            await open({ isFromCaptions: true })
+            await press('Continue without AI')
+            expect(places()).toHaveLength(1)
+            app.unmount()
+            env.axios.get = vi.fn(async () => ({ data: { templates: [{ id: 'a.docx', name: 'A', placeholders }], hasAi: false } }))
+            await open({ isFromCaptions: true })
+            await press('Continue')
+            expect(places()).toHaveLength(1)
+        })
+
+        it('are no topic for other recordings', async () => {
+            await open()
+            await press('Draft with AI')
+            expect(places()).toHaveLength(0)
+        })
     })
 
     it('uses another template without asking the AI twice for the same section', async () => {

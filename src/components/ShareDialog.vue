@@ -14,6 +14,7 @@
                 :people="participants"
                 :without="shares.map(({ key }) => key)"
                 :search="findReaders"
+                :nobody-hint="nobodyHint"
                 @submit="(name, user, person) => add(person)"
                 @cancel="$emit('close')" />
             <NcNoteCard v-if="hasFailed" type="error" role="alert">
@@ -47,7 +48,7 @@ import PersonAvatar from './PersonAvatar.vue'
 import PersonForm from './PersonForm.vue'
 import { fileUrl } from '../utils/fileUrl.js'
 import { error, warn } from '../utils/logger.js'
-import { findReaders, listShares, removeShare, shareForReading } from '../utils/shares.js'
+import { findReaders, listShares, mayShareLinks, removeShare, shareForReading } from '../utils/shares.js'
 
 /**
  * Let somebody read a transcript or minutes, without leaving Scribe. Reading only, which is what most people want.
@@ -67,6 +68,8 @@ const shares = shallowRef([])
 const hasFailed = ref(false)
 const announcement = ref('')
 const round = ref(0)
+/** Only where it works: administrators can switch links off */
+const nobodyHint = mayShareLinks() ? t('scribe', 'Whoever has no account can read it with a link. You can create one in Files, the way there is below.') : ''
 
 const participants = props.people.filter(({ userId }) => userId !== null && userId !== getCurrentUser().uid)
 

@@ -6,12 +6,11 @@ use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\CallDocumentsService;
 use OCA\Scribe\Service\CallNotesService;
 use OCA\Scribe\Service\TalkRooms;
+use OCA\Scribe\Service\TextService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\IRequest;
-use OCP\TaskProcessing\IManager;
-use OCP\TaskProcessing\TaskTypes\TextToText;
 
 /** What the browser needs to know about a conversation, and what Talk's own API does not tell. */
 class TalkController extends Controller {
@@ -20,7 +19,7 @@ class TalkController extends Controller {
         private TalkRooms $rooms,
         private CallNotesService $notes,
         private CallDocumentsService $documents,
-        private IManager $taskManager,
+        private TextService $text,
         private ?string $userId,
     ) {
         parent::__construct(Application::APP_ID, $request);
@@ -41,7 +40,7 @@ class TalkController extends Controller {
         $isInvolved = $role === TalkRooms::MODERATOR
             || ($role !== null && ($transcript !== null || $this->notes->isHelping($token, $userId)));
         return new JSONResponse([
-            'hasAi' => $isInvolved && isset($this->taskManager->getAvailableTaskTypes()[TextToText::ID]),
+            'hasAi' => $isInvolved && $this->text->isReady(),
             'summaryBot' => $isInvolved ? $this->rooms->findSummaryBot($token) : null,
             'transcript' => $transcript,
         ]);

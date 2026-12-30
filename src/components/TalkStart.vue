@@ -1,8 +1,13 @@
 <template>
     <div ref="root" class="start" role="group" tabindex="-1" :aria-labelledby="`${id}-title`" :aria-describedby="`${id}-consent`">
-        <h3 :id="`${id}-title`">{{ t('scribe', 'Transcribe this call') }}</h3>
+        <h3 :id="`${id}-title`">{{ isShort ? t('scribe', 'Scribe is not writing along right now') : t('scribe', 'Transcribe this call') }}</h3>
         <NcNoteCard v-if="problem" type="error" role="alert">{{ problemText }}</NcNoteCard>
-        <p>
+        <!-- Whoever comes back knows all this, and every second is missing in the transcript -->
+        <template v-if="isShort">
+            <NcButton variant="primary" :disabled="!sources.length" @click="$emit('start')">{{ startLabel }}</NcButton>
+            <p>{{ t('scribe', 'Your transcript goes on in the same document, with the same settings as before. Whatever is said until you continue will be missing.') }}</p>
+        </template>
+        <p v-else>
             {{ t('scribe', 'The text appears here and is shared in this conversation.') }}
             {{ rightsText }}
             {{ t('scribe', 'No sound is recorded.') }}
@@ -10,7 +15,11 @@
             {{ isOneToOne ? '' : t('scribe', 'It is enough if one person starts it.') }}
         </p>
         <p v-if="isEncrypted">{{ encryptionText }}</p>
-        <template v-if="sources.length">
+        <template v-if="isShort">
+            <p v-if="needsConsent" :id="`${id}-consent`">{{ consentText }}</p>
+            <NcButton variant="tertiary" @click="showAll">{{ t('scribe', 'Change settings') }}</NcButton>
+        </template>
+        <template v-else-if="sources.length">
             <dl class="start__facts">
                 <dt>{{ t('scribe', 'Speech recognition:') }}</dt>
                 <dd>{{ sourceName(sources[0]) }}</dd>
@@ -33,23 +42,34 @@
             <p id="scribe-talk-audience-hint" class="start__hint">{{ audienceText }} {{ helpersText }}</p>
             <p v-if="changesCaptions" class="start__hint">{{ t('scribe', 'This language then applies to the captions of everyone.') }}</p>
             <p v-if="runsInBrowser(sources[0])" class="start__hint">{{ t('scribe', 'Recognition runs on your computer, in addition to the call.') }}</p>
-            <p v-if="needsConsent" :id="`${id}-consent`">{{ t('scribe', 'Ask them briefly: “Scribe is writing along here. Does everyone agree?”') }}</p>
+            <p v-if="needsConsent" :id="`${id}-consent`">{{ consentText }}</p>
             <NcButton variant="primary" @click="$emit('start')">{{ startLabel }}</NcButton>
         </template>
-        <NcNoteCard v-else-if="isReady" type="info">
-            {{ t('scribe', 'There is no server for speech recognition in this call. In your settings you can allow recognition in the browser.') }}
-        </NcNoteCard>
+        <template v-else-if="isReady">
+            <NcNoteCard type="info">
+                <template v-if="isServerOnly">{{ t('scribe', 'There is no server for speech recognition in this call. In your settings you can allow recognition in the browser.') }}</template>
+                <template v-else>{{ t('scribe', 'This browser cannot write down calls in this language yet.') }} {{ whisperHelp() }}</template>
+            </NcNoteCard>
+            <!-- Another one may work -->
+            <p v-if="!isServerOnly">
+                <label for="scribe-talk-language">{{ t('scribe', 'Language:') }}</label>
+                {{ ' ' }}<select id="scribe-talk-language" :value="language" @change="$emit('update:language', $event.target.value)">
+                    <option v-for="{ code, name } in languages" :key="code" :value="code">{{ name }}</option>
+                </select>
+            </p>
+        </template>
     </div>
 </template>
 
 <script setup>
-import { computed, ref, useId } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcNoteCard } from '@nextcloud/vue'
 import AudienceSelect from './AudienceSelect.vue'
 import { EVERYBODY, NOBODY } from '../talk/announcement.js'
 import { runsInBrowser, sourceName } from '../talk/callSourceNames.js'
 import { TALK_CAPTIONS } from '../utils/engineChoice.js'
+import { engineProblemText, whisperHelp } from '../utils/engineProblem.js'
 import { LANGUAGE_CODES, languageName } from '../utils/languages.js'
 import { platformName } from '../utils/platform.js'
 
@@ -68,8 +88,11 @@ const props = defineProps({
     isPublic: { type: Boolean, default: false },
     isEncrypted: { type: Boolean, default: false },
     needsConsent: { type: Boolean, default: false },
+    /** There is a transcript of this call that can go on */
     canContinue: { type: Boolean, default: false },
     problem: { type: String, default: null },
+    /** The user allows no other speech recognition */
+    isServerOnly: { type: Boolean, default: false },
 })
 defineEmits(['start', 'update:language', 'update:audience'])
 
@@ -79,6 +102,15 @@ defineExpose({
     /** Somebody comes from the button above the call. It does not run yet, so say what is still missing. */
     focus: () => root.value.focus({ preventScroll: true }),
 })
+
+// Going on takes one click. Everything else is there for whoever wants to change something.
+const showsAll = ref(false)
+const isShort = computed(() => props.canContinue && !showsAll.value && (props.sources.length > 0 || !props.isReady))
+async function showAll() {
+    showsAll.value = true
+    await nextTick()
+    root.value.focus({ preventScroll: true }) // the pressed button is gone
+}
 
 // Talk knows more languages than Scribe's own engines
 const languages = computed(() => [...new Set([...LANGUAGE_CODES, props.captionLanguage || props.language])]
@@ -108,6 +140,7 @@ const helpersText = computed(() => {
         : t('scribe', 'None of them is in the call right now.')
 })
 
+const consentText = t('scribe', 'Ask them briefly: “Scribe is writing along here. Does everyone agree?”')
 const encryptionText = t(
     'scribe',
     'This call is end-to-end encrypted, the transcript is not: it is stored in {platform} as readable text.',
@@ -125,7 +158,12 @@ const problemText = computed(() => ({
     engine: t('scribe', 'Speech recognition does not answer. Please try again.'),
     share: t('scribe', 'The transcript could not be shared. Nothing was written down.'),
     document: `${t('scribe', 'The document could not be opened. Nothing was written down.')} ${t('scribe', 'Please check whether your storage is full and the Text app is enabled.')}`,
-}[props.problem]))
+}[props.problem] ?? engineText.value))
+/** "The language pack could not be loaded", and who can do something about it */
+const engineText = computed(() => {
+    const { name, description } = engineProblemText(props.problem) ?? {}
+    return name && `${name}. ${description}`
+})
 </script>
 
 <style scoped>

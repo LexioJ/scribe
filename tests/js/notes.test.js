@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { cutPassages, findSaid, findTimeOf, findTwin, isSameNote, pairUp, quoteFor, readSuggestions, similarity, updateSuggestions, windowFrom } from '../../src/utils/notes.js'
+import { cutPassages, findPassage, findSaid, findTimeOf, findTwin, isSameNote, pairUp, quoteFor, readSuggestions, similarity, updateSuggestions, windowFrom } from '../../src/utils/notes.js'
 
 const passage = (name, start, text) => ({ name, start, end: start + 9, text })
 const PASSAGES = [
@@ -498,5 +498,23 @@ describe('the AI takes whoever asks for the one who does it', () => {
         // Two people who do the same are two tasks
         const both = readSuggestions('### 2 Tasks\nAnna: Team einladen [00:00:47]\nBen: Team einladen [00:00:47]', MOVE, ['Anna', 'Ben'], MONDAY)
         expect(update({ found: both })).toHaveLength(2)
+    })
+})
+
+describe('where a note comes from', () => {
+    const passages = [
+        { name: 'Anna', start: 3, end: 9, text: 'Heute geht es um das Sommerfest.' },
+        { name: 'Paul', start: 10, end: 16, text: 'Das Fest findet im Stadtpark statt.' },
+        { name: 'Eva', start: 300, end: 310, text: 'Der Stadtpark und das Fest, zum zweiten Mal.' },
+    ]
+    it('the exact time counts, whatever the words say', () => {
+        expect(findPassage({ text: 'Fest im Stadtpark', at: 3 }, passages)).toBe(0)
+    })
+    it('a time that is a little off leads to the words, but not to the same words much later', () => {
+        expect(findPassage({ text: 'Fest im Stadtpark', at: 2 }, passages)).toBe(1)
+    })
+    it('without a time nobody knows', () => {
+        expect(findPassage({ text: 'Fest im Stadtpark', at: null }, passages)).toBe(-1)
+        expect(findPassage({ text: 'Fest', at: 3 }, [])).toBe(-1)
     })
 })

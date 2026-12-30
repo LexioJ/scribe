@@ -13,7 +13,7 @@
                 :key="file.fileId"
                 :name="file.title"
                 :active="file.fileId === currentId"
-                :class="{ locked: isLocked }"
+                :class="{ locked: isLocked, 'has-ending': hasEnding(file.title) }"
                 :title="isLocked ? t('scribe', 'Your transcripts are available again after the recording.') : undefined"
                 @keydown.tab.capture.stop
                 @click.prevent="isLocked || leaveTo('open', file, $event.detail === 0)">
@@ -49,6 +49,7 @@ import { useIsMobile } from '@nextcloud/vue/composables/useIsMobile'
 import DeleteIcon from 'vue-material-design-icons/TrashCanOutline.vue'
 import PlusIcon from 'vue-material-design-icons/Plus.vue'
 import TextIcon from 'vue-material-design-icons/TextBoxOutline.vue'
+import { endsWithTime } from '../utils/purposes.js'
 
 const props = defineProps({
     files: { type: Array, required: true },
@@ -97,6 +98,9 @@ watch(shown, async (now, before) => {
     }
 })
 
+/** "9.00", "(2)" or "(improved)": only the end tells it from the one before, so it must not be cut off */
+const hasEnding = (title) => /\)\s*$/.test(title) || endsWithTime(title)
+
 const locale = document.documentElement.lang || undefined
 function formatDay(date) {
     const isThisYear = date.getFullYear() === new Date().getFullYear()
@@ -105,13 +109,24 @@ function formatDay(date) {
 </script>
 
 <style scoped>
-.note {
+/* The list takes the whole height, and what stands below it was cut off */
+:deep(.app-navigation__body) {
     flex-shrink: 0;
+}
+.note {
     padding: 8px 16px;
     color: var(--color-text-maxcontrast);
 }
 .locked {
     opacity: .5;
+}
+/* In as many lines as it takes, at any width. All others keep their single line. Twice, because the library has as many classes itself. */
+.has-ending.has-ending :deep(.app-navigation-entry-link .app-navigation-entry__name) {
+    align-self: center;
+    padding-block: 6px;
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 time {
     font-size: 13px;

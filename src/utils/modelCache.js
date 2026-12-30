@@ -5,6 +5,7 @@
  * URL. Writing the same entries lets the settings page load a model in advance;
  * the files themselves always come from the user's own Nextcloud.
  */
+import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 import { WHISPER_MODEL } from './whisperModel.js'
 
@@ -30,6 +31,23 @@ export async function isModelCached() {
     return hits.every(Boolean)
 }
 
+const STATUS_TIMEOUT_MS = 10_000
+/**
+ * Whether Whisper can be used here: this browser has it already, or gets it from the server. On a new server it is missing until
+ * an administrator loads it. Asked before every recording that may need it, because that can happen at any time.
+ *
+ * @returns {Promise<'ready'|'missing'|'offline'|'unknown'>} unknown: try it
+ */
+export async function findModel() {
+    if (canCacheModels() && await isModelCached().catch(() => false)) return 'ready'
+    try {
+        const { data } = await axios.get(generateUrl('/apps/scribe/api/models/status'), { params: { id: WHISPER_MODEL.id }, timeout: STATUS_TIMEOUT_MS })
+        return { available: 'ready', partial: 'missing', not_downloaded: 'missing' }[data?.data?.status] ?? 'unknown'
+    } catch (err) {
+        return err.code === 'ERR_NETWORK' ? 'offline' : 'unknown'
+    }
+}
+
 /** @param {(percent: number) => void} onProgress */
 export async function downloadModel(onProgress = () => {}) {
     const cache = await caches.open(CACHE_NAME)
@@ -38,7 +56,8 @@ export async function downloadModel(onProgress = () => {}) {
     for (const file of FILES) {
         const query = new URLSearchParams({ id: WHISPER_MODEL.id, filename: file })
         const response = await fetch(`${generateUrl('/apps/scribe/api/models/serve')}?${query}`)
-        if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`)
+        // During an update, Nextcloud answers with a web page. It must not be kept in place of the model.
+        if (!response.ok || /text\/html/.test(response.headers.get('Content-Type') ?? '')) throw new Error(`${file}: HTTP ${response.status}`)
 
         const parts = []
         const reader = response.body.getReader()

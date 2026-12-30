@@ -237,6 +237,32 @@ describe('when the server is gone', () => {
         expect(current().sent).toEqual(['beginning', ...Array.from({ length: 35 }, (_, i) => i), 'new'])
     })
 
+    it('catches up in a page nobody sees as well, where a timer takes a minute', async () => {
+        adapter.sendAudio('beginning')
+        sockets[0].die()
+        for (let i = 0; i < 600; i++) adapter.sendAudio(i)
+        await pass(1)
+        const wait = setTimeout
+        vi.stubGlobal('setTimeout', (work, ms) => wait(work, Math.max(ms, 60_000)))
+        await pass(1)
+        // The microphone goes on: a minute of sound is there after some seconds
+        for (let i = 600; i < 700; i++) {
+            adapter.sendAudio(i)
+            await pass(0.1)
+        }
+        expect(current().sent).toEqual(['beginning', ...Array.from({ length: 700 }, (_, i) => i)])
+    })
+
+    it('new sound does not make the portions faster', async () => {
+        adapter.sendAudio('beginning')
+        sockets[0].die()
+        for (let i = 0; i < 200; i++) adapter.sendAudio(i)
+        await pass(1)
+        for (let i = 0; i < 20; i++) adapter.sendAudio('new')
+        await pass(0.04)
+        expect(current().sent).toHaveLength(10)
+    })
+
     it('can also go on without the sound of the outage', async () => {
         const other = useWhisperLiveKitAdapter('ws://host/asr', { catchesUp: false })
         await other.connect({})
@@ -448,5 +474,114 @@ describe('when the server is gone', () => {
         await pass(120)
         expect(sockets).toHaveLength(1)
         expect(lost).not.toHaveBeenCalled()
+    })
+})
+
+describe('a server that does not answer at all', () => {
+    /** Switched off, or behind a firewall: the browser itself gives up after 75 s here, and on some computers after two minutes */
+    class Silent extends EventTarget {
+        static opensAfter = Infinity
+        constructor() {
+            super()
+            this.readyState = 0
+            this.sent = []
+            sockets.push(this)
+            this.timers = [setTimeout(() => this.end(), 75_000)]
+            if (Silent.opensAfter < Infinity) this.timers.push(setTimeout(() => { if (this.readyState === 0) { this.readyState = 1; this.onopen?.() } }, Silent.opensAfter))
+        }
+
+        send(data) { this.sent.push(data) }
+        close() { if (this.readyState < 2) { this.readyState = 2; setTimeout(() => this.end()) } }
+        end() {
+            if (this.readyState === 3) return
+            this.readyState = 3
+            this.timers.forEach(clearTimeout)
+            this.onerror?.(new Event('error'))
+            this.onclose?.()
+        }
+    }
+    const pass = (seconds) => vi.advanceTimersByTimeAsync(seconds * 1000)
+    let other
+    let result
+    const callbacks = { onSegments: vi.fn(), onReconnected: vi.fn(), onConnectionLost: vi.fn() }
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        vi.stubGlobal('WebSocket', Silent)
+        sockets = []
+        Silent.opensAfter = Infinity
+        vi.clearAllMocks()
+        result = null
+        other = useWhisperLiveKitAdapter('ws://host/asr')
+    })
+    afterEach(() => other.disconnect())
+    const connect = () => { other.connect(callbacks).then(() => { result = 'there' }, () => { result = 'not there' }) }
+
+    it('is given up after ten seconds', async () => {
+        connect()
+        await pass(9.5)
+        expect(result).toBeNull()
+        await pass(1)
+        expect(result).toBe('not there')
+        expect(other.connectionState.value).toBe('failed')
+        expect(other.isConnecting.value).toBe(false)
+        await pass(200)
+        expect(sockets).toHaveLength(1)
+        expect(callbacks.onConnectionLost).not.toHaveBeenCalled()
+    })
+
+    it('does no harm if it answers after that', async () => {
+        Silent.opensAfter = 11_000
+        connect()
+        await pass(10.5)
+        expect(result).toBe('not there')
+        const [socket] = sockets
+        expect(socket.readyState).toBe(3)
+        // As if the answer had been on its way already
+        socket.onopen?.()
+        socket.onmessage?.({ data: JSON.stringify({ status: 'active_transcription', lines: [line(1, ' Zu spät')] }) })
+        other.sendAudio('sound')
+        await pass(100)
+        expect(other.isConnected.value).toBe(false)
+        expect(callbacks.onSegments).not.toHaveBeenCalled()
+        expect(callbacks.onReconnected).not.toHaveBeenCalled()
+        expect(socket.sent).toEqual([])
+        expect(sockets).toHaveLength(1)
+    })
+
+    it('is used if it answers just before that, and stays', async () => {
+        Silent.opensAfter = 9500
+        connect()
+        await pass(9.6)
+        expect(result).toBe('there')
+        await pass(30)
+        expect(other.connectionState.value).toBe('connected')
+        other.sendAudio('sound')
+        expect(sockets[0].sent).toEqual(['sound'])
+        expect(sockets).toHaveLength(1)
+    })
+
+    it('is not waited for any more once somebody has stopped', async () => {
+        Silent.opensAfter = 5000
+        connect()
+        await pass(3)
+        other.disconnect()
+        await pass(100)
+        expect(result).toBe('not there')
+        expect(sockets).toHaveLength(1)
+        expect(sockets[0].readyState).toBe(3)
+        expect(other.isConnected.value).toBe(false)
+    })
+
+    it('that was there before gets all the time the browser gives it, as before', async () => {
+        Silent.opensAfter = 0
+        connect()
+        await pass(20)
+        Silent.opensAfter = 30_000
+        sockets[0].end()
+        await pass(40)
+        expect(sockets).toHaveLength(2)
+        expect(callbacks.onReconnected).toHaveBeenCalledOnce()
+        expect(other.isConnected.value).toBe(true)
     })
 })

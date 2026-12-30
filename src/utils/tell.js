@@ -1,23 +1,26 @@
-import { nextTick, ref } from 'vue'
-import { showError, showSuccess, showUndo } from '@nextcloud/dialogs'
+import { showError, showInfo, showSuccess, showUndo } from '@nextcloud/dialogs'
+import { announce } from './announce.js'
+import { focusOn } from './focus.js'
 import { escapeHTML } from './validation.js'
 
-/**
- * For whoever does not see the messages of Nextcloud: these appear together with their text, and then no screen reader
- * reads them. App.vue has this in an element that is always there.
- */
-export const announcement = ref('')
+/** Those that are only news. An error stays, whatever comes next. */
+let shown = []
 
-/** Also if the same is said twice */
-export async function announce(words) {
-    announcement.value = ''
-    await nextTick()
-    announcement.value = words
+/** They lie over the page, and in a small window over the very place people have to look at next */
+export function hideMessages() {
+    shown.forEach(message => message?.hideToast?.())
+    shown = []
 }
 
 /** Something has worked. The library reads a message as HTML, but not the one of showUndo(). */
 export function tell(message) {
-    showSuccess(escapeHTML(message))
+    shown.push(showSuccess(escapeHTML(message)))
+    announce(message)
+}
+
+/** Something is under way that nobody has asked for */
+export function tellNews(message) {
+    shown.push(showInfo(escapeHTML(message)))
     announce(message)
 }
 
@@ -39,6 +42,15 @@ let latest = null
  */
 export function offerUndo(message, takeBack, { isSaid = false } = {}) {
     latest?.hideToast()
-    latest = showUndo(message, takeBack)
+    let cameFrom = null // before somebody went to the message
+    latest = showUndo(message, async () => {
+        takeBack()
+        // The message goes, and with it the focus. Whoever has a place for it has put it there.
+        await new Promise(resolve => setTimeout(resolve))
+        const { activeElement } = document
+        if (!activeElement || activeElement === document.body || activeElement.closest('.toastify')) focusOn(cameFrom?.isConnected ? cameFrom : null)
+    })
+    latest?.toastElement?.addEventListener('focusin', ({ relatedTarget }) => { if (!relatedTarget?.closest('.toastify')) cameFrom = relatedTarget })
+    shown.push(latest)
     if (!isSaid) announce(message)
 }

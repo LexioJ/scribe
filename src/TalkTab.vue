@@ -1,4 +1,5 @@
 <template>
+    <p class="hidden-visually" role="status">{{ announcement }}</p>
     <NcNoteCard v-if="hasLoadFailed" type="error" role="alert">
         {{ t('scribe', 'Scribe could not be loaded. Please load the page again.') }}
     </NcNoteCard>
@@ -43,10 +44,12 @@ import MinutesButton from './components/MinutesButton.vue'
 import { useCallTranscripts } from './composables/useCallTranscripts.js'
 import { keepPlace } from './talk/keepPlace.js'
 import { findKeptNotes } from './talk/keptNotes.js'
+import { announcement } from './utils/announce.js'
+import { loadWithOwnMessage } from './utils/updates.js'
 
 // Most people only want to read, and need neither the editor nor speech recognition
 const hasLoadFailed = ref(false) // e.g. after an update of Scribe while the page was open
-const lazy = (load) => defineAsyncComponent(() => load().catch((err) => {
+const lazy = (load) => defineAsyncComponent(() => loadWithOwnMessage(load).catch((err) => {
     hasLoadFailed.value = true
     throw err
 }))

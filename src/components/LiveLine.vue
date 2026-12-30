@@ -43,4 +43,12 @@ watch(() => props.text, () => { box.value.scrollTop = box.value.scrollHeight }, 
     display: block;
     font-size: .85em;
 }
+/* On an enlarged page some of the text above has to stay in sight */
+@media (max-height: 600px) {
+    .live {
+        max-height: 5.5em;
+        margin-bottom: 8px;
+        padding-block: 6px;
+    }
+}
 </style>

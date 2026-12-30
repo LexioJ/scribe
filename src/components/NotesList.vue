@@ -88,7 +88,7 @@ import NoteCard from './NoteCard.vue'
 import OthersWriting from './OthersWriting.vue'
 import { useSteadyFocus } from '../composables/useSteadyFocus.js'
 import { allPostedText } from '../utils/chatSummary.js'
-import { isWritingElsewhere } from '../utils/focus.js'
+import { focusOn, isWritingElsewhere } from '../utils/focus.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
 import { findTwin, keepRows, lineOf, similarity } from '../utils/notes.js'
 
@@ -175,7 +175,7 @@ function follow(note, about) {
     if (editing.value?.unsaved) emit('update:unsaved', note && { note, original })
 }
 /** Somebody else may have written it down already */
-const twin = computed(() => editing.value?.isNew && typed.value ? findTwin(typed.value, props.notes) : null)
+const twin = computed(() => editing.value?.isNew && typed.value?.text ? findTwin(typed.value, props.notes) : null)
 watch(() => editing.value?.key, () => {
     typed.value = null
     emit('writing', editing.value ? editing.value.unsaved ?? editing.value.note : null)
@@ -252,7 +252,7 @@ async function closeForm() {
     editing.value = null
     if (!isAdded || !isHere) return
     await nextTick()
-    root.value.querySelector(`[data-capture="${note.kind}"]`)?.focus({ preventScroll: true })
+    focusOn(root.value.querySelector(`[data-capture="${note.kind}"]`))
 }
 
 function cancel() {
@@ -299,7 +299,7 @@ watch([rows, missing, editing, removed], async () => {
     // … or to whatever has taken its place. Not to the beginning: people lost their place there.
     const now = listRows()
     const next = now.find(row => row.dataset.key === key) ?? (place >= 0 ? now[place] ?? now.at(-1) : null)
-    ;(next ?? allPosted.value ?? message.value)?.focus({ preventScroll: true })
+    focusOn(next ?? allPosted.value ?? message.value)
 })
 </script>
 

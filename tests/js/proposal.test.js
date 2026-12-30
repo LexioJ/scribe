@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { findMeant, latestFor, soundsLike, listRecent } from '../../src/utils/proposal.js'
+import { findMeant, latestFor, soundsLike, listRecent, withoutHint } from '../../src/utils/proposal.js'
 
 const passage = (name, start, text) => ({ name, start, end: start + 9, text })
 const PEOPLE = ['Petra Wallner', 'Karim Haddad', 'Anna Berger', 'Jonas Wolf', 'Miriam Kaya', 'Sofia Novak', 'Lukas Gruber', 'David Lang']
@@ -12,8 +12,7 @@ describe('an open question', () => {
 
     it('is what somebody has asked, not the answer that shows that it is open', () => {
         expect(proposed(rede, later)).toEqual({ text: 'Wer hält bei der Eröffnung die Rede?', person: 'Anna Berger', at: 107 })
-        // For everything else it is the last sentence
-        expect(latestFor('task', [rede, later])).toEqual({ text: later.text, person: '', at: 118 })
+        expect(latestFor('task', [rede, later])).toEqual({ text: '', person: '', at: 118 })
         const money = passage('Karim Haddad', 279, 'Ob das Geld dafür reicht, weiß ich noch nicht. Lassen wir das Bitte offen')
         expect(proposed(passage('Miriam Kaya', 276, 'Können wir den Leuten auch Getränke anbieten'), money).text).toBe('Können wir den Leuten auch Getränke anbieten?')
     })
@@ -78,9 +77,37 @@ describe('a task', () => {
         expect(proposed(passage('Petra Wallner', 100, 'Miriam koordiniert das bis Ende Jänner.'), next)).toMatchObject({ person: 'Miriam Kaya', at: 100 })
     })
 
-    it('is the last sentence if nothing sounds like a task, but then nobody knows whose it is', () => {
-        expect(proposed(passage('Petra Wallner', 100, 'Das wäre dann etwas für die Kollegin Huber.'))).toEqual({ text: 'Das wäre dann etwas für die Kollegin Huber.', person: '', at: 100 })
+    it('is the last sentence if it only settles something, but then nobody knows whose it is', () => {
+        expect(proposed(passage('Petra Wallner', 100, 'Na gut, dann Dienstag bis halb acht.'))).toEqual({ text: 'Na gut, dann Dienstag bis halb acht.', person: '', at: 100 })
         expect(latestFor('task', [], PEOPLE)).toEqual({ text: '', person: '', at: 0 })
+    })
+})
+
+describe('a goodbye', () => {
+    const said = (kind, ...texts) => latestFor(kind, texts.map((text, i) => passage(['Miriam Kaya', 'Jonas Wolf'][i % 2], 100 + i * 5, text)), PEOPLE)
+
+    it.each(['task', 'decision', 'question'].flatMap(kind => ['Danke euch, bis Samstag.', 'Dann bis Samstag um zehn.', 'Danke, bis zum nächsten Mal.', 'Thanks everyone, see you Friday.'].map(text => [kind, text])))('is no %s: “%s”', (kind, text) => expect(said(kind, text).text).toBe(''))
+    it('what was promised before it is the task, without the day of the goodbye', () => {
+        expect(said('task', 'Ich schicke euch die Liste mit den Tischen.', 'Danke euch, bis Samstag.')).toMatchObject({ text: 'Ich schicke euch die Liste mit den Tischen.', person: 'Miriam Kaya' })
+        expect(said('task', 'Kannst du die Liste mit den Tischen schicken?', 'Danke euch, bis Samstag.').due).toBeUndefined()
+        expect(said('task', 'Ich schicke euch die Liste mit den Tischen. Danke euch, bis Samstag.').text).toBe('Ich schicke euch die Liste mit den Tischen.')
+    })
+    it('but a day that belongs to it stays', () => {
+        expect(said('task', 'Bis Samstag schicke ich die Liste.').text).toBe('Bis Samstag schicke ich die Liste.')
+        expect(said('task', 'Kannst du die Liste mit den Tischen schicken?', 'Ja, bis Samstag.').due).toMatch(/^\d{4}-/)
+    })
+})
+
+describe('the form stays empty instead of proposing just the last sentence', () => {
+    const proposed = (kind, text) => latestFor(kind, [passage('Miriam Kaya', 100, text)], PEOPLE).text
+
+    it.each(['Und Anna Berger bestellt die Unterlagen für die Schulung.', 'Das wäre dann so weit fertig.', 'And Anna Berger is ordering the handouts.'])('nobody has asked: “%s”', text => expect(proposed('question', text)).toBe(''))
+    it.each(['Das müssen wir noch klären, bevor wir abdrehen.', "I'm not sure the insurance says anything either way.", 'Wer bestellt die Unterlagen?'])('but this is about a question: “%s”', text => expect(proposed('question', text)).not.toBe(''))
+
+    it.each(['Der Kaffee ist übrigens schon wieder aus.', 'Nine hundred visitors came last year.'])('nobody does anything: “%s”', text => expect(proposed('task', text)).toBe(''))
+    it('unless somebody is still about to say who does it', () => {
+        expect(withoutHint('task', { text: 'Und die Unterlagen für die Schulung', at: 100, isOver: false }).text).toBe('Und die Unterlagen für die Schulung')
+        expect(withoutHint('task', { text: 'Und die Unterlagen für die Schulung', at: 100, isOver: true }).text).toBe('')
     })
 })
 
@@ -162,9 +189,9 @@ describe('what was proposed wrongly', () => {
 
     it('a question is no decision and no task: then the form stays empty', () => {
         expect(latestFor('decision', [moebel, presse])).toEqual({ text: '', person: '', at: 75 })
+        expect(latestFor('decision', [moebel]).text).toBe('')
         expect(latestFor('task', [moebel, rede]).text).toBe('')
         expect(latestFor('point', [presse]).text).toBe(presse.text)
-        expect(latestFor('decision', [moebel]).text).toBe(moebel.text)
     })
 })
 
@@ -234,4 +261,34 @@ describe('somebody has meant another sentence', () => {
         expect(listRecent('task', PASSAGES, PEOPLE, 4).map(({ person, at }) => [person, at])).toEqual([['', 115], ['', 115], ['Jonas', 109], ['Jonas', 100]])
         expect(listRecent('decision', PASSAGES, PEOPLE, 4).every(({ person }) => person === '')).toBe(true)
     })
+})
+
+it('of several sentences, the one that decides something and not the longest one', () => {
+    const text = 'Ich rufe bis Mittwoch bei der Stadt an und frage nach der Genehmigung. Gut, dann beschließen wir: Das Sommerfest ist im Februar.'
+    expect(latestFor('decision', [{ name: 'Anna', start: 0, end: 9, text }]).text).toBe('Gut, dann beschließen wir: Das Sommerfest ist im Februar.')
+})
+
+describe('a decision nobody has put into words', () => {
+    const talk = (...lines) => lines.map(([name, text], i) => ({ name, text, start: i * 8, end: i * 8 + 6 }))
+    const decided = (...lines) => latestFor('decision', talk(...lines)).text
+    const FREE = ['Renate', 'Nein. Wer neu ist, soll einfach hereinkommen. Der Eintritt ist frei, da sind wir uns einig, oder?']
+
+    it('is what was said before two others agree', () => {
+        expect(decided(FREE, ['Marek', 'Ja, auf jeden Fall.'], ['Yasmin', 'Einverstanden.'])).toBe('Der Eintritt ist frei')
+        // Also a little later
+        expect(decided(FREE, ['Marek', 'Ja, auf jeden Fall.'], ['Yasmin', 'Einverstanden.'], ['Renate', 'Gut. Der Herd ist bestellt, aber wer bezahlt eigentlich die Geräte?'])).toBe('Der Eintritt ist frei')
+        expect(decided(['Ann', 'We open at ten on Saturdays.'], ['Ben', 'Yes, fine with me.'], ['Cleo', 'Sounds good.'])).toBe('We open at ten on Saturdays.')
+    })
+
+    it.each([
+        ['one yes answers anything', [['Renate', 'Der Herd ist bestellt und kommt nächste Woche.'], ['Marek', 'Gut.']]],
+        ['the same person twice', [['Renate', 'Der Herd ist bestellt und kommt nächste Woche.'], ['Marek', 'Ja.'], ['Marek', 'Passt.']]],
+        ['a question', [['Renate', 'Wollen wir im Herbst noch einen Stand machen?'], ['Marek', 'Ja.'], ['Yasmin', 'Gerne.']]],
+        ['a promise is a task', [['Renate', 'Ich rufe morgen den Elektriker an.'], ['Marek', 'Gut.'], ['Yasmin', 'Passt.']]],
+        ['somebody goes on speaking', [FREE, ['Marek', 'Ja, aber die Kinder brauchen eine Karte.'], ['Yasmin', 'Klar, das stimmt schon.']]],
+    ])('not if there is only %s', (reason, lines) => expect(decided(...lines)).toBe(''))
+
+    it.each(['Ja, auf jeden Fall.', 'Der Bezirk sagt, der Verein. Der Verein sagt, der Bezirk. Ich habe da bis heute keine klare Antwort.', 'Im Kalender stehen der 20. und der 27. Februar, beides Samstage.', 'Mindestens bis Ostern, haben sie gesagt.'])('the form stays empty instead of “%s”', text => expect(decided(['Marek', text])).toBe(''))
+
+    it.each(['Na gut, dann Dienstag bis halb acht und Freitag bis zwei.', 'Sixteenth of May it is, eleven till three.', 'Turnsaal und Nachmittag sind gestrichen.', 'Die Vereine bleiben beim alten Preis.', "We're not closing on Saturdays."])('“%s” settles something, although no word says so', text => expect(decided(['Marek', text])).toBe(text))
 })

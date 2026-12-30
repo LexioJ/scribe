@@ -36,7 +36,23 @@ Then enter in Nextcloud, under Administration settings → Scribe: address `http
 
 ## Through Nextcloud instead
 
-With Nextcloud 35, the app "OpenAI and LocalAI integration" can use the same server. Add it there as a service for speech recognition, then choose the speech recognition of Nextcloud in Scribe. Voices are told apart this way, too.
+With Nextcloud 35, the app "OpenAI and LocalAI integration" can use the same server, so that other apps can use it as well. Other apps may offer the same task; this one is an example.
+
+**Scribe needs the task "Generate subtitles"**, because only there the text has times, which put it to the right people and sections. The similar "Transcribe audio" has no times. Scribe does not need it, and it is not enough.
+
+1. *Administration settings → Assistant* (its name on Nextcloud 35, Scribe links to it), part of "OpenAI and LocalAI integration": add a service with address, key and, under **Audio transcription**, the model. No other ability of the service is needed. This one offers both tasks.
+2. Raise the request timeout of this service, for example to 3600 seconds. The preset 240 is too short for long recordings.
+3. On the same page, "Generate subtitles" has to be switched on. If there are several services, choose this one for it. Otherwise Nextcloud takes the first, which may be another one than you think.
+4. *Administration settings → Scribe → More accurate text after the recording*: choose "Speech recognition of this Nextcloud". If something is missing, it says there what it is. After switching a task on, Nextcloud can take up to a minute to notice.
+5. *Test with a short sound* sends two tones, no voice, and says whether subtitles come back.
+
+The direct way is better if only Scribe uses the server:
+
+| | Directly | Through Nextcloud |
+|---|---|---|
+| Own words (names, technical terms) | the server gets them and mostly spells them right | the server does not get them. Only the replacements work |
+| Times | for each word | for each subtitle, up to 30 seconds long. If two people speak in one, all of it goes to one of them |
+| Voices told apart | yes | only if the server writes them into the subtitles. ScribeCrate does |
 
 ## What to expect
 

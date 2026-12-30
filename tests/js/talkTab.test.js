@@ -145,7 +145,8 @@ it('shows a finished transcript even if the server does not answer', async () =>
     calls[0].state.value = 'done'
     await settle()
     expect([...page.tab.querySelectorAll('.call-stub .call a')].map(a => a.getAttribute('href'))).toEqual(['/apps/scribe/#transcript=4', '/apps/scribe/#transcript=4&minutes'])
-    expect(page.tab.querySelector('.call__when').textContent).toMatch(/^Today, .+ · 25 min$/)
+    // Shortly after midnight it began yesterday
+    expect(page.tab.querySelector('.call__when').textContent).toMatch(new Date().getHours() ? /^Today, .+ · 25 min$/ : / · 25 min$/)
     log.mockRestore()
 })
 

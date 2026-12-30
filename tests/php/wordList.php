@@ -36,4 +36,35 @@ foreach ([['', 'x'], ['x', ' '], ['x', 'x']] as [$word, $heard]) {
     } catch (InvalidArgumentException) {
     }
 }
+
+// What a page sends that was open while others have changed the list. Written shortly: word => spellings
+$long = fn (array $short): array => array_map(fn ($word, $heard): array => ['word' => (string)$word, 'heard' => $heard], array_keys($short), $short);
+$loaded = ['Jelinek' => ['Jelinck'], 'BHAG' => []];
+foreach ([
+    'nobody else' => [$loaded, ['Jelinek' => ['Jelinck', 'Jelink'], '12' => []], $loaded, ['Jelinek' => ['Jelinck', 'Jelink'], '12' => []]],
+    'a word remembered elsewhere stays' => [$loaded + ['Aşkın' => ['Askin']], $loaded + ['Zirmeto' => []], $loaded, $loaded + ['Zirmeto' => [], 'Aşkın' => ['Askin']]],
+    'and a spelling' => [['BHAG' => [], 'Jelinek' => ['Jelineck', 'Jelinck']], ['Jelinek' => ['Jelinck', 'Jelink'], 'BHAG' => []], $loaded, ['Jelinek' => ['Jelinck', 'Jelink', 'Jelineck'], 'BHAG' => []]],
+    'a spelling removed here goes, the new one from elsewhere stays' => [['Jelinek' => ['Neu', 'Jelinck']], ['Jelinek' => []], ['Jelinek' => ['Jelinck']], ['Jelinek' => ['Neu']]],
+    'removed here' => [$loaded, ['BHAG' => []], $loaded, ['BHAG' => []]],
+    'removed here, but corrected elsewhere: only what this page did not know' => [['Jelinek' => ['Neu', 'Jelinck']], [], ['Jelinek' => ['Jelinck']], ['Jelinek' => ['Neu']]],
+    'removed elsewhere does not come back' => [['BHAG' => []], $loaded + ['Neu' => []], $loaded, ['BHAG' => [], 'Neu' => []]],
+    'removed elsewhere, changed here' => [['BHAG' => []], ['Jelinek' => ['Jelinck', 'Jelink'], 'BHAG' => []], $loaded, ['Jelinek' => ['Jelinck', 'Jelink'], 'BHAG' => []]],
+    'the same added twice' => [$loaded + ['Aşkın' => ['Askin']], $loaded + ['Aşkın' => ['Ashkin']], $loaded, $loaded + ['Aşkın' => ['Ashkin', 'Askin']]],
+    'a page from before the update does not tell what it knew: nothing goes' => [$loaded + ['Aşkın' => ['Askin']], ['Jelinek' => ['Jelink'], 'Zirmeto' => []], null, ['Jelinek' => ['Jelink', 'Jelinck'], 'Zirmeto' => [], 'BHAG' => [], 'Aşkın' => ['Askin']]],
+] as $what => [$stored, $words, $before, $expected]) {
+    check("merge: $what", $long($expected), $list->merge($long($stored), $long($words), $before === null ? null : $long($before)));
+}
+$words = $list->add($long(['Czepanski' => ['Tschepanski'], 'Aşkın' => []]), 'Szczepanski', 'Czepanski');
+check('taking back a corrected word, while another one was added', $long(['Czepanski' => ['Tschepanski'], 'Aşkın' => [], 'Neu' => []]), $list->merge([...$words, ...$long(['Neu' => []])], $long(['Czepanski' => ['Tschepanski'], 'Aşkın' => []]), $words));
+$many = fn (string $name, int $count): array => array_map(fn (int $i): string => "$name$i", range(1, $count));
+foreach ([
+    'words' => [array_fill_keys($many('a', 150), []), array_fill_keys($many('b', 60), [])],
+    'spellings' => [['Jelinek' => $many('a', 6)], ['Jelinek' => $many('b', 6)]],
+] as $what => [$stored, $words]) {
+    try {
+        $list->merge($long($stored), $long($words), []);
+        check("too many $what are refused, not left out", true, false);
+    } catch (InvalidArgumentException) {
+    }
+}
 echo "All good\n";

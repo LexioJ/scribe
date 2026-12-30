@@ -1,0 +1,297 @@
+[
+ {
+  "name": "a long section ends with its sentence, in the middle of a piece",
+  "segments": [
+   [
+    0,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Und dann"
+   ],
+   [
+    60,
+    70,
+    "kommt der Zaun. Danach folgt das Tor"
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    64,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Und dann kommt der Zaun."
+   ],
+   [
+    64,
+    70,
+    "Danach folgt das Tor"
+   ]
+  ]
+ },
+ {
+  "name": "… or between two pieces",
+  "segments": [
+   [
+    0,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    61,
+    70,
+    "Danach folgt das Tor."
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    61,
+    70,
+    "Danach folgt das Tor."
+   ]
+  ]
+ },
+ {
+  "name": "a short one goes on",
+  "segments": [
+   [
+    0,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    61,
+    70,
+    "Danach folgt das Tor."
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    70,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Danach folgt das Tor."
+   ]
+  ]
+ },
+ {
+  "name": "slow speech: by the time",
+  "segments": [
+   [
+    0,
+    50,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    52,
+    91,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    93,
+    99,
+    "Danach folgt das Tor."
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    91,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    93,
+    99,
+    "Danach folgt das Tor."
+   ]
+  ]
+ },
+ {
+  "name": "without an end it goes on up to twice the length, then the next piece begins a new one",
+  "segments": [
+   [
+    0,
+    40,
+    "immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt"
+   ],
+   [
+    40,
+    60,
+    "immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt"
+   ],
+   [
+    60,
+    80,
+    "immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt"
+   ],
+   [
+    80,
+    90,
+    "und noch etwas"
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    80,
+    "immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt immer weiter ohne Punkt"
+   ],
+   [
+    80,
+    90,
+    "und noch etwas"
+   ]
+  ]
+ },
+ {
+  "name": "short forms, days and small letters are no end",
+  "segments": [
+   [
+    0,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Das macht Dr."
+   ],
+   [
+    60,
+    80,
+    "Kern am 3. März, z. B. mit Frau St. Clair usw. und so weiter. Gut so"
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    78,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Das macht Dr. Kern am 3. März, z. B. mit Frau St. Clair usw. und so weiter."
+   ],
+   [
+    78,
+    80,
+    "Gut so"
+   ]
+  ]
+ },
+ {
+  "name": "after silence there is no cut: that is a new section anyway",
+  "segments": [
+   [
+    0,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Und dann"
+   ],
+   [
+    70,
+    80,
+    "kommt der Zaun. Danach folgt das Tor"
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Und dann"
+   ],
+   [
+    70,
+    80,
+    "kommt der Zaun. Danach folgt das Tor"
+   ]
+  ]
+ },
+ {
+  "name": "pieces that overlap do not turn the time back",
+  "segments": [
+   [
+    0,
+    66,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Und dann"
+   ],
+   [
+    60,
+    70,
+    "kommt der Zaun. Danach folgt das Tor"
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    66,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Und dann kommt der Zaun."
+   ],
+   [
+    66,
+    70,
+    "Danach folgt das Tor"
+   ]
+  ]
+ },
+ {
+  "name": "a long talk has many sections, and none begins before the one before ends",
+  "segments": [
+   [
+    0,
+    20,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    20,
+    40,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    40,
+    60,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    60,
+    80,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    80,
+    100,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    100,
+    120,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    120,
+    140,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    140,
+    160,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ]
+  ],
+  "sections": [
+   [
+    0,
+    80,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ],
+   [
+    80,
+    160,
+    "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."
+   ]
+  ]
+ },
+    {
+        "name": "a short word that waits through a long silence is no long talk",
+        "segments": [
+            [0, 1, "Ja."],
+            [240, 243, "Dann reden wir jetzt über"],
+            [243, 246, "den Garten und den Zaun."]
+        ],
+        "sections": [
+            [0, 246, "Ja. Dann reden wir jetzt über den Garten und den Zaun."]
+        ]
+    },
+    {"name": "two words that begin a new section after a border do not wait through a silence", "segments": [[0, 75, "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."], [75, 76, "Vielen Dank."], [131, 135, "Dann komme ich jetzt zum Budget."]], "sections": [[0, 75, "Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin. Wir reden heute über den Garten und die Wege darin."], [75, 76, "Vielen Dank."], [131, 135, "Dann komme ich jetzt zum Budget."]]}
+]

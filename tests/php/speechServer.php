@@ -14,7 +14,7 @@ namespace OCA\Scribe\Db {
         public function getId(): int { return 1; } public function getUserId(): string { return 'emma'; }
         public function getFileId(): ?int { return 7; } public function getUpdated(): int { return 0; }
         public function getAttempts(): int { return 0; } public function setAttempts(int $n): void {} public function setUpdated(int $n): void {} public function setStatus(string $s): void {}
-        public function readDetails(): array { return ['turns' => [], 'live' => [], 'language' => 'de', 'hasHeadings' => true, 'isEdited' => false]; }
+        public function readDetails(): array { return ($GLOBALS['more'] ?? []) + ['turns' => [], 'live' => [], 'language' => 'de', 'hasHeadings' => true, 'isEdited' => false]; }
     }
     class RecordingMapper {
         public array $ready = [];
@@ -26,9 +26,9 @@ namespace OCA\Scribe\Service {
     class ConfigService { public function getAllWords(string $user): array { return [['word' => 'OWNWORD', 'heard' => []]]; } }
     class RecordingStorage {
         public function audio(int $id): object { return new class implements \OCP\Files\File { public function fopen(string $mode) { return fopen('php://temp', $mode); } }; }
-        public function finish(int $id, string $text): void { throw new \RuntimeException('The storage is full'); }
+        public function finish(int $id, string $text): void { if (($GLOBALS['stored'] ?? null) === null) throw new \RuntimeException('The storage is full'); $GLOBALS['stored'] = $text; }
     }
-    class TextSessions {}
+    class TextSessions { public function isOpen(): bool { return true; } }
 }
 namespace {
     use OCA\Scribe\Db\{Recording, RecordingMapper};
@@ -104,11 +104,18 @@ namespace {
     $config = new class implements OCP\IConfig { public function getUserValue(): string { return 'de'; } };
     $mapper = new RecordingMapper();
     $rework = (new ReflectionClass(ReworkService::class))->newInstanceWithoutConstructor();
-    foreach (['mapper' => $mapper, 'storage' => new RecordingStorage(), 'speech' => $speech, 'writer' => new TranscriptWriter(), 'settings' => new ConfigService(), 'wordList' => new WordList(), 'jobList' => $jobs, 'l10nFactory' => $languages, 'config' => $config, 'time' => $time, 'logger' => $log] as $name => $value) (new ReflectionProperty(ReworkService::class, $name))->setValue($rework, $value);
+    foreach (['mapper' => $mapper, 'storage' => new RecordingStorage(), 'speech' => $speech, 'writer' => new TranscriptWriter(), 'settings' => new ConfigService(), 'wordList' => new WordList(), 'jobList' => $jobs, 'l10nFactory' => $languages, 'config' => $config, 'time' => $time, 'logger' => $log, 'sessions' => new OCA\Scribe\Service\TextSessions()] as $name => $value) (new ReflectionProperty(ReworkService::class, $name))->setValue($rework, $value);
     $nextcloud->answer = $reply(200, '{"segments":[{"start":0,"end":1,"text":"SPOKEN words."}]}');
     $rework->run(new Recording());
     check('the storage is full: the log says so', true, str_contains($log->text, 'The storage is full'));
     check('… without the text', [], $findSecrets($log->text));
+
+    $nextcloud->answer = $reply(200, '{"segments":[{"start":100,"end":103.4,"text":"Das war es."},{"start":103.4,"end":131,"text":"Das war es."},{"start":140,"end":141,"text":"Vielen Dank."}]}');
+    foreach (['measured' => [['duration' => 104.5], 1, 0], 'a whole number' => [['duration' => 104], 1, 0], 'unknown' => [['duration' => null], 2, 1], 'a job from before the update' => [[], 2, 1]] as $name => [$more, $last, $behind]) {
+        $stored = '';
+        $rework->run(new Recording());
+        check("the length of the sound is $name: text behind it", [$last, $behind], [substr_count($stored, 'Das war es.'), substr_count($stored, 'Vielen Dank.')]);
+    }
 
     echo $failed ? "\n$failed failed\n" : "\nall good\n";
     exit($failed ? 1 : 0);

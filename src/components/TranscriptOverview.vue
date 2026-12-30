@@ -17,38 +17,43 @@
 					class="person"
 					:class="{ 'person--timed': showsTimes }"
 					:style="{ '--person': color(person.key) }">
-					<NcPopover
-						:shown="namingKey === person.key"
-						popup-role="dialog"
-						placement="bottom-start"
-						shift-cross-axis
-						@after-show="focusForm"
-						@update:shown="isShown => setNaming(person.key, isShown)">
-						<template #trigger>
-							<button
-								type="button"
-								class="person__name"
-								:data-person="person.key"
-								:disabled="!canName"
-								:title="person.name"
-								:aria-label="t('scribe', 'Change name of {name}', { name: person.name }, undefined, { escape: false, sanitize: false })">
-								<PersonAvatar :name="person.name" :user-id="person.userId" :size="28">
-									<template v-if="isUnnamed(person.name)" #default>?</template>
-								</PersonAvatar>
-								<span>{{ person.name }}</span>
-								<PencilIcon v-if="canName" :size="16" />
-							</button>
-						</template>
-						<PersonForm
-							class="person__form"
-							:label="t('scribe', 'Who is this?')"
-							:initial-name="isUnnamed(person.name) ? '' : person.name"
-							:people="listChoices(overview.people, known).filter(other => !isSamePerson(person, other) && !isUnnamed(other.name))"
-							@submit="(name, user) => assign(person, name, user)"
-							@cancel="cancelNaming(person.key)">
-							<p v-if="quoteOf(person)" class="person__quote"><q>{{ quoteOf(person) }}</q></p>
-						</PersonForm>
-					</NcPopover>
+					<div class="person__who">
+						<NcPopover
+							:shown="namingKey === person.key"
+							popup-role="dialog"
+							placement="bottom-start"
+							shift-cross-axis
+							@after-show="focusForm"
+							@update:shown="isShown => setNaming(person.key, isShown)">
+							<template #trigger>
+								<button
+									type="button"
+									class="person__name"
+									:data-person="person.key"
+									:disabled="!canName"
+									:title="person.name"
+									:aria-label="t('scribe', 'Change name of {name}', { name: person.name }, undefined, { escape: false, sanitize: false })">
+									<PersonAvatar :name="person.name" :user-id="person.userId" :size="28">
+										<template v-if="isUnnamed(person.name)" #default>?</template>
+									</PersonAvatar>
+									<span>{{ person.name }}</span>
+									<PencilIcon v-if="canName" :size="16" />
+								</button>
+							</template>
+							<PersonForm
+								class="person__form"
+								:label="t('scribe', 'Who is this?')"
+								:initial-name="isUnnamed(person.name) ? '' : person.name"
+								:voice="canBeMe && !isMe(person) ? person.name : null"
+								:people="listChoices(overview.people, known).filter(other => !isSamePerson(person, other) && !isUnnamed(other.name))"
+								@submit="(name, user) => assign(person, name, user)"
+								@cancel="cancelNaming(person.key)">
+								<p v-if="quoteOf(person)" class="person__quote"><q>{{ quoteOf(person) }}</q></p>
+							</PersonForm>
+						</NcPopover>
+						<!-- Beside the way to any other name. The column keeps its width, so nothing moves when it goes. -->
+						<button v-if="offersMe && isUnnamed(person.name)" type="button" class="person__me" :data-me="person.key" :disabled="!canName" :aria-label="`${t('scribe', 'That\'s me')}: ${person.name}`" @click="assignMe(person)">{{ t('scribe', 'That\'s me') }}</button>
+					</div>
 					<template v-if="showsTimes">
 						<span class="person__share" aria-hidden="true"><span :style="{ width: `${person.percent}%` }" /></span>
 						<span class="person__time">{{ duration(person.seconds) }} · {{ person.percent || '< 1' }} %</span>
@@ -103,6 +108,8 @@ import UpIcon from 'vue-material-design-icons/ChevronUp.vue'
 import PencilIcon from 'vue-material-design-icons/PencilOutline.vue'
 import PersonAvatar from './PersonAvatar.vue'
 import PersonForm from './PersonForm.vue'
+import { currentPerson } from '../utils/currentPerson.js'
+import { focusOn } from '../utils/focus.js'
 import { isSamePerson, isUnnamed, listChoices, sectionAt, summarize } from '../utils/overview.js'
 import { withPrimary } from '../utils/personColors.js'
 import { shorten } from '../utils/shorten.js'
@@ -123,6 +130,8 @@ const props = defineProps({
 	startsOpen: { type: Boolean, default: false },
 	/** Whether the admin allows to show how long people spoke */
 	showsTimes: { type: Boolean, default: false },
+	/** Not after reading along, or if somebody may only read it */
+	canBeMe: { type: Boolean, default: true },
 	/** False while a better text is on its way, which would not replace a changed one */
 	canName: { type: Boolean, default: true },
 })
@@ -267,7 +276,7 @@ function focusForm() {
 }
 
 function focusPerson(key) {
-	[...root.value?.querySelectorAll('[data-person]') ?? []].find(({ dataset }) => dataset.person === key)?.focus()
+	focusOn([...root.value?.querySelectorAll('[data-person]') ?? []].find(({ dataset }) => dataset.person === key))
 }
 
 function cancelNaming(key) {
@@ -275,11 +284,18 @@ function cancelNaming(key) {
 	focusPerson(key)
 }
 
+const me = currentPerson()
+const isMe = (person) => me !== null && isSamePerson(person, me)
+/** Once they have their voice, the list stays calm. If the server takes them for two, the form for a name still offers it. */
+const offersMe = computed(() => props.canBeMe && me !== null && !overview.value.people.some(isMe))
+const assignMe = (person) => assign(person, me.name, { id: me.userId })
+
 async function assign(person, name, user) {
 	namingKey.value = null
 	const wanted = { name, userId: user?.id ?? null }
 	const key = personKey(wanted)
 	if (key === person.key) return focusPerson(key)
+	const place = overview.value.people.indexOf(person)
 	const isJoined = overview.value.people.some(other => other.key === key)
 	const takeBack = props.namePerson(person.key, wanted)
 	if (!takeBack) {
@@ -289,7 +305,10 @@ async function assign(person, name, user) {
 	if (!isJoined) colorIndex.set(key, colorIndex.get(person.key))
 	refresh()
 	await nextTick()
-	focusPerson(key)
+	// On to the next voice without a name, also from the last one to the first
+	const { people } = overview.value
+	const next = [...people.slice(place + 1), ...people].find(({ name }) => isUnnamed(name))
+	focusPerson(next?.key ?? key)
 	const names = { old: person.name, name }
 	const plain = { escape: false, sanitize: false }
 	offerUndo(isJoined
@@ -297,6 +316,7 @@ async function assign(person, name, user) {
 		: t('scribe', '{old} is now {name}', names, undefined, plain), () => {
 		if (!takeBack()) tellError(t('scribe', 'The text has been changed since. Use undo in the text instead.'))
 		refresh()
+		if (document.activeElement?.closest('.toastify')) nextTick(() => focusPerson(person.key))
 	})
 }
 </script>
@@ -333,16 +353,32 @@ q::after {
 }
 .person {
 	display: grid;
-	grid-template-columns: 220px minmax(0, 1fr);
+	/* Room for "Person 12" and the button beside it. Always the same, so nothing moves when that goes. */
+	grid-template-columns: 264px minmax(0, 1fr);
 	align-items: center;
 	gap: 0 12px;
 	min-height: 36px;
 }
 .person--timed {
-	grid-template-columns: 220px 80px 120px minmax(0, 1fr);
+	grid-template-columns: 264px 80px 120px minmax(0, 1fr);
 }
-.person > :first-child {
+.person__who {
+	display: flex;
+	align-items: center;
+	gap: 4px;
 	min-width: 0;
+}
+.person__who > :first-child {
+	flex: 1;
+	min-width: 0;
+}
+.person__me {
+	flex: none;
+	min-height: 28px;
+	margin: 0;
+	padding: 2px 8px;
+	font-size: 13px;
+	white-space: nowrap;
 }
 .person__name {
 	display: flex;
@@ -448,12 +484,12 @@ q::after {
 .overview__axis {
 	display: flex;
 	justify-content: space-between;
-	margin-inline-start: 232px;
+	margin-inline-start: 276px;
 	color: var(--color-text-maxcontrast);
 	font-variant-numeric: tabular-nums;
 }
 .overview__axis--timed {
-	margin-inline-start: 456px;
+	margin-inline-start: 500px;
 }
 .overview__spoken {
 	/* Always the same height, so that nothing jumps while pointing */
@@ -482,6 +518,15 @@ q::after {
 	}
 	.overview__axis {
 		margin-inline-start: 0;
+	}
+}
+/* On a phone, the times would leave no room for the name beside the button */
+@media (max-width: 600px) {
+	.person--timed {
+		grid-template-columns: 80px minmax(0, 1fr);
+	}
+	.person--timed .person__who {
+		grid-column: 1 / -1;
 	}
 }
 </style>

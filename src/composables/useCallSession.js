@@ -16,10 +16,15 @@ import { createStallWatch } from '../talk/stallWatch.js'
 import { Provider, TALK_CAPTIONS } from '../utils/engineChoice.js'
 import { error, warn } from '../utils/logger.js'
 import { withoutFirstMarks } from '../utils/sections.js'
+import { limited } from '../utils/limited.js'
+import { storeDocument } from '../utils/storeDocument.js'
+import { tellError } from '../utils/tell.js'
 import { formatTimestamp } from '../utils/transcriptDocument.js'
+import { watchWait } from '../utils/lateStart.js'
 import { createCorrection } from '../utils/words.js'
 import { useAudioCapture } from './useAudioCapture.js'
 import { useLiveNotes } from './useLiveNotes.js'
+import { useLookAgain } from './useLookAgain.js'
 import { useSpeakers } from './useSpeakers.js'
 import { useTextEditor } from './useTextEditor.js'
 
@@ -27,6 +32,8 @@ const createDefaultSource = (provider, options) => provider === TALK_CAPTIONS
     ? createCaptionSource(options)
     : createSoundSource({ provider, ...options })
 
+/** So often the page looks into the file while somebody goes on typing */
+const MAX_LOOKS = 3
 /** Captions that come and go would cost more text than another source */
 const MAX_RETURNS = 3
 /** Nobody waits longer for the server before something ends */
@@ -48,6 +55,9 @@ const SILENCE_S = 0.5
 /** Talk is asked this often who somebody is, and not for ever: a telephone may have no name */
 const NAME_AGAIN_S = 10
 const MAX_NAME_ATTEMPTS = 6
+
+/** Whoever goes to another conversation does not wait longer, see TalkTab */
+const LEAVING_MS = 15_000
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -76,6 +86,8 @@ class Abandoned extends Error {}
 export function useCallSession({ user, files, wsUrl = '', words = [], createSource = createDefaultSource }) {
     const state = ref('idle')
     const problem = ref(null)
+    /** What people wait for before it begins: 'language-pack' or null */
+    const step = ref(null)
     const file = ref(null)
     const provider = ref(null)
     const switchedFrom = ref(null) // source that went silent
@@ -86,7 +98,11 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     const audience = ref(NOBODY) // who works on the notes as well
     const hasAudienceFailed = ref(false)
     const isHelping = ref(false) // somebody else writes down the call
-    const hasSaveFailed = ref(false) // the document is not stored as it is
+    /** The document is not stored as it is. Then it stays open after the end, because Text sends what is missing only from there. */
+    const hasSaveFailed = ref(false)
+    let saving = null
+    let storedText // as it stands in the file for certain, to notice what was removed since
+    const isKeptOpen = () => hasSaveFailed.value && editor.isEditorReady.value
 
     const editor = useTextEditor()
     const capture = useAudioCapture()
@@ -96,11 +112,13 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         inDocument: editor.inDocument,
         listNames: () => call.listPeople().map(({ name }) => name),
         // The running text of Whisper in the browser is half a sentence, and the rest takes seconds
-        listRunning: () => provider.value === Provider.TRANSFORMERS ? [] : [...liveTexts].map(([session, { text, start, at }]) => ({
-            name: identify(session).name, start, end: at, text: correct(text), isOver: now() - at > SILENCE_S,
+        listRunning: () => provider.value === Provider.TRANSFORMERS ? [] : [...liveTexts].map(([session, { text, start, end, at }]) => ({
+            name: identify(session).name, start, end, text: correct(text), isOver: now() - at > SILENCE_S,
         })),
         now: () => now(),
+        delay: () => delay(),
         ownName: user?.displayName ?? '',
+        aiKey: `scribe-notes-ai ${user?.uid}`,
         onNews: catchUp,
     })
 
@@ -119,6 +137,10 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     let startedAt = 0
     let attempt = 0
     let isMoving = false
+    let candidate = null // a source that is not ready yet
+    let abandon = () => {} // … and nobody waits for it any more
+    let waited = null // since the click
+    let startNow = () => {}
     let stopWaiting = () => {} // for the captions of Talk
     let returns = 0
     let returning = Promise.resolve() // never rejects
@@ -160,8 +182,12 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
 
     function begin(work) {
         if (isBusy.value) return underWay
+        // Nothing may take the place of the only version there is
+        if (isKeptOpen()) return saveAgain().then(isSaved => isSaved ? begin(work) : undefined)
         const current = ++attempt
         reset()
+        waited?.end()
+        waited = watchWait()
         state.value = 'connecting'
         // An attempt that was cancelled may still be cleaning up
         underWay = underWay.then(() => current === attempt ? work(current) : undefined)
@@ -206,6 +232,12 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
                 currentLanguage: room.liveTranscriptionLanguageId ?? '',
                 onSentence: write,
                 onLive: show,
+                onStep(is) {
+                    if (state.value === 'connecting') waited.waitForPack()
+                    step.value = is
+                },
+                canWait: () => state.value === 'connecting',
+                hasWhisper: () => waiting.includes(Provider.TRANSFORMERS),
             }
             await connectNext()
             checkStillWanted(current)
@@ -231,7 +263,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
             beganAt.value = startedAt
             file.value = document
             notes.open(document.fileId, { isEncrypted: isEncrypted() })
-            saveRecord({ userId: user.uid, room, file: document, startedAt })
+            saveRecord({ userId: user.uid, room, file: document, startedAt, language })
             announcement = createAnnouncement({ token: room.token, fileId: document.fileId, elapsed: now, onAlive: meet })
             setAudience(wanted)
         } catch (err) {
@@ -247,7 +279,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
                 return
             }
             error(`Could not start (${stage})`, err)
-            problem.value = stage
+            problem.value = (stage === 'engine' && err.problem) || stage
             state.value = 'failed'
             return
         }
@@ -294,11 +326,13 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     async function sendAway() {
         await stop()
         if (state.value !== 'done') return
+        closeDocument({ isForGood: true })
         reset()
         state.value = 'idle'
     }
 
     function run() {
+        waited.end()
         state.value = 'recording'
         const timer = setInterval(tick, 1000)
         stops.push(() => clearInterval(timer))
@@ -352,24 +386,50 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     /** Take the best source that answers. During the transcript it begins right away. */
     async function connectNext() {
         const current = attempt
-        let reason = new Error('There is no source of text')
+        let reason = null
         while (waiting.length) {
             const next = provider.value = waiting.shift()
-            const candidate = createSource(next, sourceOptions)
+            step.value = null
+            const own = candidate = createSource(next, sourceOptions)
+            // The captions have to be switched off again, which only works once they are on
+            const abandoned = next === TALK_CAPTIONS ? new Promise(() => {}) : new Promise((resolve, reject) => { abandon = () => reject(new Abandoned()) })
             try {
-                await candidate.connect()
-                if (current === attempt && state.value === 'recording') await candidate.begin()
+                await Promise.race([own.connect(), abandoned])
+                step.value = null
+                if (current === attempt && state.value === 'connecting') await waitForClick()
+                if (current === attempt && state.value === 'recording') await own.begin()
                 if (current !== attempt) throw new Abandoned()
-                follow(candidate)
+                follow(own)
                 return
             } catch (err) {
-                candidate.stop()
-                if (current !== attempt) throw err
+                own.stop()
+                if (current !== attempt || err instanceof Abandoned) throw err
                 warn(`${next} is not available`, err)
-                reason = err
+                // What tells people what to do counts more than what failed after it
+                if (!reason?.problem) reason = err
+            } finally {
+                if (candidate === own) candidate = null
             }
         }
-        throw reason
+        throw reason ?? new Error('There is no source of text')
+    }
+
+    /** After a long wait nothing begins, and nobody is told that it does, until somebody presses a button */
+    async function waitForClick() {
+        if (!waited.isTooLong()) return
+        step.value = 'confirm'
+        let timer
+        try {
+            await new Promise((resolve, reject) => {
+                startNow = resolve
+                abandon = () => reject(new Abandoned())
+                timer = setInterval(() => { if (!call.isActive()) abandon() }, 1000)
+            })
+        } finally {
+            clearInterval(timer)
+            step.value = null
+        }
+        waited.startOver()
     }
 
     /** From now on this source delivers the text */
@@ -481,16 +541,22 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         else delays.measure(now() - to)
     }
 
+    /** Seconds the text is behind. The captions do not tell, see createDelayWatch(): there both the running and the finished text have the time at which they arrive. */
+    const delay = () => source?.delay?.() ?? 0
+
     /** Several people may speak at the same time; the last one to say something is shown */
     function show({ session, text: spoken }) {
         const text = withoutFirstMarks(spoken)
         if (text) {
             heard()
             const before = liveTexts.get(session)
+            const isSame = before?.text === text
+            const start = before?.start ?? Math.max(0, now() - delay() - VOICE_AHEAD_S)
             liveTexts.set(session, {
                 text,
-                start: before?.start ?? Math.max(0, now() - VOICE_AHEAD_S),
-                at: before?.text === text ? before.at : now(),
+                start,
+                end: isSame ? before.end : Math.max(start, now() - delay()),
+                at: isSame ? before.at : now(), // when it arrived
                 change: ++changes,
             })
         } else liveTexts.delete(session)
@@ -555,11 +621,20 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         isAway ||= isLeaving
         if (state.value === 'connecting') {
             attempt++ // prepare() notices and cleans up
+            abandon()
             state.value = 'idle'
         } else if (state.value === 'recording') {
             underWay = finish()
+        } else if (isLeaving && isKeptOpen()) {
+            underWay = underWay.then(() => save()).then(closeDocument)
         }
         return underWay
+    }
+
+    /** Go on with Whisper instead of waiting for the language pack */
+    function useOther() {
+        waited?.startOver()
+        candidate?.skip?.()
     }
 
     async function finish() {
@@ -585,8 +660,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
                 editor.markEnd(endedAt)
             }
             await save()
-            // Others may go on editing; here nothing must keep the file locked
-            editor.destroyEditor()
+            closeDocument()
         }
         // The list of transcripts asks the server right after this
         const told = isEmpty ? null : announcement?.finish().catch(err => warn('Others may not see that the transcript is finished', err))
@@ -595,15 +669,44 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         state.value = 'done'
     }
 
-    async function save() {
-        try {
-            await editor.save()
-            hasSaveFailed.value = false
-        } catch (err) {
-            warn('Could not save the last change', err)
-            hasSaveFailed.value = true
+    /** The same as in useSession: only the file tells whether something is stored. Once more if somebody has changed something meanwhile. */
+    async function storeAll(pauses) {
+        for (let left = MAX_LOOKS; ; left--) {
+            const result = await storeDocument({ editor, files, getFile: () => file.value, isShown: () => editor.isEditorReady.value, getBefore: () => storedText, isForeign: isHelping.value || !file.value.path, pauses })
+            if (result.now) storedText = result.now.text
+            const doc = editor.inDocument(({ state }) => state.doc)
+            if (left <= 1 || !result.now?.doc || !doc || doc.eq(result.now.doc)) return result
         }
     }
+    async function save(pauses) {
+        const storing = storeAll(pauses)
+        // The next conversation waits for this one
+        const { isThere } = await (isAway ? limited(storing, LEAVING_MS).catch(() => ({ isThere: false })) : storing)
+        hasSaveFailed.value = !isThere
+    }
+
+    /**
+     * Others may go on editing, and here nothing must keep the file locked. Unless something stands only here.
+     *
+     * @param {boolean} options.isForGood nobody can come back to it, so it is closed in any case
+     */
+    function closeDocument({ isForGood = isAway } = {}) {
+        if (hasSaveFailed.value && !isForGood) return
+        // Nobody sees the warning any more
+        if (hasSaveFailed.value) tellError(t('scribe', 'The transcript “{title}” could not be saved completely.', { title: file.value.title }, undefined, { escape: false, sanitize: false }))
+        editor.destroyEditor()
+    }
+
+    /** One try at a time, whoever asks for it. @returns {Promise<boolean>} whether everything is stored now */
+    function saveAgain(pauses) {
+        saving ??= (underWay = underWay.then(async () => {
+            if (!isKeptOpen()) return
+            await save(pauses)
+            closeDocument()
+        })).finally(() => { saving = null })
+        return saving.then(() => !hasSaveFailed.value)
+    }
+    useLookAgain(() => hasSaveFailed.value && state.value === 'done', () => saveAgain([0]))
 
     /** Without those who share their name with somebody else in the call: the name does not tell which account it was */
     function listDistinct() {
@@ -667,7 +770,10 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
             const { fileId, title } = file.value
             let isOpen = false
             try {
-                await editor.initEditor({ fileId, container: place, title, isExisting: true })
+                if (!isKeptOpen()) {
+                    await editor.initEditor({ fileId, container: place, title, isExisting: true })
+                    storedText = editor.getWords()
+                }
                 notes.look()
                 notes.hear()
                 if (change) await untilEditable()
@@ -679,7 +785,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
             const changing = change?.()
             if (waitMs) await Promise.race([changing, sleep(waitMs)])
             if (change && isOpen) await save()
-            editor.destroyEditor()
+            if (isOpen) closeDocument()
             await Promise.race([changing, sleep(PATIENCE_MS)])
         })
         return underWay
@@ -714,7 +820,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
 
     /** Nobody has to wait until something is stored, so the browser asks whoever closes the page too early */
     function warnBeforeLeaving(event) {
-        if (changing || state.value === 'finishing') event.preventDefault()
+        if (changing || state.value === 'finishing' || isKeptOpen()) event.preventDefault()
     }
     window.addEventListener('beforeunload', warnBeforeLeaving)
 
@@ -769,6 +875,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         isSilent.value = false
         isHelping.value = false
         hasSaveFailed.value = false
+        storedText = undefined
         audience.value = invited = NOBODY
         hasAudienceFailed.value = false
         seconds.value = 0
@@ -780,6 +887,8 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     }
 
     onScopeDispose(() => {
+        // Whatever is still on its way closes the document behind it
+        isAway = true
         attempt++
         news++
         letGo()
@@ -789,9 +898,12 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     })
 
     return {
-        notes, state, problem, file, provider, switchedFrom, isSilent, isBusy, time, live,
+        notes, state, problem, step, file, provider, switchedFrom, isSilent, isBusy, time, live,
         audience, hasAudienceFailed, setAudience, isHelping, hasSaveFailed, seconds, startedAt: beganAt,
-        start, join, stop, restore, amend, accept, readRest, handOver,
+        start, join, stop, useOther, startNow: () => startNow(), restore, amend, accept, readRest, handOver,
+        saveAgain: () => saveAgain(),
+        /** While something is not stored: all of it, to copy */
+        getText: editor.getContent,
         /** After the end: see what others have changed since then */
         reread: () => reopen(),
     }

@@ -189,13 +189,13 @@ class ModelController extends Controller {
 		// Get parameters from query string
 		$id = $this->request->getParam('id');
 		$filename = $this->request->getParam('filename');
-		if (empty($id) || str_contains($id, '..') || str_contains($id, "\0")) {
-			throw new \InvalidArgumentException('Invalid model ID');
+		if (!is_string($id) || $id === '' || str_contains($id, '..') || str_contains($id, "\0")) {
+			return new DataResponse(['error' => 'Invalid model ID'], 400);
 		}
 
 		// Validate filename (prevent null bytes and path traversal)
-		if (empty($filename) || str_contains($filename, '..') || str_contains($filename, "\0")) {
-			throw new \InvalidArgumentException('Invalid filename');
+		if (!is_string($filename) || $filename === '' || str_contains($filename, '..') || str_contains($filename, "\0")) {
+			return new DataResponse(['error' => 'Invalid filename'], 400);
 		}
 
 		try {
@@ -218,7 +218,7 @@ class ModelController extends Controller {
 				'error' => $e->getMessage(),
 			]);
 
-			throw $e;
+			return new DataResponse(['error' => 'Invalid file request'], 400);
 		} catch (\RuntimeException $e) {
 			$this->logger->warning('[Scribe] Model file not available', [
 				'modelId' => $id,

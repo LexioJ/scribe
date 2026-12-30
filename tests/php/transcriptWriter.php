@@ -38,6 +38,38 @@ check('voices if nobody was chosen', ['Person 1', 'Person 2', 'Person 1'], $name
 check('text without a voice stays with the last one', ['Person 1', 'Person 2', 'Person 2'], $names($w->assignNames([$seg(0, 1, 'a', 'X'), $seg(1, 2, 'b', 'Y'), $seg(2, 3, 'c')], [], $voice)));
 check('a single yes is no person', ['Person 1', 'Person 1', 'Person 2'], $names($w->assignNames([$seg(0, 90, 'a', 'X'), $seg(90, 91, 'Ja.', 'Z'), $seg(91, 99, 'b', 'Y')], [], $voice)));
 check('one voice keeps the name', ['@Anna'], $names($w->assignNames([$two[0]], [['from' => 0, 'name' => '@Anna']], $voice)));
+// People who are added, and how far somebody has clicked along
+$talk = []; // eight minutes, every ten seconds the next of three voices
+foreach (range(0, 47) as $i) $talk[] = $seg($i * 10, $i * 10 + 9, 'Text.', 'V' . $i % 3);
+$who = ['@Anna', 'Ben', 'Eva'];
+$turn = fn (float $from, string $name, string $kind): array => compact('from', 'name', 'kind');
+$added = [$turn(0, '@Anna', 'added'), $turn(3, 'Ben', 'added'), $turn(6, 'Eva', 'added')];
+$clicks = fn (int $until, int $every = 0): array => array_values(array_filter(array_map(fn (int $i): ?array => $i < $until && (!$every || $i % $every) ? $turn($i * 10 + 1.5, $who[$i % 3], 'clicked') : null, range(0, 47))));
+$voicesOnly = array_map(fn (int $i): string => 'Person ' . ($i % 3 + 1), range(0, 47));
+check('who is only added does not speak', $voicesOnly, $names($w->assignNames($talk, $added, $voice)));
+check('… also if somebody goes back to themselves', $voicesOnly, $names($w->assignNames($talk, [...$added, $turn(9, '@Anna', 'clicked')], $voice)));
+check('somebody has clicked along, late', array_map(fn (int $i): string => $who[$i % 3], range(1, 47)), array_slice($names($w->assignNames($talk, [...$added, ...$clicks(48)], $voice)), 1));
+check('… and has forgotten every sixth', 0, count(array_filter($names($w->assignNames($talk, [...$added, ...$clicks(48, 6)], $voice)), fn (string $name): bool => str_starts_with($name, 'Person'))));
+check('… or has stopped after two minutes', $voicesOnly, $names($w->assignNames($talk, [...$added, ...$clicks(12)], $voice)));
+check('… or in the middle', $voicesOnly, $names($w->assignNames($talk, [...$added, ...$clicks(24)], $voice)));
+check('the service hears one voice: the names stay', ['Eva'], array_values(array_unique($names($w->assignNames(array_map(fn (array $s): array => [...$s, 'speaker' => 'V0'], array_slice($talk, 1)), $added, $voice)))));
+$given = $names($w->assignNames($talk, [...$added, $turn(9, '@Anna', 'clicked'), $turn(20, 'Eva', 'given'), $turn(30, '@Anna', 'clicked')], $voice));
+// Five people, and the service mixes two voices among all of them
+$five = ['@Anna', 'Ben', 'Eva', 'Cem', 'Dora'];
+$mixed = array_map(fn (int $i): array => $seg($i * 10, $i * 10 + 9, 'Text.', 'V' . (int)($i % 7 < 3)), range(0, 59));
+$addedFive = array_map(fn (int $i): array => $turn($i / 2, $five[$i], 'added'), range(0, 4));
+// Seven clicks are less than half of the changes, so only the number of people counts
+$clicksFor = fn (int $people, int $every = 50): array => array_map(fn (int $i): array => $turn($i * $every + 1.5, $five[$i % $people], 'clicked'), range(0, 6));
+$hasVoices = fn (array $turns): bool => str_starts_with($names($w->assignNames($mixed, $turns, $voice))[0], 'Person');
+check('clicked for twice as many people as there are voices: the names stay', false, $hasVoices([...$addedFive, ...$clicksFor(4)]));
+check('… not if somebody has stopped clicking before the middle', true, $hasVoices([...$addedFive, ...$clicksFor(5, 10)]));
+check('… not for fewer, also if more were added', true, $hasVoices([...$addedFive, ...$clicksFor(3)]));
+check('… and whoever was clicked while nobody said anything does not count', true, $hasVoices([...$addedFive, ...$clicksFor(3), $turn(50.5, 'Cem', 'clicked')]));
+check('a section given by hand keeps its name, and nobody guesses the rest of that voice', ['Person 1', 'Person 2', 'Eva', 'Person 1', 'Person 2', 'Person 3'], array_slice($given, 0, 6));
+$two = array_map(fn (int $i): array => $seg($i * 5, $i * 5 + 4.7, 'Text.', $i < 60 ? 'A' : 'B'), range(0, 119));
+check('two people with one change of five minutes each', ['@Anna', 'Ben'], array_values(array_unique($names($w->assignNames($two, [$turn(0, '@Anna', 'added'), $turn(20, 'Ben', 'added'), $turn(22, '@Anna', 'clicked'), $turn(302, 'Ben', 'clicked')], $voice)))));
+check('what a server has heard during the recording counts', ['Person 1', 'Ben'], array_slice($names($w->assignNames($talk, [$turn(0, 'Person 1', 'heard'), $turn(10, 'Ben', 'heard')], $voice)), 0, 2));
+$two = [$seg(0, 4, 'Guten Morgen zusammen.', 'x'), $seg(5, 6, 'Hallo Anna.', 'y'), $seg(6, 9, 'Fangen wir an.', 'x')];
 check('nobody at all', ['Person 1'], $names($w->assignNames([$seg(0, 1, 'Hallo')], [], $voice)));
 
 $word = fn (float $start, float $end, string $word): array => compact('start', 'end', 'word');
@@ -47,6 +79,50 @@ check('voices named only per segment', [$seg(0.0, 1.0, 'Wer macht das?', 'S0'), 
 
 check('word with a hyphen', 'Ein Spoiler-Alarm - ja.', $w->parseResponse(['segments' => [], 'words' => [
     $word(0, 0.1, 'Ein'), $word(0.1, 0.4, 'Spoiler'), $word(2.4, 2.8, '-Alarm'), $word(2.8, 2.9, '-'), $word(2.9, 3, 'ja.')]])[0]['text']);
+// A real answer of a Whisper server (invented text, artificial voice): it has cut the spaces from the words, but the text of the segments has them
+$told = 'Der Umbau kostet 48.000 Euro, dazu kommen 1.250,50 Euro. Wir treffen uns um 9.30 Uhr, nicht um 9, und um 20:30 Uhr. Es sind 3,5 Prozent. Das steht in § 5. 12 Leute schicken die E-Mail. Es waren 15% mehr als 2025. 30 Plätze sind frei. Ruf 0664 123 an.';
+$cut = explode('|', 'Der|Umbau|kostet|48|.000|Euro,|dazu|kommen|1|.250|,50|Euro.|Wir|treffen|uns|um|9|.30|Uhr,|nicht|um|9,|und|um|20|:30|Uhr.|Es|sind|3|,5|Prozent.|Das|steht|in|§|5.|12|Leute|schicken|die|E|-Mail.|Es|waren|15|%|mehr|als|2025.|30|Plätze|sind|frei.|Ruf|0664|123|an.');
+$timed = fn (array $words): array => array_map(fn (string $text, int $i): array => ['word' => $text, 'start' => $i * 0.3, 'end' => $i * 0.3 + 0.3], $words, array_keys($words));
+$read = fn (array $words, string ...$texts): string => implode(' ', array_column($w->parseResponse(['words' => $timed($words), 'segments' => array_map(fn (string $text): array => ['start' => 0, 'end' => 99, 'text' => $text], $texts)]), 'text'));
+check('numbers are whole, as in the text of the segments', $told, $read($cut, $told));
+check('… also without that text, only not certain signs keep their space', str_replace('15%', '15 %', $told), $read($cut));
+check('… and in several segments', $told, $read($cut, ' Der Umbau kostet 48.000 Euro, dazu kommen 1.250,50 Euro.', ...array_map(fn ($text) => " $text", array_slice(preg_split('/(?<=Euro\.) |(?<=Uhr\.) /', $told), 1))));
+check('… and if the words keep their spaces', $told, $read(array_map(fn (string $text): string => preg_match('/^[.,:%-]/', $text) ? $text : " $text", $cut)));
+foreach ([
+    ['It costs $1,250.00, and we don\'t meet at 9:30.', 'It|costs|$1|,250|.00,|and|we|don|\'t|meet|at|9|:30.'],
+    ['Um 9, dann um 3. Das z.B. geht.', 'Um|9|,|dann|um|3|.|Das|z|.B.|geht.'],
+    ['Punkt 1. 2. und 3. sind offen.', 'Punkt|1.|2.|und|3.|sind|offen.'],
+    ['Es hat -5 Grad, mit .NET und "so" (ja) – nein.', 'Es|hat|-5|Grad,|mit|.NET|und|"so"|(ja)|–|nein.'],
+    ['Peter und/oder R&D, 80 km/h.', 'Peter|und|/oder|R|&D,|80|km|/h.'],
+] as [$text, $words]) {
+    check("as in the text: $text", $text, $read(explode('|', $words), $text));
+}
+foreach ([
+    ['It costs $1,250.00, and we don\'t meet at 9:30.', 'It|costs|$1|,250|.00,|and|we|don|\'t|meet|at|9|:30.'],
+    ['Um 9, dann um 3. Punkt 1. 2. und 3. sind offen.', 'Um|9|,|dann|um|3|.|Punkt|1.|2.|und|3.|sind|offen.'],
+    ['Es waren 2025. 30 Leute mit .NET – nein.', 'Es|waren|2025.|30|Leute|mit|.NET|–|nein.'],
+] as [$text, $words]) {
+    check("without a text: $text", $text, $read(explode('|', $words)));
+}
+check('a text without some of the words', 'Also 48.000 Euro und 9.30 Uhr.', $read(explode('|', 'Also|48|.000|Euro|und|9|.30|Uhr.'), '48.000 Euro 9.30 Uhr.'));
+check('a border between two segments does not tell', '48.000 Euro. – Ja.', $read(explode('|', '48|.000|Euro.|–|Ja.'), '48', '.000 Euro.', '– Ja.'));
+check('a text the server has built from the words says nothing about them', str_replace('15%', '15 %', $told), $read($cut, implode(' ', $cut)));
+check('… also in several segments', '48.000 Euro. Die E-Mail um 9.30 Uhr.', $read(explode('|', '48|.000|Euro.|Die|E|-Mail|um|9|.30|Uhr.'), '48 .000 Euro.', '', 'Die E -Mail um 9 .30 Uhr.'));
+check('… but a real one does', 'Es hat -5 Grad, die E-Mail kam.', $read(explode('|', 'Es|hat|-5|Grad,|die|E|-Mail|kam.'), 'Es hat -5 Grad, die E-Mail kam.'));
+check('a minus keeps its space', 'Es hat -5 Grad.', $read(explode('|', 'Es|hat|-5|Grad.'), 'Es hat -5 Grad.'));
+check('a word that has its own space keeps it at a border', 'Es hat -5 Grad.', $read(['Es', ' hat', ' -5', ' Grad.'], 'Es hat', '-5 Grad.'));
+$gap = $w->parseResponse(['segments' => [['start' => 0, 'end' => 0.3, 'text' => ' Ja.', 'speaker' => 'a'], ['start' => 0.3, 'end' => 0.3, 'text' => ' ', 'speaker' => 'a'], ['start' => 0.3, 'end' => 2, 'text' => ' - Nein.', 'speaker' => 'b']], 'words' => $timed([' Ja.', ' -', ' Nein.'])]);
+check('an empty segment between two people changes nothing', ['Ja.', '- Nein.'], array_column($gap, 'text'));
+$gap = $w->parseResponse(['segments' => [['start' => 0, 'end' => 0.3, 'text' => ' Ja.', 'speaker' => 'a'], ['start' => 0.3, 'end' => 0.3, 'text' => ' ', 'speaker' => 'a'], ['start' => 0.3, 'end' => 2, 'text' => '- Nein.', 'speaker' => 'b']], 'words' => $timed([' Ja.', '-', ' Nein.'])]);
+check('… also if the first word has lost its space there', ['Ja.', '- Nein.'], array_column($gap, 'text'));
+check('words without punctuation stay apart', 'um 9 30 Uhr', $read(explode('|', 'um|9|30|Uhr'), 'Um 9:30 Uhr.'));
+$voices = $w->parseResponse(['segments' => [['start' => 0, 'end' => 0.6, 'text' => 'Ja.', 'speaker' => 'a'], ['start' => 0.6, 'end' => 2, 'text' => '- Nein.', 'speaker' => 'b']], 'words' => $timed([' Ja', '.', '-', ' Nein.'])]);
+check('nothing goes over to somebody else at a border', ['Ja.', '- Nein.'], array_column($voices, 'text'));
+$long = $timed(array_merge(...array_fill(0, 600, $cut)));
+$begun = microtime(true);
+$w->parseResponse(['words' => $long, 'segments' => array_fill(0, 600, ['start' => 0, 'end' => 9999, 'text' => $told])]);
+check('hours of speech take a moment', true, microtime(true) - $begun < 2);
+
 check('repeated within a moment', [$seg(0.0, 1.5, 'Ja, das klingt gut.')], $w->parseResponse(['segments' => [
     ['start' => 0, 'end' => 1.5, 'text' => 'Ja, das klingt gut.'], ['start' => 1.5, 'end' => 1.6, 'text' => 'Ja, das klingt gut.'], ['start' => 1.6, 'end' => 1.6, 'text' => 'Ja, das klingt gut.']]]));
 check('really said twice', 2, count($w->parseResponse(['segments' => [['start' => 0, 'end' => 1, 'text' => 'Ja, genau.'], ['start' => 1, 'end' => 1.8, 'text' => 'Ja, genau.']]])));
@@ -66,6 +142,13 @@ check('new section after silence', 2, substr_count($w->write([$n(0, 1, 'Das ist 
 check('short start waits', 1, substr_count($w->write([$n(0, 1, 'Ja.'), $n(8, 9, 'Weiter geht es.')], true), '**A**'));
 $long = array_map(fn (int $i): array => $n($i, $i + 1, str_repeat('Wort ', 20) . 'Ende.'), range(0, 11));
 check('long speech gets paragraphs', true, substr_count($w->write($long, true), "\n\n") >= 2);
+// The same cases as in tests/js/sections.test.js
+foreach (json_decode(file_get_contents(__DIR__ . '/../sections.json'), true) as $case) {
+    preg_match_all('/^\*\*A\*\* \*\((.+?) - (.+?)\)\*\n\n(.+?)(?=\n\n\*\*A\*\*|\z)/ms', $w->write(array_map(fn (array $piece): array => $n(...$piece), $case['segments']), true), $found, PREG_SET_ORDER);
+    $at = fn (string $time): int => (int)strtotime("1970-01-01 $time UTC");
+    check('long sections: ' . $case['name'], $case['sections'], array_map(fn (array $m): array => [$at($m[1]), $at($m[2]), str_replace("\n\n", ' ', stripslashes($m[3]))], $found));
+}
+check('a dictation keeps its paragraphs', $w->write($long, false), implode("\n\n", array_map(fn (array $m): string => $m[0], [[implode(' ', array_column(array_slice($long, 0, 6), 'text'))], [implode(' ', array_column(array_slice($long, 6), 'text'))]])));
 check('no markup from the server', '\\[x\\](http://a) \\<b\\> \\*\\*', $w->write([$n(0, 1, '[x](http://a) <b> **')], false));
 check('no list', '1\\. Punkt', $w->write([$n(0, 1, '1. Punkt')], false));
 
@@ -84,5 +167,64 @@ check('a change above does not count', $w->hashBody($long, 2), $w->hashBody(str_
 check('a change below does', false, $w->hashBody($long, 2) === $w->hashBody($long . "\nNotiz\n", 2));
 check('more paragraphs than there are', $doc . "Neu.\n", $w->replaceBody($doc . "alt\n", 'Neu.', 5));
 check('split loses nothing', $doc . $text, implode('', $w->split($doc . $text)));
+
+// What was written down stands above what was said, and is no part of it
+$overview = "## Überblick\n\n**Beschlüsse**\n\n* Fest im Stadtpark *(00:00:02)*\n* Miete 850 Euro\n\n  mit Kaution\n\n**Aufgaben**\n\n- [ ] Ben: Stadt anrufen (bis Mi., 30. Dez. 2026) *(00:00:07)*\n\n";
+$old = "**@Anna** *(00:00:00 - 00:00:02)*\n\nalter Text\n";
+check('the overview is not replaced', $doc . $overview . "$text\n", $w->replaceBody($doc . $overview . $old, $text, 0, true));
+check('an entry is no change, whenever it is made', 1, count(array_unique([
+    $w->hashBody($doc . $old, 0, true), $w->hashBody($doc . $overview . $old, 0, true), $w->hashBody($doc . str_replace('Ben:', 'Paul:', $overview) . $old, 0, true)])));
+check('… also if only one person speaks', $doc . $overview . "**Anna** *(00:00:00 - 00:00:09)*\n\nAlles von mir.\n", $w->replaceBody($doc . $overview . "**Anna** *(00:00:00 - 00:00:02)*\n\nalles\n", "**Anna** *(00:00:00 - 00:00:09)*\n\nAlles von mir.", 0, true));
+check('nothing was recognized live, but something written down', $doc . $overview . "$text\n", $w->replaceBody($doc . $overview, $text, 0, true));
+check('… and the entry is no text', $w->hashBody($doc, 0, true), $w->hashBody($doc . $overview, 0, true));
+check('… but what somebody has typed below is', false, $w->hashBody($doc . $overview, 0, true) === $w->hashBody($doc . $overview . "Eigener Text\n", 0, true));
+// What people write themselves into the overview is more important than a tidy document
+$task = "**Aufgaben**\n\n* [ ] Ben: Stadt anrufen *(00:00:07)*\n\n";
+foreach (['a remark between two lists' => "## Überblick\n\n**Beschlüsse**\n\n* Fest im Park *(00:00:02)*\n\nBitte prüfen!\n\n$task", 'a heading above it' => "## Tagesordnung\n\n## Überblick\n\n$task", 'a heading in it' => "## Überblick\n\n### Budget\n\n$task"] as $name => $own) {
+    check("nothing was recognized live: $name stays, with everything below", $doc . $own . "$text\n", $w->replaceBody($doc . $own, $text, 0, true));
+    check('… and is noticed', true, $w->hasOwnText($doc . $own));
+}
+check('an ordinary overview is no text of their own', [false, false, false], [$w->hasOwnText($doc . $overview), $w->hasOwnText($doc), $w->hasOwnText($doc . $overview . $old)]);
+$entries = "## Überblick\n\n**Notizen**\n\n" . str_repeat("* Eintrag mit etwas mehr Text *(00:00:02)*\n", 5000) . "\n";
+check('however long it is', "$text\n", $w->split($doc . $entries . "$text\n", true)[1]);
+check('… also without any text', "Eigener Text\n", trim($w->split($doc . $entries . "Eigener Text\n", true)[1]) . "\n");
+// A helper has written down the first entry before the first section had reached them: it stands below that section
+$second = "**Ben** *(00:00:05 - 00:00:09)*\n\nIch rufe an.\n";
+$late = $doc . $old . "\n" . $overview . $second;
+check('an overview between two sections goes above them and is not lost', $doc . $overview . "$text\n", $w->replaceBody($late, $text, 0, true));
+check('… it is no text', $w->hashBody($doc . $old . "\n" . $second, 0, true), $w->hashBody($late, 0, true));
+check('… also at the end', $doc . $overview . "$text\n", $w->replaceBody($doc . $old . "\n" . $overview, $text, 0, true));
+$kind = "**Aufgaben**\n\n- [ ] Ben: Stadt anrufen *(00:00:07)*\n\n";
+check('… or only a kind of it', $doc . $overview . $kind . "$text\n", $w->replaceBody($doc . $overview . $old . "\n" . $kind . $second, $text, 0, true));
+check('… also without a time, if there is an overview', $doc . $overview . "**Notizen**\n\n* Selbst getippt\n\n$text\n", $w->replaceBody($doc . $overview . $old . "\n**Notizen**\n\n* Selbst getippt\n\n" . $second, $text, 0, true));
+foreach (['a heading with text' => "## Überblick\n\nAlles gut.\n\n", 'notes in bold' => "**Notizen**\n\n* Milch kaufen\n\n", 'another heading' => "## Notizen\n\n* Milch *(00:00:07)*\n\n"] as $name => $own) {
+    check("what people write themselves stays in the text: $name", $w->hashBody($doc . $old . "\n" . $own . $second, 0, true) !== $w->hashBody($doc . $old . "\n" . $second, 0, true), true);
+}
+$written = file_get_contents(__DIR__ . '/../../src/utils/noteKinds.js');
+preg_match('/WRITTEN = \{.*?\n\}/s', $written, $titles);
+preg_match_all("/'([^']+)'/", $titles[0], $titles);
+check('it knows every heading the page may write', [], array_values(array_filter($titles[1], fn (string $title): bool => !preg_match((new ReflectionClassConstant(TranscriptWriter::class, 'KIND'))->getValue(), "**$title**") && !preg_match((new ReflectionClassConstant(TranscriptWriter::class, 'OVERVIEW'))->getValue(), "## $title"))));
+check('a dictation with a heading and a list has no overview', $doc . "Neu.\n", $w->replaceBody($doc . "## Einkauf\n\n* Milch\n* Brot\n", 'Neu.'));
+// Behind the time stands what everybody has to know who reads it
+$remark = "# Titel\n\n*Scribe - 28.12.2026, 08:30:37 – 09:15:02 · Nur das Mikrofon wurde aufgenommen, nicht der Videoanruf*\n\n---\n\n";
+check('a remark stays above the better text', $remark . "$text\n", $w->replaceBody($remark . $old, $text, 0, true));
+check('… in a dictation as well', $remark . "Neu.\n", $w->replaceBody($remark . "alt eins\n\nalt zwei\n", 'Neu.'));
+check('… also if nothing was recognized live', [$remark . "$text\n", false], [$w->replaceBody($remark, $text, 0, true), $w->hasOwnText($remark)]);
+// Behind the end of the sound: real answers of large-v3-turbo for a dictation of 104.5 s
+$last = $seg(102.4, 103.46, 'Das war es fürs Erste.');
+$end = fn (array $segments, float $duration = 104.5): array => array_map(fn (array $s): array => [$s['text'], $s['end']], $w->endWithSound($segments, $duration));
+check('the last sentence once more, until 2:11, goes', [[$last['text'], 103.46]], $end([$last, $seg(103.46, 131.06, 'Das war es fürs Erste.')]));
+check('… also if only its last word comes back', [[$last['text'], 103.46]], $end([$last, $seg(103.44, 127.32, 'Erste.')]));
+check('what begins behind the end nobody has said', [[$last['text'], 103.46]], $end([$last, $seg(104.84, 104.92, 'Vielen Dank.'), $seg(110.0, 112.0, 'Untertitel.')]));
+check('in case of doubt text stays: a little behind the end, or said twice', [['Danke.', 104.0], ['Danke.', 104.5], ['Baba.', 104.7]],
+    $end([$seg(103.5, 104.0, 'Danke.'), $seg(104.1, 105.2, 'Danke.'), $seg(104.7, 104.9, 'Baba.')]));
+check('… another sentence, or another voice, with an end that cannot be', [['Danke.', 103.0], ['Danke.', 104.5], ['Bis morgen.', 104.5]],
+    $end([$seg(102.0, 103.0, 'Danke.', 'A'), $seg(103.2, 120.0, 'Danke.', 'B'), $seg(104.0, 130.0, 'Bis morgen.', 'B')]));
+check('… a word that only ends like the one before', [['Das war der Anfang.', 103.0], ['Fang.', 104.5]], $end([$seg(102.0, 103.0, 'Das war der Anfang.'), $seg(103.2, 120.0, 'Fang.')]));
+$warnings = [];
+set_error_handler(function (int $level, string $message) use (&$warnings): bool { $warnings[] = $message; return true; });
+check('nothing but what lies behind the end: nothing stays, and nothing is written into the log', [[], []], [$end([$seg(110.0, 112.0, 'Vielen Dank.')]), $warnings]);
+restore_error_handler();
+check('nothing changes within the sound', [['Ja.', 3.0], ['Ja.', 9.0]], $end([$seg(1.0, 3.0, 'Ja.'), $seg(4.0, 9.0, 'Ja.')]));
 echo $failed ? "\n$failed failed\n" : "\nall good\n";
 exit($failed ? 1 : 0);

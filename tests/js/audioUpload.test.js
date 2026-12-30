@@ -38,7 +38,45 @@ describe('audio upload', () => {
         await vi.runAllTimersAsync()
         expect(await done).toBe(true)
         expect(sent()).toEqual([[0, 'one'], [1, 'two'], [2, 'rest']])
-        expect(axios.post).toHaveBeenLastCalledWith('/apps/scribe/api/recordings/3/finish', { ...details, chunks: 3 })
+        expect(axios.post).toHaveBeenLastCalledWith('/apps/scribe/api/recordings/3/finish', { ...details, chunks: 3, duration: expect.any(Number) })
+    })
+
+    it('says how long the sound is, without pauses: the server drops text behind its end', async () => {
+        const upload = startAudioUpload({})
+        recorder.pause = () => { recorder.state = 'paused' }
+        recorder.resume = () => { recorder.state = 'recording' }
+        await vi.advanceTimersByTimeAsync(20_000)
+        upload.pause()
+        upload.pause()
+        await vi.advanceTimersByTimeAsync(60_000)
+        upload.resume()
+        await vi.advanceTimersByTimeAsync(5_000)
+        const done = upload.finish(details)
+        await vi.runAllTimersAsync()
+        await done
+        expect(axios.post.mock.calls.at(-1)[1].duration).toBeCloseTo(25)
+
+        // Finished in the middle of a pause
+        const other = startAudioUpload({})
+        recorder.pause = () => { recorder.state = 'paused' }
+        await vi.advanceTimersByTimeAsync(3_000)
+        other.pause()
+        await vi.advanceTimersByTimeAsync(9_000)
+        other.finish(details)
+        await vi.runAllTimersAsync()
+        expect(axios.post.mock.calls.at(-1)[1].duration).toBeCloseTo(3)
+    })
+
+    it('knows whether the browser has ended the recorder by itself, because then the rest is missing', async () => {
+        const upload = startAudioUpload({})
+        upload.stop()
+        await vi.runAllTimersAsync()
+        expect(upload.hasEndedEarly()).toBe(false)
+        const broken = startAudioUpload({})
+        recorder.stop()
+        await vi.runAllTimersAsync()
+        broken.stop()
+        expect(broken.hasEndedEarly()).toBe(true)
     })
 
     it('repeats a piece after a short network failure', async () => {
@@ -71,5 +109,22 @@ describe('audio upload', () => {
         await cancelled
         expect(axios.delete).toHaveBeenCalledTimes(1)
         expect(sent()).toHaveLength(1)
+    })
+
+    it('waits while Nextcloud is being updated: every piece arrives, also if the recording ends meanwhile', async () => {
+        const isAway = () => Date.now() - began < 13_000
+        const began = Date.now()
+        const refuse = () => Promise.reject(Object.assign(new Error('update'), { response: { status: 503 } }))
+        const [post, put] = [axios.post.getMockImplementation(), async () => ({})]
+        axios.post.mockImplementation((...args) => isAway() ? refuse() : post(...args))
+        axios.put.mockImplementation((...args) => isAway() ? refuse() : put(...args))
+        const upload = startAudioUpload({})
+        recorder.say('one')
+        await vi.advanceTimersByTimeAsync(3000)
+        const done = upload.finish(details)
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(await done).toBe(true)
+        expect(sent()).toEqual([[0, 'one'], [1, 'rest']])
+        expect(axios.delete).not.toHaveBeenCalled()
     })
 })

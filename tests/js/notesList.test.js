@@ -69,12 +69,12 @@ const chooseKind = async (name) => { [...root.querySelectorAll('form fieldset la
 const fill = async (label, value) => { field(label).value = value; field(label).dispatchEvent(new Event('input')); await nextTick() }
 /** As somebody does it: open the field, then click the name */
 const choosePerson = async (name) => {
-    root.querySelector('.person-field__button').click()
+    root.querySelector('.person-field input').click()
     await nextTick()
-    ;[...root.querySelectorAll('.person-form li button')].find(b => b.textContent.includes(name)).click()
+    ;[...root.querySelectorAll('.person-field [role=option]')].find(option => option.textContent.includes(name)).click()
     await nextTick()
 }
-const person = () => root.querySelector('.person-field__button').textContent.trim()
+const person = () => root.querySelector('.person-field input').value
 const submit = async () => { root.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true })); await nextTick() }
 
 beforeEach(() => show())
@@ -291,7 +291,7 @@ describe('somebody corrects a note', () => {
         amend = vi.fn(async () => { await replace(START, task); return true })
         await press('Change: Start im März')
         await chooseKind('Task')
-        expect(person()).toBe('Choose a person') // the text of the call is not at hand any more
+        expect(person()).toBe('') // the text of the call is not at hand any more
         await choosePerson('Jonas Wolf')
         await fill('Task', 'Start vorbereiten')
         await submit()
@@ -625,7 +625,7 @@ describe('something is missing', () => {
         expect(events).toEqual(['edit'])
         expect(document.activeElement).toBe(field('Task'))
         expect(field('Task').value).toBe('')
-        expect(person()).toBe('Choose a person')
+        expect(person()).toBe('')
         expect(button('Remove')).toBeUndefined()
         expect(button('Decision')).toBeUndefined() // one after the other
         await fill('Task', 'die Einladung verschicken')

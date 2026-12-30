@@ -1,9 +1,10 @@
 <template>
     <div ref="root" class="notes">
         <p class="hidden-visually" role="status">{{ announcement }}</p>
-        <div ref="list" class="notes__list" tabindex="-1" :aria-label="t('scribe', 'Overview')" @pointerdown="isTouched = true" @keydown="isTouched = true">
+        <div ref="list" class="notes__list" tabindex="-1" :aria-label="t('scribe', 'Overview')" @pointerdown="isTouched = true" @keydown="noteKey">
+            <slot name="top" />
             <p v-if="!groups.length" class="notes__hint">
-                {{ t('scribe', 'Nothing has been written down yet. What you accept here stands at the top of the shared transcript.') }}
+                {{ inApp ? t('scribe', 'Nothing has been written down yet. What you write down here stands at the top of the transcript, and later in the minutes.') : t('scribe', 'Nothing has been written down yet. What you accept here stands at the top of the shared transcript.') }}
             </p>
             <section v-for="{ kind, entries } in groups" :key="kind">
                 <h4>{{ kindTitle(kind) }}</h4>
@@ -13,7 +14,10 @@
                         {{ removedText(entry) }}
                         <NcButton variant="tertiary" @click="bringBack">{{ t('scribe', 'Undo') }}</NcButton>
                     </p>
-                    <p v-else-if="entry.isDropped" class="notes__dropped notes__hint" :style="{ minHeight: `${entry.height}px` }">{{ droppedText(entry) }}</p>
+                    <p v-else-if="entry.isDropped" class="notes__dropped notes__hint" :data-dropped="entry.isOwn || undefined" :style="{ minHeight: `${entry.height}px` }">
+                        {{ droppedText(entry) }}
+                        <NcButton v-if="entry.isOwn" variant="tertiary" @click="undismiss(entry)">{{ t('scribe', 'Undo') }}</NcButton>
+                    </p>
                     <NoteCard
                         v-else
                         :data-key="entry.key"
@@ -22,10 +26,13 @@
                         :class="{ 'note--fresh': fresh.includes(entry.key) }"
                         :is-editing="entry.isEditing"
                         :is-new="entry.isEditing && !editing.original"
+                        :takes-focus="!entry.isEditing || editing.takesFocus"
                         :people="people"
                         :quote="entry.isEditing ? said.quote : ''"
                         :said-at="entry.isEditing ? said.at : null"
                         :is-catching-up="entry.isEditing && isCatchingUp"
+                        :is-saving="entry.isEditing && isHolding"
+                        :is-half="entry.isEditing && isHalf"
                         :speaker="entry.isEditing ? editing.speaker : ''"
                         :day="entry.isEditing ? editing.day : null"
                         :settled-as="entry.isEditing && entry.isSuggestion && editing.original ? live.settledAs(editing.original) : null"
@@ -35,9 +42,11 @@
                         :alternatives="entry.isEditing && !typed ? editing.alternatives : undefined"
                         :others="entry.isEditing && isShared ? live.others.value : null"
                         :can-edit="!typed"
+                        :has-chat="!inApp"
+                        :is-readonly="isReadonly"
                         @choose="choose"
                         @post="$emit('post', [entry.note])"
-                        @goto="$emit('goto', $event)"
+                        @goto="$emit('goto', $event, entry.isEditing && typed ? typed : entry.note)"
                         @accept="accept(entry.note)"
                         @edit="edit(entry)"
                         @dismiss="dismiss(entry.note)"
@@ -51,7 +60,7 @@
             <NcNoteCard v-if="live.hasFailed.value && !editing" type="error" role="alert">{{ t('scribe', 'This did not work just now. Nothing was changed.') }}</NcNoteCard>
             <NcNoteCard v-else-if="live.isWaiting.value" type="warning" role="status">{{ t('scribe', 'The server does not answer. Your changes are caught up as soon as it does.') }}</NcNoteCard>
             <template v-if="!isClosing && !editing">
-                <div v-if="live.notes.value.length" class="notes__more">
+                <div v-if="live.notes.value.length && !inApp" class="notes__more">
                     <NcNoteCard v-if="hasPostFailed" type="error" role="alert">{{ t('scribe', 'The message could not be sent.') }}</NcNoteCard>
                     <p v-if="!live.unsent.value.length" ref="allPosted" class="notes__hint" tabindex="-1">{{ allPostedText(live.notes.value, live.chatState) }}</p>
                     <template v-else>
@@ -59,14 +68,16 @@
                         <p v-if="summaryBot" class="notes__hint">{{ botText }}</p>
                     </template>
                 </div>
-                <div v-if="live.hasAi.value && live.aiState.value === 'off'" class="notes__more">
+                <div v-if="live.hasAi.value && live.aiState.value === 'off' && !isOver" class="notes__more">
                     <p class="notes__hint">
                         {{ aiText }}
-                        {{ isShared ? t('scribe', 'Those who work on it see them too.') : t('scribe', 'Others only see what you accept.') }}
+                        {{ inApp ? t('scribe', 'Only what you accept gets into the transcript.') : isShared ? t('scribe', 'Those who work on it see them too.') : t('scribe', 'Others only see what you accept.') }}
+                        {{ inApp ? t('scribe', 'Switched on, it also counts for your later recordings.') : t('scribe', 'Switched on, it also counts for your later calls.') }}
                     </p>
                     <NcButton data-ai @click="switchAi(true)">{{ t('scribe', 'Switch on suggestions') }}</NcButton>
                 </div>
             </template>
+            <slot name="below" />
         </div>
 
         <footer v-if="isClosing" class="notes__footer">
@@ -84,11 +95,11 @@
         </footer>
 
         <!-- The form needs the room -->
-        <footer v-else-if="!editing" class="notes__footer">
+        <footer v-else-if="!editing && !isReadonly" class="notes__footer">
             <slot name="way-out" />
             <!-- Above everything else, so that the buttons stay where they are when it comes or goes -->
             <SourceWarning v-if="warning" class="notes__warning" :text="warning" />
-            <p v-if="live.hasAi.value && live.aiState.value !== 'off'" class="notes__hint">
+            <p v-if="live.hasAi.value && live.aiState.value !== 'off' && !isOver" class="notes__hint">
                 <template v-if="live.aiState.value === 'working'">{{ t('scribe', 'The AI is reading the text …') }}</template>
                 <template v-else-if="live.aiState.value === 'failed'">
                     {{ t('scribe', 'The AI did not answer.') }}
@@ -113,7 +124,7 @@
                 <template #icon><SuggestionIcon :size="18" /></template>
                 {{ waiting.length > 1 ? t('scribe', 'Show {count} new suggestions', { count: waiting.length }) : t('scribe', 'Show the new suggestion') }}
             </NcButton>
-            <KindButtons :label="t('scribe', 'Write down the following:')" @choose="capture" />
+            <KindButtons :label="isOver ? t('scribe', 'Is something missing?') : t('scribe', 'Write down the following:')" @choose="capture" />
         </footer>
     </div>
 </template>
@@ -129,13 +140,18 @@ import OthersWriting from './OthersWriting.vue'
 import SourceWarning from './SourceWarning.vue'
 import { useSteadyFocus } from '../composables/useSteadyFocus.js'
 import { allPostedText } from '../utils/chatSummary.js'
+import { dateTask } from '../utils/deadline.js'
 import { splitDue, withDue } from '../utils/due.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
-import { findSaid, findTimeOf, findTwin, keepRows, lineOf, quoteFor, similarity, speakerFor } from '../utils/notes.js'
+import { findSaid, findTimeOf, findTwin, isWrittenDown, keepRows, lineOf, quoteFor, similarity, speakerFor } from '../utils/notes.js'
+import { focusOn, showFocused } from '../utils/focus.js'
+import { asQuestion } from '../utils/spoken.js'
 import { platformName } from '../utils/platform.js'
 import { phrase } from '../utils/phrase.js'
-import { isSameSentence, latestFor, soundsLike } from '../utils/proposal.js'
+import { isSameSentence, latestFor } from '../utils/proposal.js'
+import { endsSentence, splitSentences } from '../utils/sections.js'
 import { nameWeeks } from '../utils/weeks.js'
+import { findWhole, isHeardIn, listSentences } from '../utils/wholeSentence.js'
 
 const props = defineProps({
     /** See useLiveNotes() */
@@ -156,8 +172,17 @@ const props = defineProps({
     /** (note) => whether this one is on its way into the chat */
     isUnderWay: { type: Function, default: () => false },
     hasPostFailed: { type: Boolean, default: false },
+    /** A recording in the app: there is no chat and no call, and nobody else works on it */
+    inApp: { type: Boolean, default: false },
+    /** The recording is finished. Suggestions stand below, see OpenSuggestions, and nobody means the last sentence any more. */
+    isOver: { type: Boolean, default: false },
+    /** Somebody may only read the document */
+    isReadonly: { type: Boolean, default: false },
+    /** When the conversation took place, for "bis Mittwoch". null: today */
+    day: { type: Date, default: null },
 })
 /**
+ * goto: with the time and the note.
  * post: with a list of notes, or without for all that are not in the chat yet.
  * edit: a form was opened.
  */
@@ -178,7 +203,7 @@ let typingTimer = null
 watch(typed, (now) => {
     clearTimeout(typingTimer)
     // An entry that stands there already keeps its place
-    if (!now || editing.value.original) return
+    if (!now?.text || editing.value.original) return
     typingTimer = setTimeout(() => {
         if (typed.value === now) said.value = findSaid({ ...now, at: editing.value.note.at }, props.live.readWords())
     }, TYPING_MS)
@@ -191,9 +216,11 @@ const follow = (note, about) => {
 const twin = computed(() => {
     const { note, original, isSuggestion } = editing.value ?? {}
     if (!note || (original && !isSuggestion)) return null
-    return findTwin(typed.value ?? note, props.live.notes.value)
+    return typed.value?.text === '' ? null : findTwin(typed.value ?? note, props.live.notes.value)
 })
 let isTouched = false // somebody works with the form
+let hasMoved = false // … or has gone through it, and heard what stands there
+const noteKey = ({ key }) => ['Tab', 'Shift'].includes(key) ? hasMoved = true : isTouched = true
 let count = 0
 
 /** What stands in the document, see keepRows() */
@@ -243,41 +270,47 @@ const openedAt = Date.now()
  */
 const seen = shallowRef(new Set()) // IDs of the suggestions in the list
 const isSeen = ({ id }) => seen.value.has(id)
-const listed = computed(() => props.live.suggestions.value.filter(isSeen))
-const waiting = computed(() => props.live.suggestions.value.filter(suggestion => !isSeen(suggestion)))
+const suggestions = computed(() => props.isOver ? [] : props.live.suggestions.value)
+const listed = computed(() => suggestions.value.filter(isSeen))
+const waiting = computed(() => suggestions.value.filter(suggestion => !isSeen(suggestion)))
 /** @returns {Array<string>} the IDs of those that were waiting */
 function reveal() {
     const ids = waiting.value.map(({ id }) => id)
-    if (ids.length) seen.value = new Set(props.live.suggestions.value.map(({ id }) => id))
+    if (ids.length) seen.value = new Set(suggestions.value.map(({ id }) => id))
     return ids
 }
-watch([props.live.suggestions, () => props.isShown], () => {
+watch([suggestions, () => props.isShown], () => {
     const canMove = rows.value.length || listed.value.length || editing.value
     if (!props.isShown || !canMove || Date.now() - openedAt < ARRIVAL_MS) reveal()
 }, { immediate: true, flush: 'sync' })
 const inOrder = (suggestions) => suggestions.toSorted((a, b) => a.at - b.at)
 /**
- * { note, key, height, followers }: what somebody else has dismissed. It leaves a line in its place until this user goes on.
- * Before, it vanished without a word, and the list moved. followers: the keys of those that stood behind it
+ * { note, key, height, followers, isOwn }: what was dismissed. It leaves a line in its place until this user goes on, and
+ * whoever has done it themselves can take it back. Before, it vanished without a word, and the list moved.
+ * followers: the keys of those that stood behind it
  */
 const dropped = shallowRef([])
+/** @param {Array} before the suggestions with it */
+function traceOf(note, before, isOwn) {
+    const order = inOrder(before).map(({ id }) => id)
+    return { note, isOwn, key: note.id, followers: order.slice(order.indexOf(note.id) + 1), height: list.value?.querySelector(`[data-key="${note.id}"]`)?.offsetHeight ?? 0 }
+}
+let broughtBack = null // ID of the suggestion this user has dismissed by mistake
 const ownSettled = new Set() // IDs of those this user has accepted or dismissed
-watch(props.live.suggestions, (now, before) => {
+watch(suggestions, (now, before) => {
     const isIn = (all, { id }) => all.some(other => other.id === id)
     const lost = before.filter(note => isSeen(note) && !isIn(now, note) && !ownSettled.has(note.id) && note.id !== editing.value?.original?.id && props.live.settledAs(note) === 'dismissed')
     if (props.isShown && lost.length) {
-        const order = inOrder(before).map(({ id }) => id)
-        dropped.value = [...dropped.value, ...lost.map(note => ({
-            note, key: note.id, followers: order.slice(order.indexOf(note.id) + 1),
-            height: list.value?.querySelector(`[data-key="${note.id}"]`)?.offsetHeight ?? 0,
-        }))]
+        dropped.value = [...dropped.value, ...lost.map(note => traceOf(note, before, false))]
         announce(droppedText(dropped.value.at(-1)))
     }
+    // Somebody has taken it back
+    if (dropped.value.some(({ note }) => isIn(now, note))) dropped.value = dropped.value.filter(({ note }) => !isIn(now, note))
     // Whoever does not see the page gets to know that there are new ones
-    const count = now.filter(note => !isIn(before, note)).length
+    const count = now.filter(note => !isIn(before, note) && note.id !== broughtBack).length
     if (count) announce(t('scribe', 'New suggestions: {count}', { count }))
 })
-watch(() => props.isShown, () => { dropped.value = [] })
+watch([() => props.isShown, () => props.isOver], () => { dropped.value = [] })
 
 const gone = ref(null)
 
@@ -308,24 +341,27 @@ const groups = computed(() => {
         .filter(group => group.entries.length)
 })
 
+const dayOf = () => props.day ?? new Date()
+
 /** As people write it. Sometimes only the answer says until when. */
 function writeDown({ kind, text, due }) {
     const words = phrase(kind, text)
-    return nameWeeks(due ? withDue(splitDue(words).text, due) : words, new Date())
+    return nameWeeks(due ? withDue(splitDue(words).text, due) : words, dayOf())
 }
 
-async function open(proposed, original, isSuggestion, place = null) {
+async function open(proposed, original, isSuggestion, place = null, { takesFocus = true } = {}) {
     // What the AI suggests, and what people have written, is no spoken language
     const note = original ? proposed : { ...proposed, text: writeDown(proposed) }
     emit('edit')
     removed.value = null
     dropped.value = []
     typed.value = null
-    isTouched = false
+    isTouched = hasMoved = false
+    wanted = null
     const passages = note.text ? props.live.readWords() : []
-    editing.value = { key: `form ${++count}`, note, original, isSuggestion, place, speaker: speakerFor(note, passages), day: new Date(), alternatives: original ? [] : listOthers(proposed) }
+    editing.value = { key: `form ${++count}`, takesFocus, note, original, isSuggestion, place, speaker: speakerFor(note, passages), day: dayOf(), sentence: original ? '' : proposed.text, known: original ? [] : listSentences(props.live.readPassages()), alternatives: original || props.isOver ? [] : listOthers(proposed) }
     said.value = { at: note.at, quote: quoteFor(proposed, passages) }
-    isCatchingUp.value = false
+    isCatchingUp.value = isHolding.value = isHalf.value = false
     props.live.tellWriting(note)
     await nextTick()
 }
@@ -335,45 +371,172 @@ const listOthers = ({ kind, text }) => props.live.recent(kind).filter(sentence =
 /** Not the proposed sentence, but this one */
 const choose = ({ text, person, at }) => open({ kind: editing.value.note.kind, text, person, at }, null, true)
 
-const edit = ({ note, isSuggestion, place }) => open(note, note, isSuggestion, place)
+const edit = ({ note, isSuggestion, place }) => writeWanted() ? open(note, note, isSuggestion, place) : goOn()
 
-/** The finished text of a sentence comes a second or two after the voice. What comes later was said after somebody pressed the button. */
+/** The finished text of a sentence comes a second or two after the voice. As long as the form is empty, it is put in. What comes later was said after somebody pressed the button. */
 const SOON_MS = 2500
 /** … and with many people in the call the rest of a sentence takes longer */
 const REST_MS = 8000
+/** A slow server for speech needs its delay until the words are there, and once more until it is certain of them, see createServerText() */
+const lateMs = (delay) => 2000 * delay
 const isCatchingUp = ref(false)
 const LOOK_MS = 200
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
-async function capture(kind) {
-    // If the text is far behind, nothing that comes now is about this
-    const isWaiting = !props.live.isSettled() && !props.live.isLate.value
+/** Where the focus goes after a new entry, for whoever has opened its form with a key: there the space bar still means the recording */
+let cameFrom = null
+/** @param {HTMLElement|null} backTo null: back to the button of this kind */
+async function capture(kind, backTo = null) {
+    if (!writeWanted()) return goOn()
+    // Whoever comes from the full text cannot see that a form is open
+    if (typed.value) return goOn()
+    cameFrom = backTo
+    if (props.isOver) return open({ kind, text: '', person: '', at: null }, null, true)
+    const delay = props.live.delay()
     const find = () => latestFor(kind, props.live.readPassages(), props.people.map(({ name }) => name))
     const before = find().text
     const proposed = props.live.latest(kind)
-    const isMeant = soundsLike(kind, proposed.text)
-    // The text of somebody else may be late as well, or an answer that is no question
-    const isIt = ({ text, at }) => text && text !== before && (Math.abs(at - proposed.at) < 2
-        // Nothing has sounded like it so far, and now something does
-        || (!isMeant && soundsLike(kind, text))
-        // Without any proposal the last one is written down already
-        || ((!proposed.text || proposed.text === before || isSameSentence(text, proposed.text)) && (!isMeant || soundsLike(kind, text))))
-    // … but the end of this one belongs to it, however late it comes
-    const isRest = ({ text, at }) => text && text !== before && Math.abs(at - proposed.at) < 2 && isSameSentence(text, proposed.text)
+    const known = listSentences(props.live.readPassages())
+    // As it was said: "und wer hält die Rede" is proposed without the "und"
+    const heard = listSentences(props.live.readWords().filter(({ isOver }) => isOver !== undefined)).findLast(text => isHeardIn(proposed.text, [{ text }]))
+    const isRunning = heard !== undefined
+    // Speech recognition may have taken a pause for the end: "Wir treffen uns am"
+    const isCut = !isRunning && known.includes(proposed.text) && isOpenEnd(proposed.text)
+    if (isCut) known.splice(known.lastIndexOf(proposed.text), 1)
+    // If the text is far behind, nothing that comes now is about this
+    const isWaiting = (isRunning || isCut || !props.live.isSettled()) && !props.live.isLate.value
     await open(proposed, null, true)
-    const form = editing.value
-    isCatchingUp.value = isWaiting
-    for (const begin = Date.now(); isWaiting && Date.now() < begin + REST_MS;) {
+    let { key } = editing.value
+    /** Its end has come, or it was finished from the beginning */
+    let isWhole = Boolean(proposed.text) && !isRunning && !isCut
+    isCatchingUp.value = isWaiting && !isWhole
+    for (const begin = Date.now(); isWaiting && Date.now() < begin + REST_MS + lateMs(delay);) {
         await sleep(LOOK_MS)
-        if (editing.value !== form) return // open() and close() have taken care of it
-        const isSoon = Date.now() < begin + SOON_MS
-        isCatchingUp.value = isSoon
+        if (editing.value?.key !== key || isHolding.value) return // open(), close() and waitForEnd() take care of it
         // Nobody loses what they are about to write, or has to come back from the chat
         if (typed.value || isTouched || !list.value?.contains(document.activeElement)) break
-        const found = find()
-        if (isSoon ? isIt(found) : isRest(found)) return open({ kind, text: found.text, person: kind === 'task' ? found.person : '', at: found.at, due: found.due }, null, true)
+        const isSoon = Date.now() < begin + SOON_MS + lateMs(delay)
+        isCatchingUp.value = isSoon && !isWhole
+        const found = isWhole ? null : proposed.text ? findEnd(proposed, heard ?? proposed.text, known, find()) : isSoon && !hasMoved && find()
+        const isNew = found?.text && found.text !== before && !isWrittenDown({ ...found, kind }, props.live.notes.value)
+        if (proposed.text ? found?.text : isNew) {
+            isWhole = true
+            await complete({ kind, text: found.text, person: kind === 'task' ? found.person : '', at: found.at, due: found.due })
+            if (!editing.value) return // closed in this moment
+            key = editing.value.key
+        }
+        addOthers(known)
     }
     isCatchingUp.value = false
+}
+
+/**
+ * Once something stands in the form, only the end of this very sentence may still come, never another one: somebody without a mouse
+ * had heard one sentence, pressed "Save", and another one was saved.
+ *
+ * @param {string} beginning what was heard of it so far
+ * @param {object} found what would be proposed now. If it is this sentence, it also knows whose it is and until when.
+ * @returns {object|null} null as long as its finished text is not there
+ */
+function findEnd(proposed, beginning, known, found) {
+    const whole = findWhole(beginning, props.live.readPassages(), known)
+    if (!whole) return null
+    if (found.text && isHeardIn(found.text, [whole])) return found
+    return { ...proposed, text: (proposed.kind === 'question' && asQuestion(whole.text)) || whole.text, at: whole.passage.start }
+}
+
+/** Put it into the form. Whoever has gone on to its buttons stays there. */
+async function complete(proposed) {
+    const { note, alternatives } = editing.value
+    // Only its time was not certain yet
+    if (writeDown(proposed) === note.text) {
+        editing.value = { ...editing.value, note: { ...note, at: proposed.at } }
+        return
+    }
+    const focused = document.activeElement
+    // Without what is no stop for Tab: it is only there if somebody has the task
+    const stops = () => [...list.value.querySelectorAll('form button, form input')].filter(({ tabIndex }) => tabIndex >= 0)
+    const place = stops().indexOf(focused)
+    const before = wanted
+    await open(proposed, null, true, null, { takesFocus: place < 0 })
+    // Saved while the connection was lost: that still holds
+    if (before) wanted = { ...editing.value.note, kind: before.kind, person: before.person }
+    // They stay where they are as well
+    editing.value = { ...editing.value, alternatives: alternatives.filter(({ text }) => !isHeardIn(text, [proposed])) }
+    if (place >= 0) stops()[place]?.focus({ preventScroll: true })
+    announce(t('scribe', 'The form says now: {text}', { text: editing.value.note.text }, undefined, plain))
+}
+
+/** What is said meanwhile can be chosen instead. Below the others, so that nothing moves away from under the mouse. */
+function addOthers(known) {
+    const { note, sentence, alternatives } = editing.value
+    const isKnown = ({ text }) => known.includes(text) || isHeardIn(text, [{ text: sentence }, ...alternatives])
+    const finished = listSentences(props.live.readPassages())
+    const added = props.live.recent(note.kind).filter(other => finished.includes(other.text) && !isKnown(other)).reverse()
+    if (added.length) editing.value = { ...editing.value, alternatives: [...alternatives, ...added] }
+}
+
+/** Somebody has pressed Enter, and the sentence is waiting for its end */
+const isHolding = ref(false)
+/** … which did not come. Then they decide. */
+const isHalf = ref(false)
+/** A pause is no end: people hesitate in the middle of a sentence. After this time it probably is one. */
+const QUIET_MS = 2000
+/** "… am 27. Februar um": there is more to come, however long somebody takes. Not "das" or "an": sentences may end with these. */
+const GOES_ON = /(?<!\p{L})(?:am|im|bis|den|dem|des|der|die|zum|zur|und|oder|dass|für|von|the|by|and|at|of)$|\d.* um$/iu
+const isOpenEnd = (text) => GOES_ON.test(text)
+/** The sentence as it stands in the text by now, null if it is not there any more. isQuiet: nobody is speaking, but its finished text is not there yet */
+function findNow(sentence) {
+    const { known } = editing.value
+    const own = known.lastIndexOf(sentence)
+    const whole = findWhole(sentence, props.live.readWords(), own < 0 ? known : known.toSpliced(own, 1))
+    if (whole) return stateOf(whole.text, whole.passage, whole.isLast)
+    for (const { text, isOver } of props.live.readWords().toReversed().slice(0, 4)) {
+        const sentences = splitSentences(text)
+        const place = sentences.findLastIndex(other => isSameSentence(other, sentence))
+        if (place < 0) continue
+        return stateOf(sentences[place], { isOver }, place === sentences.length - 1)
+    }
+    return null
+}
+function stateOf(text, { isOver }, isLast) {
+    const last = text.split(' ').at(-1)
+    const isFinished = !isLast || endsSentence(last) || (isOver === undefined && !isOpenEnd(text))
+    // "bis zum 8.": the month comes with the finished text
+    return { text, isFinished, isQuiet: isOver === true && !GOES_ON.test(text) && !/^\d+\.$/.test(last) }
+}
+/** Whoever presses Enter at once is faster than the voice: "Die Eröffnung ist am 27. Februar um" was saved like this, and nobody noticed */
+function isUnfinished({ text }) {
+    const { note, original, sentence, hasWaited } = editing.value
+    return !original && !hasWaited && !isHalf.value && Boolean(sentence) && (!typed.value || text === note.text) && findNow(sentence)?.isFinished === false
+}
+/** So the form waits for the rest, and saves it then */
+async function waitForEnd(typedNote) {
+    const { kind, person } = typedNote
+    const { note, sentence } = editing.value
+    const longest = REST_MS + lateMs(props.live.delay())
+    let form = editing.value
+    isHolding.value = true
+    let whole = findNow(sentence)
+    let quietSince = null
+    const isEnd = () => !whole || whole.isFinished || (quietSince !== null && Date.now() - quietSince >= QUIET_MS)
+    for (const begin = Date.now(); Date.now() < begin + longest && !isEnd();) {
+        const before = whole.text
+        await sleep(LOOK_MS)
+        if (editing.value !== form) return // Somebody has pressed Escape
+        whole = findNow(sentence)
+        quietSince = whole?.isQuiet && whole.text === before ? quietSince ?? Date.now() : null
+    }
+    if (whole && whole.text !== sentence) {
+        await open({ kind, text: whole.text, person, at: note.at }, null, true)
+        form = editing.value
+        wanted = { ...form.note, kind, person }
+    }
+    form.hasWaited = true // it is sent right below
+    isHolding.value = false
+    isHalf.value = !isEnd()
+    await nextTick()
+    if (!isHalf.value && editing.value === form) list.value?.querySelector('form.note')?.requestSubmit()
 }
 
 /** Either button takes the place of the other one, somewhere else */
@@ -381,7 +544,7 @@ async function switchAi(isOn) {
     props.live.setAi(isOn)
     announce(isOn ? t('scribe', 'Suggestions are switched on.') : t('scribe', 'Suggestions are switched off.'))
     await nextTick()
-    root.value.querySelector('[data-ai]')?.focus({ preventScroll: true })
+    focusOn(root.value.querySelector('[data-ai]'))
 }
 
 /** They stand among everything else, under the heading of their kind: first the new ones, then every click leads to the next heading that has some */
@@ -396,7 +559,7 @@ async function showSuggestions(event) {
     shownCard = [...list.value.querySelectorAll('.note--suggested')].find(({ dataset }) => added.includes(dataset.key)) ?? cards[place + 1] ?? cards[0]
     shownCard?.scrollIntoView?.({ block: 'start' })
     // Whoever has pressed it without a mouse goes on there
-    if (event?.detail === 0) shownCard?.querySelector('.note__actions button').focus({ preventScroll: true })
+    if (event?.detail === 0) focusOn(shownCard?.querySelector('.note__actions button'))
 }
 
 const root = ref(null)
@@ -410,7 +573,7 @@ onBeforeUpdate(() => {
 onUpdated(() => {
     if (!pressed || document.activeElement !== document.body) return
     const mark = pressed === 'all' ? allPosted.value : list.value.querySelector(`[data-key="${pressed}"] .in-chat`)
-    mark?.focus({ preventScroll: true })
+    if (mark) focusOn(mark)
 })
 
 const announcement = ref('')
@@ -432,13 +595,13 @@ function announceNote(note) {
  */
 async function close(findNext = () => null) {
     editing.value = null
-    typed.value = null
+    typed.value = wanted = null
     props.live.tellWriting(null)
     await nextTick()
-    ;(findNext() ?? list.value).focus({ preventScroll: true })
+    focusOn(findNext() ?? list.value)
 }
 /** The next entry begins there */
-const captureButton = (kind) => root.value.querySelector(`[data-capture="${kind}"]`)
+const captureButton = (kind) => cameFrom?.isConnected ? cameFrom : root.value.querySelector(`[data-capture="${kind}"]`)
 /** … or the same one is changed once more */
 const editButton = (note) => {
     const row = rows.value.find(row => similarity(row.note, note) === 2)
@@ -463,32 +626,68 @@ function canWrite() {
     return can
 }
 
-async function save(typedNote) {
-    if (!canWrite()) return
+/**
+ * What somebody has saved, as long as it does not stand there: the form waits for the end of a sentence, has asked whether there is
+ * more, or the connection was lost. For them it is done, so it must not go with the form. Nobody sees it from the full text.
+ */
+let wanted = null
+/**
+ * They go on with something else: write it down now, with what is there of the sentence.
+ *
+ * @returns {boolean} false if that does not work. Then the form stays.
+ */
+function writeWanted() {
+    // Somebody has begun to change it after all: that stays open, see goOn()
+    if (!wanted || (typed.value && !isHolding.value)) return true
+    if (!canWrite()) return false
+    const { original, sentence } = editing.value
+    const whole = original ? null : findNow(sentence)
+    const words = whole && whole.text !== sentence ? writeDown({ kind: wanted.kind, text: whole.text }) : null
+    write(words ? { ...wanted, text: wanted.kind === 'task' ? dateTask(words, dayOf()) : words } : wanted)
+    editing.value = typed.value = wanted = null
+    isHolding.value = isHalf.value = false
+    props.live.tellWriting(null)
+    return true
+}
+
+/** @returns {object} the note as it was written */
+function write(typedNote) {
     const { note, original, isSuggestion } = editing.value
     removed.value = null
-    const next = nextSuggestion()
     const changed = original || typedNote.text === note.text ? typedNote : { ...typedNote, at: findTimeOf(typedNote, props.live.readWords()) }
     if (original && isSuggestion) ownSettled.add(original.id)
     if (!original) props.live.add(changed)
     else if (isSuggestion) props.live.accept(original, changed)
     else props.live.change(original, changed)
     announceNote(changed)
+    return changed
+}
+
+async function save(typedNote) {
+    if (isHolding.value) return
+    wanted = typedNote
+    if (!canWrite()) return
+    if (isUnfinished(typedNote)) return waitForEnd(typedNote)
+    const { note, original, isSuggestion } = editing.value
+    const next = nextSuggestion()
+    const changed = write(typedNote)
     await close(!original ? () => captureButton(note.kind) : isSuggestion ? next : () => editButton(changed))
     // It may stand under another heading now
     const row = rows.value.find(({ note }) => similarity(note, changed) === 2)
     list.value.querySelector(`[data-key="${row?.key}"]`)?.scrollIntoView?.({ block: 'nearest' })
+    showFocused()
 }
 
 /** Somebody may be writing something else: that stays, and so does the cursor */
 async function goOn(next) {
-    if (!typed.value) return close(next)
+    if (!typed.value && !wanted) return close(next)
     await nextTick()
-    list.value.querySelector('form textarea')?.focus({ preventScroll: true })
+    focusOn(list.value.querySelector('form textarea'))
 }
 
 function accept(suggestion) {
     if (!canWrite()) return
+    writeWanted()
     const next = nextSuggestion()
     dropped.value = []
     ownSettled.add(suggestion.id)
@@ -498,11 +697,25 @@ function accept(suggestion) {
 }
 
 function dismiss(suggestion) {
+    writeWanted()
     const next = nextSuggestion()
-    dropped.value = []
+    removed.value = null
+    dropped.value = [traceOf(suggestion, suggestions.value, true)]
     ownSettled.add(suggestion.id)
     props.live.dismiss(suggestion)
-    goOn(next)
+    announce(droppedText(dropped.value[0]))
+    // Behind the last one there is nothing to go on with
+    goOn(() => next() ?? list.value.querySelector('[data-dropped] button'))
+}
+function undismiss({ note }) {
+    writeWanted()
+    dropped.value = []
+    ownSettled.delete(note.id)
+    broughtBack = note.id
+    // Not behind the button for new ones
+    seen.value = new Set([...seen.value, note.id])
+    props.live.undismiss(note)
+    goOn(() => list.value.querySelector(`[data-key="${note.id}"] .note__actions button`))
 }
 
 async function remove() {
@@ -516,6 +729,7 @@ async function remove() {
 function bringBack() {
     if (!canWrite()) return
     const { note } = removed.value
+    writeWanted()
     props.live.bringBack(note)
     removed.value = null
     announceNote(note)
@@ -529,6 +743,15 @@ onBeforeUnmount(() => props.live.tellWriting(null))
 
 defineExpose({
     showSuggestions,
+    /** ID of the suggestion somebody has a form open for */
+    editedId: computed(() => editing.value?.isSuggestion ? editing.value.original?.id ?? null : null),
+    isEditing: computed(() => editing.value !== null),
+    /** @param {object} unsaved what unsaved() has told before */
+    async resume({ note, original, suggestion }) {
+        await open(original ?? suggestion ?? note, original ?? suggestion, !original)
+        editing.value = { ...editing.value, key: `form ${++count}`, note, alternatives: [] }
+        typed.value = note
+    },
     /** Open the form for something of this kind */
     capture,
     /**
@@ -538,13 +761,17 @@ defineExpose({
      *   or the suggestion it comes from; neither if somebody writes down something new
      */
     unsaved() {
-        if (!typed.value) return null
+        // Whoever waits for the end of a sentence wants to keep it as well
+        const note = typed.value ?? (editing.value && wanted)
+        if (!note) return null
         const { original, isSuggestion } = editing.value
-        return { note: typed.value, original: isSuggestion ? null : original, suggestion: isSuggestion ? original : null }
+        return { note, original: isSuggestion ? null : original, suggestion: isSuggestion ? original : null }
     },
 })
 
-const droppedText = ({ note }) => t('scribe', 'Has just been dismissed: {note}', { note: lineOf(note) }, undefined, plain)
+const droppedText = ({ note, isOwn }) => isOwn
+    ? t('scribe', 'Dismissed: {note}', { note: lineOf(note) }, undefined, plain)
+    : t('scribe', 'Has just been dismissed: {note}', { note: lineOf(note) }, undefined, plain)
 /** Whoever has done it: maybe the same person, in the text */
 const removedText = ({ note, isFromOthers }) => isFromOthers
     ? t('scribe', 'Has just been removed: {note}', { note: lineOf(note) }, undefined, plain)
@@ -552,7 +779,9 @@ const removedText = ({ note, isFromOthers }) => isFromOthers
 const clock = (date) => new Intl.DateTimeFormat(document.documentElement.lang || undefined, { hour: '2-digit', minute: '2-digit' }).format(date)
 const plain = { escape: false, sanitize: false }
 const botText = computed(() => t('scribe', 'The bot “{name}” is active here and takes everything over into its summary.', { name: props.summaryBot }, undefined, plain))
-const aiText = t('scribe', 'The AI set up in {platform} can suggest decisions, tasks and notes. It gets the text every few minutes, and once more after the call.', { platform: platformName() }, undefined, plain)
+const aiText = props.inApp
+    ? t('scribe', 'The AI set up in {platform} can suggest decisions, tasks and notes. It gets the text every few minutes, and once more after the recording.', { platform: platformName() }, undefined, plain)
+    : t('scribe', 'The AI set up in {platform} can suggest decisions, tasks and notes. It gets the text every few minutes, and once more after the call.', { platform: platformName() }, undefined, plain)
 </script>
 
 <style scoped>

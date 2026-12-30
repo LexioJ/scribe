@@ -1,6 +1,6 @@
 import { ref, shallowRef, computed, onBeforeUnmount } from 'vue'
 import { buffer, debug, warn, error } from '../utils/logger.js'
-import { dropWrittenStart } from '../utils/sections.js'
+import { dropWrittenStart, joinPieces } from '../utils/sections.js'
 import { validateTranscriptText, sanitizeSpeakerId } from '../utils/validation.js'
 
 export function useTranscriptBuffer() {
@@ -135,7 +135,7 @@ export function useTranscriptBuffer() {
         const existingText = activeSegment.value.text || ''
         activeSegment.value = {
             speaker: checked.speaker,
-            text: existingText ? `${existingText} ${strippedFinal}` : strippedFinal,
+            text: joinPieces([existingText, strippedFinal]),
             startTime: segmentStartTime,     // ← Our timer
             endTime: newEndTime              // ← Monotonically increasing
         }

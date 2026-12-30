@@ -696,3 +696,51 @@ describe('what was said about the numbers in a summary', () => {
         expect(findNumbers('')).toEqual([])
     })
 })
+
+describe('findOtherValue: a day that was named, but for something else', () => {
+    const CALL = transcript(
+        [5, 'Denise Holloway', 'Let\'s do April 17th, nine to one.'],
+        [14, 'Sofia Rossi', 'Okay. Then I\'ll send the letter to the grocery stores by March 12th.'],
+        [20, 'Denise Holloway', 'Perfect. Carl, can you get the truck again?'],
+        [25, 'Carl Jennings', 'Yes, I\'ll reserve the truck by March 26th. It\'s a hundred and forty dollars for the day.'],
+        [32, 'Denise Holloway', 'That\'s fine. We have nine hundred for the whole thing.'],
+        [38, 'Carl Jennings', 'Do we know who runs the registration table?'],
+        [43, 'Denise Holloway', 'Not yet. Let\'s leave that open for now.'],
+        [48, 'Sofia Rossi', 'When do we talk again?'],
+        [53, 'Denise Holloway', 'Tuesday, March 30th, at half past six in the evening, same link.'],
+    )
+    const find = (body, line, kind) => createEvidence(body).findOtherValue(line, kind)
+    it('says what was named for this', () => {
+        expect(find(CALL, 'Carl Jennings: Reserve the truck (by March 30)', 'task')).toMatchObject({ type: 'value', written: 'March 30', index: 37, said: 'March 26th' })
+        expect(find(CALL, 'Sofia Rossi: Send the letter to the grocery stores by 26 March', 'task')).toMatchObject({ written: '26 March', said: 'March 12th' })
+    })
+    it.each([
+        ['Carl Jennings: Reserve the truck (by March 26)', 'task'],
+        ['Sofia Rossi: Send the letter to the grocery stores (by the 12th of March)', 'task'],
+        ['The next meeting is on Tuesday, March 30, at 6:30 p.m.', 'point'],
+        ['The truck costs $140.', 'point'],
+        ['Carl Jennings: Reserve the truck (by March 31)', 'task'], // nobody has said it: findNewNumbers() says so
+    ])('is silent about what is right: %s', (line, kind) => expect(find(CALL, line, kind)).toBeNull())
+
+    const MOVE = [
+        [5, 'Eva Kern', 'Den Umzug der Bücherei machen wir am zwölften März.'],
+        [40, 'Jan Roth', 'Wer kümmert sich um die Getränke beim Sommerfest?'],
+        [50, 'Eva Kern', 'Das Sommerfest ist am neunzehnten März, das wird knapp.'],
+    ]
+    it('in German', () => {
+        expect(find(transcript(...MOVE), 'Der Umzug der Bücherei ist am 19. März.', 'decision')).toMatchObject({ written: '19. März', said: 'zwölften März' })
+        expect(find(transcript(...MOVE), 'Der Umzug der Bücherei ist am 12. März.', 'decision')).toBeNull()
+        expect(find(transcript(...MOVE), 'Der Umzug der Bücherei ist bis 12. März vorbei.', 'decision')).toBeNull() // not at twelve
+    })
+    it.each([
+        ['changed at once', [5, 'Eva Kern', 'Den Umzug der Bücherei machen wir am zwölften März.'], [12, 'Jan Roth', 'Da ist die Halle belegt, lieber am neunzehnten März.']],
+        ['changed after a question about it', [5, 'Eva Kern', 'Den Umzug der Bücherei machen wir am zwölften März.'], [12, 'Jan Roth', 'Geht das auch später?'], [18, 'Eva Kern', 'Dann eben neunzehnter März.']],
+        ['changed much later', ...MOVE.slice(0, 2), [180, 'Eva Kern', 'Der Umzug der Bücherei ist doch erst am neunzehnten März.']],
+        ['two days for it', [5, 'Eva Kern', 'Den Umzug der Bücherei machen wir am zwölften März oder am vierzehnten März.'], ...MOVE.slice(1)],
+    ])('is silent: %s', (name, ...said) => expect(find(transcript(...said), 'Der Umzug der Bücherei ist am 19. März.', 'decision')).toBeNull())
+    it('is silent if somebody promises an earlier day', () => {
+        const body = transcript([5, 'Hugh Penn', 'For the county grant you have to apply by the thirtieth of June.'], [12, 'Rose Fenn', 'Who pays the vicar\'s heating bill?'], [18, 'Rose Fenn', 'All right, I\'ll have it on the vicar\'s desk by the twenty-fifth of June.'])
+        expect(find(body, 'Rose Fenn: Apply for the county grant by June 25.', 'task')).toBeNull()
+    })
+    it('is silent if a line has two days', () => expect(find(CALL, 'The truck is reserved from March 12 to March 30.', 'decision')).toBeNull())
+})

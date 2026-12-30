@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { asQuestion, isAnnouncement, isDecision, isPlan, isPromise, isRequest } from '../../src/utils/spoken.js'
+import { asQuestion, isAnnouncement, isDecision, isPlan, isPromise, isRequest, isTold, isGoodbye, withoutGoodbye } from '../../src/utils/spoken.js'
 
 // As speech recognition writes it, often without a question mark
 describe('a question', () => {
@@ -121,4 +121,23 @@ describe('what only announces a topic', () => {
     ])('says more, or something else: %s', (said) => {
         expect(isAnnouncement(said)).toBe(false)
     })
+})
+
+describe('English decisions', () => {
+    it.each(['So we decide that the opening is on February 27.', 'We agree on February 27.', 'Let\'s go with the blue one.', 'Let\'s say thirty for the first year.', 'Friday it is.', 'Two euro it is, then.', 'Okay, we\'re going with the joiner.', 'We\'re taking the lower one.', 'We\'ll go with the first offer.', 'Carried, then.'])('%s', text => expect(isDecision(text)).toBe(true))
+    it.each(['We have to decide that next time.', 'Do we agree on that?', 'Can we agree to meet earlier?', 'We can\'t agree on the price.', 'If we agree on Friday, I need to know.', 'We\'ll decide after I\'ve seen it.', 'Have we decided on a day?', 'We haven\'t decided on a day.', 'Are we going with the blue one?', 'We\'re going for lunch.', 'I don\'t know what time it is.', 'Then yes, let\'s take it.', 'Let\'s say thirty then.', 'Let\'s talk about it later.'])('none: %s', text => expect(isDecision(text)).toBe(false))
+    it('they\'ve decided it somewhere else', () => expect(isTold('They\'ve decided to do all the visits on one day')).toBe(true))
+})
+
+describe('a goodbye', () => {
+    it.each(['Danke euch, bis Samstag.', 'danke euch bis samstag', 'Tschüss, bis Freitag um zehn!', 'Dann bis Montag.', 'Schönen Abend noch, bis nächste Woche.', 'Danke Miriam, bis Samstag.', 'Vielen Dank, bis morgen.', 'Gut, dann danke an alle und bis Samstag!', 'Danke, bis zum nächsten Mal.', 'Bis dann, macht’s gut.', 'Danke, bis zum fünfzehnten Jänner.', 'Super, bis Samstag dann.', 'Auf Wiedersehen, bis Dienstag.', 'Danke schön und bis Freitag.', 'Wir sehen uns am Samstag.',
+        'See you Friday.', 'Thanks everyone, see you on Friday.', 'Have a good weekend, see you Monday at ten.', 'Bye, talk to you next week.', 'Okay, see you all on March 12th then.', 'Thanks, until Friday.'])('is “%s”', text => expect(isGoodbye(text, ['@Miriam Kaya'])).toBe(true))
+    it.each(['Bis Samstag schicke ich die Liste.', 'Danke, die Liste bitte bis Samstag.', 'Danke, bis Samstag brauche ich die Liste.', 'Bis Samstag die Liste schicken.', 'Na gut, dann Dienstag bis halb acht und Freitag bis zwei.', 'Ich mache das bis Samstag.', 'Die Anmeldungen laufen noch bis Freitag.', 'Dann am Samstag um zehn.', 'Danke, bis Samstag die Tische.', 'Bis wann brauchst du das?', 'Wir treffen uns am Samstag um zehn.', 'Das geht sich bis Freitag aus.',
+        'Friday it is, at ten.', 'Sixteenth of May it is, eleven till three.', 'See you Friday with the list, please.', 'Thanks, send me the list until Friday.', 'Then we meet on Friday at ten.'])('is not “%s”', text => expect(isGoodbye(text, ['Miriam Kaya'])).toBe(false))
+    it.each([
+        ['ich schicke die Liste danke euch bis Samstag', 'ich schicke die Liste'],
+        ["I'll send the list, thanks everyone, see you Friday", "I'll send the list"],
+        ['ich schicke die Liste bis Samstag danke', 'ich schicke die Liste bis Samstag danke'],
+        ['danke ich schicke bis Samstag die Liste', 'danke ich schicke bis Samstag die Liste'],
+    ])('at the end of “%s”', (text, rest) => expect(withoutGoodbye(text)).toBe(rest))
 })

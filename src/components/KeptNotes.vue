@@ -14,7 +14,7 @@
         @review="block.show()"
         @edit="restore"
         @post="list => $emit('busy', post(list))" />
-    <SaveWarning v-if="hasSaveFailed" />
+    <SaveWarning v-if="hasSaveFailed" :save-again="session.saveAgain" :get-text="session.getText" />
     <OpenSuggestions
         ref="block"
         :suggestions="suggestions"
@@ -27,6 +27,7 @@
         :settled-as="session.notes.settledAs"
         :accept="accept"
         :dismiss="dismiss"
+        :undismiss="undismiss"
         @edit="lookUp"
         @read="readRest"
         @skip="session.notes.skipRest" />
@@ -45,6 +46,7 @@ import SaveWarning from './SaveWarning.vue'
 import { useCallSession } from '../composables/useCallSession.js'
 import { useLongList } from '../composables/useLongList.js'
 import { usePostNotes } from '../composables/usePostNotes.js'
+import { useTranscriptFiles } from '../composables/useTranscriptFiles.js'
 import { openConversation } from '../talk/talkCall.js'
 import { warn } from '../utils/logger.js'
 import { findInChat } from '../utils/notes.js'
@@ -62,7 +64,8 @@ const emit = defineEmits(['busy'])
 
 const conversation = openConversation(props.token)
 // It is only read once more: nothing is recognized and no file is made
-const session = useCallSession({ user: getCurrentUser(), files: null })
+const user = getCurrentUser()
+const session = useCallSession({ user, files: useTranscriptFiles({ userId: user.uid, folder: '' }) })
 const { hasSaveFailed } = session
 const { isUnderWay, hasPostFailed, post } = usePostNotes({ session, conversation, prepare: restore })
 const container = ref(null)
@@ -103,6 +106,7 @@ function tellWriting(about) {
 const amend = afterRestore(session.amend)
 const accept = afterRestore(session.accept)
 const dismiss = afterRestore(session.notes.dismiss)
+const undismiss = afterRestore(session.notes.undismiss)
 /** The form shows what was said. That stands only in the document. */
 function lookUp() {
     restore()

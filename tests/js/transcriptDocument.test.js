@@ -52,13 +52,21 @@ describe('the end of a recording', () => {
     const header = (editor) => editor.getText().split('\n\n')[1]
 
     // Other separators, other digits
-    it.each(['de', 'en', 'da', 'fi', 'id', 'fa', 'ar-EG', 'ja', 'zh'])('is written in the language of the browser (%s)', (locale) => {
+    it.each(['de', 'en', 'da', 'fi', 'id', 'fa', 'ar-EG', 'ja', 'zh'])('is written in the language of the page (%s)', (locale) => {
         const [start, end, last] = [from.toLocaleString(locale), to.toLocaleTimeString(locale), later.toLocaleTimeString(locale)]
         const editor = open(`Scribe - ${start}`)
         writeEnd(editor, start, end)
         expect(header(editor)).toBe(`Scribe - ${start} – ${end}`)
         writeEnd(editor, null, last) // it went on
         expect(header(editor)).toBe(`Scribe - ${start} – ${last}`)
+    })
+
+    it('keeps what stands behind it for whoever reads it later', () => {
+        const editor = open('Scribe - 25.12.2026, 14:00:00 · Nur das Mikrofon')
+        writeEnd(editor, '25.12.2026, 14:00:00', '15:10:00')
+        expect(header(editor)).toBe('Scribe - 25.12.2026, 14:00:00 – 15:10:00 · Nur das Mikrofon')
+        writeEnd(editor, null, '16:20:00') // it went on
+        expect(header(editor)).toBe('Scribe - 25.12.2026, 14:00:00 – 16:20:00 · Nur das Mikrofon')
     })
 
     it.each([['Scribe - von mir geändert', null], ['Etwas anderes', null], ['Scribe - 24.12.2026, 08:30:37', '25.12.2026, 14:00:00']])('leaves "%s" as it is', (line, started) => {

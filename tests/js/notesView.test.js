@@ -23,6 +23,7 @@ import { appendSection } from '../../src/utils/transcriptDocument.js'
 let app
 let root
 let editor
+const instance = { value: null, __v_isRef: true }
 let live
 let answer
 let props
@@ -39,12 +40,12 @@ const chooseKind = async (name) => { [...root.querySelectorAll('form fieldset la
 const fill = async (label, value) => { field(label).value = value; field(label).dispatchEvent(new Event('input')); await nextTick() }
 /** As somebody does it: open the field, then click the name */
 const choosePerson = async (name) => {
-    root.querySelector('.person-field__button').click()
+    root.querySelector('.person-field input').click()
     await nextTick()
-    ;[...root.querySelectorAll('.person-form li button')].find(b => b.textContent.includes(name)).click()
+    ;[...root.querySelectorAll('.person-field [role=option]')].find(option => option.textContent.includes(name)).click()
     await nextTick()
 }
-const person = () => root.querySelector('.person-field__button').textContent.trim()
+const person = () => root.querySelector('.person-field input').value
 const submit = async () => { root.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true })); await nextTick() }
 const arrive = async (reply) => { live.refresh(); answer(reply); await new Promise(r => setTimeout(r)); await nextTick() }
 /** … and somebody has a look at the new ones, with the mouse */
@@ -70,7 +71,7 @@ beforeEach(async () => {
     events.length = 0
     props = shallowReactive({ live, people: ['Miriam Kaya', 'Jonas Wolf'].map(name => ({ key: name, name, user: null })), summaryBot: null, isClosing: false, isPosting: false, hasPostFailed: false })
     root = document.body.appendChild(document.createElement('div'))
-    app = createApp({ render: () => h(NotesView, { ...props, onPost: list => events.push(list ? list.map(note => note.text) : 'post'), onFinish: () => events.push('finish'), onBack: () => events.push('back'), onGoto: at => events.push(at) }) })
+    app = createApp({ render: () => h(NotesView, { ...props, ref: instance, onPost: list => events.push(list ? list.map(note => note.text) : 'post'), onFinish: () => events.push('finish'), onBack: () => events.push('back'), onGoto: at => events.push(at) }) })
     app.mount(root)
     await nextTick()
 })
@@ -98,6 +99,44 @@ it('leaves the cursor in the form, whatever the AI answers meanwhile: otherwise 
     expect(document.activeElement).toBe(textarea)
     expect(textarea.value).toBe('Es fehlen zwei')
     expect(shown()[0]).toBe('Es fehlen zwei')
+})
+
+describe('a name that is still being typed is kept, whatever becomes of the form', () => {
+    const typeName = async (name) => { const who = root.querySelector('.person-field input'); who.focus(); who.value = name; who.dispatchEvent(new Event('input')); await nextTick(); await nextTick() }
+
+    it('not the proposed person', async () => {
+        await click('Task')
+        expect(person()).toBe('Miriam Kaya')
+        await typeName('Omar Haddad')
+        expect(instance.value.unsaved().note).toMatchObject({ person: 'Omar Haddad', text: expect.stringContaining('Die hole ich ein.') })
+        // Another button leads back to the form instead of taking its place
+        await instance.value.capture('decision')
+        expect(person()).toBe('Omar Haddad')
+    })
+
+    it('also without a task so far, and it stands in the form afterwards', async () => {
+        await click('Task')
+        await fill('Task', '')
+        expect(instance.value.unsaved()).toBeNull() // Miriam was only proposed
+        await typeName('Omar')
+        const unsaved = instance.value.unsaved()
+        expect(unsaved.note).toMatchObject({ kind: 'task', person: 'Omar', text: '' })
+        await instance.value.resume(unsaved)
+        expect([person(), field('Task').value]).toEqual(['Omar', ''])
+    })
+
+    it('as nobody, if somebody has emptied the field', async () => {
+        await click('Task')
+        await typeName('')
+        expect(instance.value.unsaved().note.person).toBe('')
+    })
+
+    it('others do not read half a name, only whom it was for before', async () => {
+        const told = vi.spyOn(live, 'tellWriting')
+        await click('Task')
+        await typeName('Oma')
+        expect(told.mock.lastCall[0]).toEqual({ kind: 'task', person: 'Miriam Kaya' })
+    })
 })
 
 it('every entry stays the same element, whatever comes or goes above: it may be under the mouse', async () => {
@@ -330,7 +369,7 @@ it('the same button proposes the next one, not what was just written down with i
     await submit()
     // A decision about it is something else
     await click('Decision')
-    expect(field('Decision').value).toContain('Einladungen')
+    expect(root.querySelector('.note__others').textContent).toContain('Einladungen')
 })
 
 it('the proposal tells at once which week it is: what somebody sees is what they save', async () => {
@@ -755,7 +794,7 @@ describe('right after a sentence', () => {
     it('… unless nothing has sounded like it so far, and now something does: the captions of several people arrive in any order', async () => {
         running = [{ name: 'Miriam Kaya', text: 'das passt auch besser zu den Lieferterminen', start: 755, end: 758, isOver: true }]
         await click('Decision')
-        expect(field('Decision').value).toBe('Das passt auch besser zu den Lieferterminen')
+        expect(field('Decision').value).toBe('')
         finish('Wir nehmen den siebzehnten April.', 760)
         await pass(600)
         expect(field('Decision').value).toBe('Wir nehmen den 17. April.')
@@ -764,10 +803,166 @@ describe('right after a sentence', () => {
     it('without running text, the next finished sentence is the one', async () => {
         running = [] // whoever helps does not have it
         await click('Decision')
-        expect(field('Decision').value).toBe('Die hole ich bis Mittwoch ein.')
+        expect(field('Decision').value).toBe('')
         finish('Wir nehmen den siebzehnten April.', 760)
         await pass(600)
         expect(field('Decision').value).toBe('Wir nehmen den 17. April.')
+    })
+
+    describe('Enter in the middle of a sentence', () => {
+        const HALF = 'gut dann beschließen wir die Eröffnung ist am 27. Februar um'
+        const speak = (text, isOver = false) => { running = [{ name: 'Jonas Wolf', text, start: 760, end: 764, isOver }] }
+        const saved = () => readNotes(editor).map(({ text }) => text)
+        beforeEach(async () => {
+            speak(HALF)
+            await click('Decision')
+            expect(field('Decision').value).toBe('Die Eröffnung ist am 27. Februar um')
+            await submit()
+        })
+
+        it('waits for the rest, and then saves all of it', async () => {
+            expect(saved()).toEqual([])
+            expect(root.querySelector('form').textContent).toContain('Waiting for the end of the sentence')
+            speak(HALF, true) // somebody hesitates
+            await pass(3000)
+            expect(saved()).toEqual([])
+            speak(`${HALF} 14 Uhr`, true)
+            await pass(400)
+            expect(saved()).toEqual([])
+            await pass(2800) // nobody goes on speaking
+            expect(saved()).toEqual(['Die Eröffnung ist am 27. Februar um 14 Uhr'])
+            expect(root.querySelector('form')).toBeNull()
+        })
+
+        it('also if speech recognition takes the pause for the end', async () => {
+            finish('Gut, dann beschließen wir, die Eröffnung ist am 27. Februar um', 760)
+            await pass(1000)
+            expect(saved()).toEqual([])
+        })
+
+        it('or takes the finished text', async () => {
+            finish('Gut, dann beschließen wir, die Eröffnung ist am 27. Februar um 14 Uhr.', 760)
+            await pass(400)
+            expect(saved()).toEqual(['Die Eröffnung ist am 27. Februar um 14 Uhr.'])
+        })
+
+        it('is not proposed once more: the next form was filled with it as soon as its finished text was there', async () => {
+            speak(`${HALF} 14 Uhr`, true)
+            await pass(3200)
+            expect(saved()).toHaveLength(1)
+            await click('Decision')
+            expect(field('Decision').value).toBe('')
+            finish('Gut, dann beschließen wir, die Eröffnung ist am 27. Februar um 14 Uhr.', 760)
+            await pass(3000)
+            expect(field('Decision').value).toBe('')
+        })
+
+        it('asks if nothing more comes, and a second Enter saves it', async () => {
+            await pass(9000)
+            expect(saved()).toEqual([])
+            expect(root.querySelector('form').textContent).toContain('The sentence goes on. Save it like this?')
+            expect(instance.value.unsaved()?.note.text).toBe('Die Eröffnung ist am 27. Februar um')
+            await submit()
+            expect(saved()).toEqual(['Die Eröffnung ist am 27. Februar um'])
+        })
+
+        describe('an entry that waits is written when they go on with something else', () => {
+            const WAITING = 'Die Eröffnung ist am 27. Februar um'
+            const OTHER = 'Der Umzug ist im Mai'
+            it.each([['while it waits', 100], ['when it has given up and asks', 9000]])('another button, beside the full text, %s', async (when, ms) => {
+                await pass(ms)
+                instance.value.capture('question')
+                await pass(10)
+                expect(saved()).toEqual([WAITING])
+                expect(field('Open question')).toBeTruthy()
+                await pass(9000)
+                expect(saved()).toEqual([WAITING])
+            })
+            it('with what has come of it until then, and not a second time', async () => {
+                speak(`${HALF} 14 Uhr`)
+                instance.value.capture('task')
+                await pass(10)
+                finish('Gut, dann beschließen wir, die Eröffnung ist am 27. Februar um 14 Uhr.', 760)
+                await pass(9000)
+                expect(saved()).toEqual([`${WAITING} 14 Uhr`])
+            })
+            it.each(['Accept', 'Dismiss', 'Change'])('“%s” at a suggestion', async (action) => {
+                await click('Cancel')
+                live.refresh()
+                answer(`### 1 Decisions\n${OTHER} [00:12:20]`)
+                await pass(10)
+                button('Show the new suggestion')?.click()
+                await pass(10)
+                await click('Decision')
+                await submit()
+                await click(`${action}: ${OTHER}`)
+                await pass(10)
+                expect(saved()).toContain(WAITING)
+                expect(saved().includes(OTHER)).toBe(action === 'Accept')
+                expect(root.querySelector('form') !== null).toBe(action === 'Change')
+            })
+            it('without a connection it stays open, and closing the page asks', async () => {
+                const { isEditable } = editor
+                Object.defineProperty(editor, 'isEditable', { value: false, configurable: true, writable: true })
+                instance.value.capture('question')
+                await pass(10)
+                expect(field('Decision').value).toBe(WAITING)
+                await pass(9000)
+                await submit() // "Save it like this?"
+                expect(saved()).toEqual([])
+                expect(instance.value.unsaved()?.note.text).toBe(WAITING)
+                editor.isEditable = isEditable
+                instance.value.capture('question')
+                await pass(10)
+                expect(saved()).toEqual([WAITING])
+            })
+            it('if the overview is folded in, it is written by itself', async () => {
+                props.isShown = false
+                speak(`${HALF} 14 Uhr`, true)
+                await pass(4000)
+                expect(saved()).toEqual([`${WAITING} 14 Uhr`])
+            })
+        })
+
+        it('Escape gives it up', async () => {
+            await click('Cancel')
+            speak(`${HALF} 14 Uhr`, true)
+            await pass(1000)
+            expect([saved(), root.querySelector('form')]).toEqual([[], null])
+        })
+    })
+
+    it('a day is no end of a sentence either: "bis zum 8." without its month was saved as if it was finished', async () => {
+        const speak = (text) => { running = [{ name: 'Jonas Wolf', text, start: 760, end: 764, isOver: true }] }
+        speak('Ich rufe den Elektriker an, das mache ich bis zum 8.')
+        await click('Task')
+        await submit()
+        await pass(2600) // longer than a pause, but the finished text is still on its way
+        expect(readNotes(editor)).toEqual([])
+        finish('Ich rufe den Elektriker an, das mache ich bis zum 8. Jänner.', 760)
+        await pass(400)
+        const [{ text }] = readNotes(editor)
+        expect(text).toContain('Elektriker')
+        expect(text).toMatch(/8\. Jän|Jan(uary)? 8/)
+    })
+
+    it('… but a finished text may end with such a number', async () => {
+        running = [{ name: 'Jonas Wolf', text: 'Wir nehmen den Raum 8.', start: 760, end: 764, isOver: true }]
+        await click('Decision')
+        await submit()
+        expect(readNotes(editor)).toEqual([])
+        running = []
+        finish('Wir nehmen den Raum 8.', 760)
+        await pass(400)
+        expect(readNotes(editor)).toHaveLength(1)
+    })
+
+    it('own words are saved at once, whoever is speaking', async () => {
+        running = [{ name: 'Jonas Wolf', text: 'gut dann beschließen wir die Eröffnung ist am', start: 760, end: 764, isOver: false }]
+        await click('Decision')
+        await fill('Decision', 'Eröffnung im Februar')
+        await submit()
+        expect(readNotes(editor).map(({ text }) => text)).toEqual(['Eröffnung im Februar'])
     })
 
     it('whoever has written down one sentence and presses again gets the next one, as soon as it is there', async () => {
@@ -799,12 +994,16 @@ describe('right after a sentence', () => {
         expect(field('Open question').value).toBe('Wer hält die Rede?')
     })
 
-    it('whoever presses in the middle of a decision gets to see what was decided', async () => {
+    it('whoever presses in the middle of a decision gets its end, and what was decided can be chosen', async () => {
         running = [{ name: 'Jonas Wolf', text: 'gut dann machen wir das so', start: 760.7, end: 762, isOver: false }]
         await click('Decision')
         expect(field('Decision').value).toBe('Wir machen das so')
         finish('Gut, dann machen wir das so. Die alten Sessel bleiben, wir kaufen nur neue Tische.', 760)
         await pass(400)
+        expect(field('Decision').value).toBe('Wir machen das so.')
+        const other = [...root.querySelectorAll('.note__others button')].find(({ textContent }) => textContent.includes('Die alten Sessel'))
+        other.click()
+        await nextTick()
         expect(field('Decision').value).toBe('Die alten Sessel bleiben, wir kaufen nur neue Tische.')
     })
 
@@ -826,7 +1025,8 @@ describe('right after a sentence', () => {
     it('… also without running text', async () => {
         running = []
         await click('Open question')
-        expect(field('Open question').value).toBe('Die hole ich bis Mittwoch ein.')
+        expect(field('Open question').value).toBe('')
+        expect(root.querySelector('.note__others').textContent).toContain('Die hole ich bis Mittwoch ein.')
         finish('Und wer hält die Rede?', 760)
         await pass(400)
         expect(field('Open question').value).toBe('Wer hält die Rede?')
@@ -1195,7 +1395,7 @@ describe('somebody corrects what a note is', () => {
         await submit()
         await nextTick()
         expect(readNotes(editor).map(({ kind, text }) => [kind, text])).toEqual([['decision', 'Start im März'], ['question', 'Homeoffice bleibt']])
-        expect(seen).toEqual(['Homeoffice bleibt 12:20'])
+        expect(seen[0]).toBe('Homeoffice bleibt 12:20')
         delete Element.prototype.scrollIntoView
     })
 
@@ -1223,7 +1423,7 @@ describe('somebody corrects what a note is', () => {
         await nextTick()
         await click(`Change: ${words}`)
         for (const kind of ['Note', 'Decision', 'Task', 'Note', 'Task']) await chooseKind(kind)
-        expect(person()).toBe('Choose a person') // nobody had it before
+        expect(person()).toBe('') // nobody had it before
         await submit()
         expect(readNotes(editor)).toEqual([task])
     })
@@ -1265,11 +1465,11 @@ describe('somebody corrects what a note is', () => {
     })
 
     it('while writing it down', async () => {
-        await click('Decision')
+        await click('Note')
         await chooseKind('Task')
         expect(person()).toContain('Miriam Kaya')
         await submit()
-        expect(readNotes(editor)).toEqual([{ kind: 'task', text: 'Die hole ich ein. (by Wed, Dec 16, 2026)', person: 'Miriam Kaya', at: 740 }])
+        expect(readNotes(editor)).toEqual([{ kind: 'task', text: 'Uns fehlen zwei Angebote.', person: 'Miriam Kaya', at: 740 }])
     })
 })
 
@@ -1312,7 +1512,8 @@ describe('new suggestions wait until somebody wants to see them: in two rounds o
         delete Element.prototype.scrollIntoView
         expect(cards()).toEqual(['Der Umzug ist im Mai', 'Das Budget reicht', 'Der Aufzug fährt wieder'])
         // To the first of the new ones, also without a mouse
-        expect(seen.at(-1)).toContain('Der Umzug ist im Mai')
+        expect(seen[0]).toContain('Der Umzug ist im Mai')
+        expect(seen.at(-1)).toBe('Accept')
         expect(document.activeElement.getAttribute('aria-label')).toBe('Accept: Der Umzug ist im Mai')
         expect([...root.querySelectorAll('.note--fresh')].map(card => card.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Der Umzug'), expect.stringContaining('Der Aufzug')]))
     })
@@ -1401,20 +1602,39 @@ describe('somebody else has dismissed a suggestion', () => {
         expect(hint()).toBe('Has just been dismissed: Das Budget reicht')
         expect(root.querySelector('.notes__dropped').style.minHeight).toBe('87px')
         expect(root.querySelector('.notes__dropped').nextElementSibling.textContent).toContain('Der Aufzug fährt wieder')
+        expect(root.querySelector('.notes__dropped button')).toBeNull()
         // Until this user goes on
         await click('Dismiss: Der Aufzug fährt wieder')
-        expect(hint()).toBeUndefined()
+        expect(hint()).toBe('Dismissed: Der Aufzug fährt wieder Undo')
         expect(cards()).toBe(1)
     })
 
-    it('but nobody has to be told what they have done themselves, or what was accepted', async () => {
-        await click('Dismiss: Das Budget reicht')
-        await nextTick()
-        expect(hint()).toBeUndefined()
+    it('but nobody has to be told what was accepted', async () => {
         live.accept(live.suggestions.value.find(({ text }) => text === 'Der Umzug ist im Mai'))
         await nextTick()
         expect(hint()).toBeUndefined()
         expect(text()).toContain('Der Umzug ist im Mai')
+    })
+
+    it('by mistake: it can be brought back, in its place, until something else is done', async () => {
+        const order = () => [...root.querySelectorAll('.note--suggested .note__text')].map(card => card.textContent.replace(/\s*\d\d:\d\d\s*$/, '').trim())
+        const before = order()
+        root.querySelector('[aria-label="Dismiss: Das Budget reicht"]').focus()
+        await click('Dismiss: Das Budget reicht')
+        await nextTick()
+        expect(root.querySelector('[role=status]').textContent).toBe('Dismissed: Das Budget reicht')
+        // Without a mouse people are at the next one, and the way back stands right in front of it
+        expect(document.activeElement.getAttribute('aria-label')).toBe('Accept: Der Aufzug fährt wieder')
+        await click('Undo')
+        await nextTick()
+        expect(order()).toEqual(before)
+        expect(hint()).toBeUndefined()
+        expect(document.activeElement.getAttribute('aria-label')).toBe('Accept: Das Budget reicht')
+        // It can be dismissed once more, and then stays away
+        await click('Dismiss: Das Budget reicht')
+        await click('Accept: Der Aufzug fährt wieder')
+        expect(hint()).toBeUndefined()
+        expect(order()).not.toContain('Das Budget reicht')
     })
 
     it('nor about the one they are correcting themselves: their own words stand there afterwards', async () => {
@@ -1514,8 +1734,8 @@ describe('suggestions of the AI', () => {
         for (const note of root.querySelectorAll('.note')) note.scrollIntoView = () => shown.push(note.textContent)
         expect(button('2 suggestions of the AI')).toBeTruthy()
         await click('2 suggestions of the AI')
-        expect(shown).toHaveLength(1)
-        expect(shown[0]).toContain('Homeoffice bleibt')
+        expect(shown.every(text => text.includes('Homeoffice bleibt'))).toBe(true)
+        expect(shown).not.toHaveLength(0)
         // Without a mouse as well
         expect(document.activeElement.getAttribute('aria-label')).toBe('Accept: Homeoffice bleibt')
     })

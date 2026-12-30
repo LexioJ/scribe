@@ -13,6 +13,8 @@ class MockWorker extends EventTarget {
         super()
         worker = this
         this.windows = []
+        this.goesOn = []
+        this.releases = 0
         setTimeout(() => this.emit({ type: 'ready' }))
     }
 
@@ -20,6 +22,8 @@ class MockWorker extends EventTarget {
     terminate() {}
     postMessage({ type, data }) {
         if (type === 'init') queueMicrotask(() => this.emit({ type: 'initialized', data: {} }))
+        if (type === 'release') this.releases++
+        if (type === 'transcribe') this.goesOn.push(data.goesOn)
         if (type === 'transcribe') this.windows.push({ start: data.startTime, seconds: data.audio.length / 16000, stitchFrom: data.stitchFrom })
         if (type === 'flush') setTimeout(() => this.emit({ type: 'flushed' }))
     }
@@ -96,5 +100,35 @@ describe('windows cut by somebody who knows when people speak', () => {
         engine.skipSilence(0)
         await engine.finish()
         expect(worker.windows).toEqual([])
+    })
+})
+
+describe('the last words of a window are held back for the next one', () => {
+    it('only if it hears them as well', async () => {
+        hear(12)
+        worker.emit({ type: 'transcription_complete' })
+        hear(3)
+        await engine.finish()
+        expect(worker.goesOn).toEqual([true, false])
+    })
+
+    it('not if the sound behind them goes: at a pause without anything new, or in silence', () => {
+        hear(12)
+        worker.emit({ type: 'transcription_complete' })
+        engine.endWindow()
+        engine.endWindow()
+        expect(worker.releases).toBe(1)
+        hear(12, 0)
+        engine.skipSilence()
+        expect(worker.releases).toBe(2)
+    })
+
+    it('if the worker breaks, the page writes them before something else takes over', async () => {
+        const order = []
+        engine.disconnect()
+        await engine.connect({ onSegment: ({ text }) => order.push(text), onConnectionLost: () => order.push('lost') })
+        worker.emit({ type: 'held', data: { text: '900 Euro.', start: 11, end: 12, speaker: null, words: null } })
+        worker.onerror({ message: 'out of memory' })
+        expect(order).toEqual(['900 Euro.', 'lost'])
     })
 })

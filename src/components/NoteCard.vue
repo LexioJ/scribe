@@ -1,17 +1,30 @@
 <template>
-    <form v-if="isEditing" class="note note--open" :class="{ 'note--has-choice': alternatives.length }" :aria-busy="isSaving" @submit.prevent="submit" @keydown.esc.stop="$emit('cancel')">
+    <form v-if="isEditing" class="note note--open" :class="{ 'note--has-choice': alternatives.length }" :aria-busy="isSaving" @submit.prevent="submit" @keydown.esc.stop="$emit('cancel')" @keydown.enter="confirm">
         <ChoiceBar v-model="kind" class="note__kind" :label="t('scribe', 'Kind of entry')" :choices="KINDS.map(id => ({ id, label: kindName(id) }))" :is-readonly="isSaving" />
-        <PersonField v-if="isTask" v-model="person" :label="t('scribe', 'Who')" :people="people" :is-readonly="isSaving" />
         <!-- Right below its kind, so only a task needs to show it again -->
         <label :for="`${id}-text`" :class="{ 'hidden-visually': !isTask }">{{ kindName(kind) }}</label>
-        <!-- The cursor begins here, and the person stands in front of it -->
+        <!-- The cursor begins here, and whoever does not see the page should know at once whom it is proposed to -->
         <span v-if="isTask" :id="`${id}-who`" class="hidden-visually">{{ person ? t('scribe', 'Who: {name}', { name: person }, undefined, plain) : t('scribe', 'Who: nobody so far') }}</span>
-        <textarea :id="`${id}-text`" ref="field" :aria-describedby="isTask ? `${id}-who ${id}-news` : `${id}-news`" v-model="text" rows="3" maxlength="500" :readonly="isSaving" aria-keyshortcuts="Enter" @keydown.enter.exact.prevent="submit" />
-        <template v-if="isTask">
-            <label :for="`${id}-due`">{{ t('scribe', 'By when (optional)') }}</label>
-            <input :id="`${id}-due`" v-model="due" type="date" :readonly="isSaving">
-        </template>
-        <div class="note__actions">
+        <textarea :id="`${id}-text`" ref="field" :aria-describedby="isTask ? `${id}-who ${id}-news` : `${id}-news`" v-model="text" rows="3" maxlength="500" :readonly="isSaving" aria-keyshortcuts="Enter" />
+        <!-- Text, person, date, buttons: as people go through it with Tab. Beside each other, so that all of it is in sight on an enlarged page. -->
+        <div v-if="isTask" class="note__task">
+            <PersonField ref="personField" v-model="person" :label="t('scribe', 'Who')" :people="people" :is-readonly="isSaving" @typing="typedName = $event" />
+            <div class="note__due">
+                <label :for="`${id}-due`">{{ t('scribe', 'By when (optional)') }}</label>
+                <input
+                    :id="`${id}-due`"
+                    ref="dueField"
+                    v-model="due"
+                    type="date"
+                    :readonly="isSaving"
+                    @focus="openPicker"
+                    @blur="completeYear"
+                    @keydown.tab.exact.prevent="focusOn(firstButton())"
+                    @keydown.shift.tab.exact.prevent="personField.focus()"
+                    @keydown.esc="closePicker">
+            </div>
+        </div>
+        <div ref="actions" class="note__actions" @keydown.shift.tab.exact="backToDate">
             <NcButton type="submit" variant="primary" :disabled="!text.trim()">
                 <!-- Only what the AI has suggested has an id -->
                 {{ note.id === undefined ? t('scribe', 'Save') : t('scribe', 'Accept') }}
@@ -19,7 +32,7 @@
             <NcButton variant="tertiary" @click="$emit('cancel')">{{ t('scribe', 'Cancel') }}</NcButton>
             <NcButton v-if="!isSuggestion" variant="tertiary" @click="$emit('remove')">{{ t('scribe', 'Remove') }}</NcButton>
             <!-- Its place is always there if others work on it as well: the buttons do not move, and nobody has to scroll to see it. A screen reader tells it in any case. -->
-            <p :id="`${id}-news`" :class="others || isSaving ? 'note__news' : 'hidden-visually'" role="status">{{ news }}</p>
+            <p :id="`${id}-news`" :class="others || isSaving || isHalf ? 'note__news' : 'hidden-visually'" role="status">{{ news }}</p>
         </div>
         <!-- Below the buttons, so that they stay where they are -->
         <p v-if="settledAs === 'accepted' || (settledAs && !others)" class="note__quote note__hint">
@@ -40,7 +53,7 @@
         <div v-if="alternatives.length" class="note__others" role="group" :aria-labelledby="`${id}-others`">
             <p :id="`${id}-others`" class="note__quote">{{ t('scribe', 'Or something else that was just said:') }}</p>
             <button v-for="sentence in alternatives" :key="`${sentence.at} ${sentence.text}`" type="button" @click="$emit('choose', sentence)">
-                <span>{{ sentence.by }}: {{ sentence.text }}</span>
+                <span>{{ sentence.by && `${sentence.by}: ` }}{{ sentence.text }}</span>
             </button>
         </div>
     </form>
@@ -62,9 +75,9 @@
             <NcButton variant="tertiary" :aria-label="t('scribe', 'Change: {note}', { note: note.text }, undefined, plain)" :disabled="!canEdit" data-edit @click="$emit('edit')">{{ t('scribe', 'Change') }}</NcButton>
             <NcButton variant="tertiary" :aria-label="t('scribe', 'Dismiss: {note}', { note: note.text }, undefined, plain)" @click="$emit('dismiss')">{{ t('scribe', 'Dismiss') }}</NcButton>
         </div>
-        <div v-else class="note__tools">
+        <div v-else-if="!isReadonly" class="note__tools">
             <!-- The same mark as in the list after the call. A check mark in front of every entry looked like "done". -->
-            <InChat is-short variant="tertiary" :is-posting="isPosting" :name="note.text" :is-in-chat="chatState === 'sent'" @post="$emit('post')" />
+            <InChat v-if="hasChat" is-short variant="tertiary" :is-posting="isPosting" :name="note.text" :is-in-chat="chatState === 'sent'" @post="$emit('post')" />
             <NcButton
                 variant="tertiary"
                 :aria-label="t('scribe', 'Change: {note}', { note: note.text }, undefined, plain)"
@@ -88,9 +101,12 @@ import ChoiceBar from './ChoiceBar.vue'
 import ForYou from './ForYou.vue'
 import InChat from './InChat.vue'
 import PersonField from './PersonField.vue'
-import { scrollerOf } from '../talk/keepPlace.js'
+import { isFirefox } from '../utils/browserPack.js'
+import { focusOn, isWithMouse } from '../utils/focus.js'
+import { countOnce, isComposing } from '../utils/keys.js'
+import { scrollerOf } from '../utils/keepPlace.js'
 import { dateTask } from '../utils/deadline.js'
-import { splitDue, withDue } from '../utils/due.js'
+import { isMeantYear, splitDue, withDue, withWholeYear } from '../utils/due.js'
 import { KINDS, kindName, writingText } from '../utils/noteKinds.js'
 import { lineOf, splitPerson } from '../utils/notes.js'
 import { shortTime } from '../utils/transcriptDocument.js'
@@ -113,6 +129,8 @@ const props = defineProps({
     quote: { type: String, default: '' },
     /** The sentence was cut off, its end comes in a moment */
     isCatchingUp: { type: Boolean, default: false },
+    /** Its end did not come in time. Whoever saves it now knows that. */
+    isHalf: { type: Boolean, default: false },
     /** … and when that was, if not at the time of the note */
     saidAt: { type: Number, default: null },
     speaker: { type: String, default: '' },
@@ -133,6 +151,10 @@ const props = defineProps({
     /** 'sent' | 'outdated' | null, see useLiveNotes() */
     chatState: { type: String, default: null },
     isPosting: { type: Boolean, default: false },
+    /** A recording in the app has none */
+    hasChat: { type: Boolean, default: true },
+    /** Somebody may only read the document */
+    isReadonly: { type: Boolean, default: false },
 })
 /** typing: the note as it would be saved now, null without any words; and what it is about, also without words: { kind, person } */
 const emit = defineEmits(['accept', 'edit', 'dismiss', 'remove', 'cancel', 'save', 'typing', 'choose', 'goto', 'post'])
@@ -140,11 +162,17 @@ const plain = { escape: false, sanitize: false }
 
 const id = useId()
 const field = ref(null)
+const personField = ref(null)
+const dueField = ref(null)
+const actions = ref(null)
 const kind = ref(props.note.kind)
 const isTask = computed(() => kind.value === 'task')
 const text = ref('')
 /** Only a task has fields for these two. Everywhere else they are a part of the text. */
 const person = ref('')
+/** … and what somebody is typing there right now, null: nothing. It only counts if the form goes before they are done. */
+const typedName = ref(null)
+let proposedPerson = ''
 const due = ref('')
 /** The date as it stands there. Somebody else may have written it in another way or language: it stays unless it changes. */
 let written = { due: '', words: '' }
@@ -175,7 +203,8 @@ const rivalText = computed(() => {
 /** What others have to do with it, in one line */
 const twinText = computed(() => props.twin ? `${t('scribe', 'This seems to stand there already:')} ${t('scribe', '“{quote}”', { quote: lineOf(props.twin) }, undefined, plain)}` : '')
 const news = computed(() => {
-    if (props.isSaving) return t('scribe', 'Saving …')
+    if (props.isSaving) return props.isNew ? t('scribe', 'Waiting for the end of the sentence …') : t('scribe', 'Saving …')
+    if (props.isHalf) return t('scribe', 'The sentence goes on. Save it like this?')
     if (props.settledAs) return props.settledAs === 'accepted' ? t('scribe', 'Somebody else has just accepted this.') : t('scribe', 'Somebody else has just dismissed this.')
     return twinText.value || rivalText.value
 })
@@ -190,7 +219,8 @@ function fillIn(whole, name) {
 const getFields = () => ({ text: text.value, person: person.value, due: due.value, written })
 function setFields(values) {
     text.value = values.text
-    person.value = values.person
+    person.value = proposedPerson = values.person
+    typedName.value = null
     due.value = values.due
     written = values.written
 }
@@ -200,7 +230,7 @@ const withDeadline = (words) => props.day && !splitDue(words).due ? dateTask(wor
 
 function textWithDate(words) {
     if (!words) return ''
-    if (due.value !== written.due) return withDue(words, due.value)
+    if (due.value !== written.due && isMeantYear(due.value)) return withDue(words, withWholeYear(due.value))
     // Whoever types "bis Freitag" means that, and not the date of the proposal they have just replaced. But maybe it stood there before.
     const typed = withDeadline(words)
     const isTyped = splitDue(typed).due !== splitDue(withDeadline(proposed)).due
@@ -240,20 +270,80 @@ watch(kind, (now, before) => {
 /** "Nächste Woche" says nothing to whoever reads the minutes later */
 const withWeek = (words) => nameWeeks(words, props.day, props.note.text)
 
-function compose() {
+function compose(name = tidy(person.value)) {
     const whole = tidy(text.value)
     if (!whole) return null
     if (!isTask.value) return { ...props.note, kind: kind.value, text: withWeek(whole), person: '' }
     // "Jonas Wolf: Räume buchen", although there is a field for the person
     const typed = whole === proposed ? { text: whole } : splitPerson(whole, listNames())
-    return { ...props.note, kind: kind.value, text: withWeek(textWithDate(typed.text)), person: typed.person || tidy(person.value) }
+    return { ...props.note, kind: kind.value, text: withWeek(textWithDate(typed.text)), person: typed.person || name }
 }
-watch([kind, text, person, due], () => emit('typing', compose(), { kind: kind.value, person: isTask.value ? tidy(person.value) : '' }))
+/** What must not get lost: also half a name, and a name without any task so far */
+function draft() {
+    const name = isTask.value ? tidy(typedName.value ?? person.value) : ''
+    return compose(name) ?? (name && name !== proposedPerson ? { ...props.note, kind: kind.value, text: '', person: name } : null)
+}
+watch([kind, text, person, due, typedName], () => emit('typing', draft(), { kind: kind.value, person: isTask.value ? tidy(person.value) : '' }))
 
 function submit() {
+    completeYear()
     const note = compose()
     if (note) emit('save', note)
 }
+
+/** Enter saves from every field: the person has been taken by then, see PersonField. The browser says if a date is only half there. */
+function confirm(event) {
+    if (isComposing(event)) return
+    // Held down since the form was opened
+    if (event.repeat) return event.preventDefault()
+    const isText = event.target.matches('textarea')
+    if (isText && (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey)) return
+    const form = event.currentTarget
+    countOnce(event, form)
+    if (!isText && !event.target.matches('input')) return // a button
+    event.preventDefault()
+    // Firefox only tells a year that is not finished when the field is left. Until then the old one counts, and was saved.
+    if (event.target === dueField.value && isFirefox() && text.value.trim()) firstButton().focus()
+    checkYear()
+    form.requestSubmit()
+}
+
+const firstButton = () => actions.value.querySelector('button:not(:disabled)')
+/** In the browser, day, month, year and calendar are four stops. For Tab they are one, the arrows lead from one to the next. */
+function backToDate(event) {
+    if (!isTask.value || event.target !== firstButton()) return
+    event.preventDefault()
+    focusOn(dueField.value)
+}
+
+/**
+ * The calendar opens with the focus, but only in Firefox: there all keys still go into the field. In Chrome (159) an open calendar
+ * swallows digits, Tab and Enter, and the page does not even get to know about them. Typing a date counts more. With the mouse the
+ * browser opens it itself.
+ */
+function openPicker() {
+    if (!isFirefox() || isWithMouse() || props.isSaving) return
+    try {
+        dueField.value.showPicker()
+    } catch {
+        // Not allowed right now, for example without any key before. Then it is simply a field.
+    }
+}
+function closePicker(event) {
+    try {
+        if (event.target.matches(':open')) event.stopPropagation()
+    } catch {
+        // An older browser does not know this. Its calendar gets the key itself.
+    }
+}
+function completeYear() {
+    due.value = withWholeYear(due.value)
+}
+/** Then the browser does not let it be saved, and says why. An old date that stood there already is none of our business. */
+function checkYear() {
+    dueField.value?.setCustomValidity(due.value === written.due || isMeantYear(due.value) ? '' : t('scribe', 'The year is not complete.'))
+}
+watch([due, dueField], checkYear, { flush: 'post' })
 
 onMounted(async () => {
     if (!props.isEditing || !props.takesFocus) return
@@ -415,6 +505,35 @@ button.note__time:focus-visible,
     margin-inline-start: 4px;
     font-weight: normal;
 }
+/* On an enlarged page, kind, person, date and text have to be in sight together, also in the low column after the end */
+@media (max-height: 500px) {
+    .note--open {
+        padding-block: 6px 2px;
+    }
+    .note--open .note__kind {
+        margin-bottom: 4px;
+    }
+    /* The kind stands right above it. A screen reader still says it. */
+    .note--open > label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .note textarea {
+        min-height: 0;
+        height: calc(2lh + 12px);
+        margin-bottom: 0;
+    }
+    .note--open .note__actions {
+        padding-block-start: 4px;
+    }
+    .note__due input,
+    .note__task :deep(.person-field) {
+        margin-bottom: 4px;
+    }
+}
 .note__kind {
     /* All four in one line in the sidebar of Talk */
     --choice-padding: 6px;
@@ -422,11 +541,51 @@ button.note__time:focus-visible,
     margin: 0 0 8px;
     font-size: .9em;
 }
-.note > label {
+.note__task {
+    display: flex;
+    gap: 0 8px;
+    /* Its content must not widen the form, and in the sidebar of Talk every pixel counts */
+    container-type: inline-size;
+}
+.note__task > :first-child {
+    flex: 1 1 0;
+    min-width: 0;
+}
+.note__due {
+    flex: none;
+    width: 138px;
+}
+@container (max-width: 340px) {
+    .note__due {
+        width: 124px;
+    }
+    /* The name needs the room */
+    .note__task :deep(:is(.person-field__avatar, .person-field__down)) {
+        display: none;
+    }
+    .note__task :deep(.person-field__row) {
+        gap: 0;
+        padding-inline: 4px 2px;
+    }
+}
+/* Firefox needs more for a date, and cut off the year */
+@supports (-moz-appearance: none) {
+    .note__due {
+        width: 138px;
+    }
+}
+.note__due input {
+    width: 100%;
+    /* As high as the person beside it */
+    height: var(--default-clickable-area, 34px);
+    margin: 2px 0 8px;
+    padding-inline: 6px;
+}
+.note > label,
+.note__due > label {
     color: var(--color-text-maxcontrast);
     font-size: .9em;
 }
-.note > input,
 .note textarea {
     width: 100%;
     margin: 2px 0 8px;

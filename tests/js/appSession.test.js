@@ -133,6 +133,8 @@ beforeEach(async () => {
                     setTimeout(onLoaded, 0)
                 } else {
                     editor.onLoaded = (callback) => setTimeout(callback, 0)
+                    el.innerHTML = '<div class="ProseMirror"></div>'
+                    tiptap.view.dom = el.firstChild
                     editor.vm = { editor: tiptap, $children: [] }
                 }
                 editors.push(editor)
@@ -187,14 +189,44 @@ async function stop() {
     await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy(), { timeout: 3000 })
 }
 
+describe('the keyboard focus while the language pack is loading', () => {
+    afterEach(() => { Recognition.available = async () => 'available'; delete Recognition.install; globalThis.localStorage?.clear?.() })
+    async function wait() {
+        Recognition.available = async () => 'downloadable'
+        Recognition.install = () => new Promise(() => {})
+        vi.stubGlobal('Worker', class { postMessage() {} terminate() {} addEventListener() {} })
+        const get = axios.get.getMockImplementation()
+        axios.get.mockImplementation(async url => url.includes('models/status') ? { data: { data: { status: 'available' } } } : get(url))
+        document.body.append(root)
+        await press('Meeting')
+        await vi.waitFor(() => expect(button('Start right away with Whisper')).toBeTruthy(), { timeout: 3000 })
+    }
+    it('whoever goes on with Whisper is not at the top of the page afterwards', async () => {
+        await wait()
+        button('Start right away with Whisper').focus()
+        button('Start right away with Whisper').click()
+        await vi.waitFor(() => expect(button('Start right away with Whisper')).toBeFalsy())
+        await nextTick()
+        expect(document.activeElement).toBe(root.querySelector('.workspace'))
+    })
+    it('nobody is taken away from where they are, not even from nowhere', async () => {
+        await wait()
+        document.activeElement.blur()
+        button('Start right away with Whisper').click()
+        await vi.waitFor(() => expect(button('Start right away with Whisper')).toBeFalsy())
+        await nextTick()
+        expect(document.activeElement).toBe(document.body)
+    })
+})
+
 describe('sound for the more accurate text', () => {
     afterEach(() => { for (const key of ['improvesTranscripts', 'transcriptionMode']) delete state.config[key] })
     let notice
-    async function startWith(transcriptionMode) {
+    async function startWith(transcriptionMode, improvesTranscripts = true) {
         const recorder = vi.fn(function () { return { start() {}, stop() {}, addEventListener() {}, state: 'inactive' } })
         recorder.isTypeSupported = () => true
         vi.stubGlobal('MediaRecorder', recorder)
-        Object.assign(state.config, { improvesTranscripts: true, transcriptionMode })
+        Object.assign(state.config, { improvesTranscripts, transcriptionMode })
         app = createApp(App)
         app.mount(root)
         notice = root.querySelector('.start__privacy').textContent
@@ -208,7 +240,20 @@ describe('sound for the more accurate text', () => {
         app.unmount()
         // The capture itself has a recorder as well
         expect(await startWith('offline')).toBe(withService - 1)
-        expect(notice.trim()).toBe('Your voice stays on this device or on your organization\'s server.')
+        expect(notice.trim()).toBe('While you record, your voice stays on this device or on your organization\'s server.')
+    })
+    it.each([['auto', true, true], ['offline', true, false], ['auto', false, false]])('the panel promises names after the recording only if a service listens again (%s, service: %s)', async (transcriptionMode, improvesTranscripts, expected) => {
+        app.unmount()
+        await startWith(transcriptionMode, improvesTranscripts)
+        await press('Add person')
+        const name = root.querySelector('.people form input, .people input')
+        name.value = 'Ben'
+        name.dispatchEvent(new Event('input'))
+        await nextTick()
+        name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        name.closest('form')?.dispatchEvent(new Event('submit', { cancelable: true }))
+        await vi.waitFor(() => expect(root.querySelector('.people ul').textContent).toContain('Ben'))
+        expect(root.querySelector('.people').textContent.includes('Scribe tries to tell the voices apart, and then you can give them these names')).toBe(expected)
     })
 })
 
@@ -658,6 +703,35 @@ describe('recording session', () => {
             await vi.waitFor(() => expect(button('Meeting')).toBeTruthy()) // back at the beginning
         })
 
+        it('is deleted although a new title still waits for its file', async () => {
+            await start()
+            await say('Guten Tag')
+            await stop()
+            await vi.waitFor(() => expect(button('Delete')).toBeTruthy())
+            let name = 'x.md'
+            const others = axios.getMockImplementation()
+            const nameOf = url => decodeURIComponent(url.split('/').at(-1))
+            axios.mockImplementation(async (options) => {
+                if (options.method === 'MOVE') name = nameOf(options.headers.Destination)
+                if (options.method === 'DELETE' && nameOf(options.url) !== name) throw Object.assign(new Error('404'), { response: { status: 404 } })
+                return others(options)
+            })
+            const field = root.querySelector('#scribe-title')
+            field.value = 'Budget'
+            field.dispatchEvent(new Event('input'))
+            field.dispatchEvent(new Event('change'))
+            const text = root.querySelector('.ProseMirror')
+            text.tabIndex = 0
+            text.focus()
+            await new Promise(resolve => setTimeout(resolve, 600))
+            expect(name).toBe('x.md')
+            await press('Delete')
+            await vi.waitFor(() => expect(removals()).toHaveLength(1), { timeout: 5000 })
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(showError.mock.calls.flat()).toEqual([])
+            expect(removals()).toEqual(['Budget.md'])
+        })
+
         it('the Tab key leads on from every entry: with a single action there is no menu to jump to, and the focus was stuck', async () => {
             await vi.waitFor(() => expect(button('Delete')).toBeTruthy())
             const link = button('Delete').closest('li').querySelector('a')
@@ -755,9 +829,10 @@ describe('recording session', () => {
         expect(showConfirmation).toHaveBeenCalledOnce()
     }, 15_000)
 
-    it.each([['tab', 'browser'], ['tab', 'monitor'], ['both', 'window']])('says so at once if nothing but the picture was shared: %s, %s', async (source, displaySurface) => {
+    it.each([['tab', 'browser', 'No sound was shared'], ['tab', 'monitor', 'No sound was shared'], ['both', 'window', 'The window was shared without sound']])('says so at once if nothing but the picture was shared: %s, %s', async (source, displaySurface, message) => {
         const track = { stop: vi.fn(), getSettings: () => ({ displaySurface }) }
         const getUserMedia = navigator.mediaDevices.getUserMedia = vi.fn()
+        navigator.mediaDevices.getSupportedConstraints = () => ({ suppressLocalAudioPlayback: true })
         navigator.mediaDevices.getDisplayMedia = vi.fn(async () => ({ getTracks: () => [track], getVideoTracks: () => [track], getAudioTracks: () => [] }))
         const Loads = vi.fn(function () { return { addEventListener() {}, postMessage() {}, terminate() {} } }) // Whisper in the browser
         vi.stubGlobal('Worker', Loads)
@@ -770,7 +845,7 @@ describe('recording session', () => {
         select.dispatchEvent(new Event('change'))
         await press('Meeting')
         await vi.waitFor(() => expect(button('Try again')).toBeTruthy(), { timeout: 3000 })
-        expect(root.textContent).toContain('No sound was shared')
+        expect(root.textContent).toContain(message)
         expect(root.textContent).not.toContain('may not use the microphone')
         expect(track.stop).toHaveBeenCalled()
         // Before speech recognition loads, and before anybody is asked for the microphone
@@ -901,6 +976,100 @@ describe('recording session', () => {
         expect(editors[0].html).toContain('Nur zum Mitlesen')
         expect(root.querySelector('.workspace__document').style.getPropertyValue('--reading-size')).toBe('40px')
         expect(showSuccess).not.toHaveBeenCalled()
+    })
+
+    describe('finishing without having kept anything', () => {
+        const TEXT = 'Nur zum Mitlesen'
+        const isAsked = () => root.textContent.includes('Keep the text?')
+        const inDialog = (label) => [...root.querySelectorAll('button')].filter(b => b.textContent.trim() === label).at(-1)
+        async function readAndFinish() {
+            await start('Read along')
+            recognizers[0].final(TEXT)
+            await vi.waitFor(() => expect(root.querySelector('.captions').textContent).toContain(TEXT))
+            await press('Finish')
+            await nextTick()
+        }
+        it('asks once, and goes on listening until there is an answer', async () => {
+            await readAndFinish()
+            expect(isAsked()).toBe(true)
+            expect(recognizers[0].listening).toBe(true)
+            expect(axios.put).not.toHaveBeenCalled()
+            recognizers[0].final('Das kam noch dazu')
+            await vi.waitFor(() => expect(root.querySelector('.captions').textContent).toContain('Das kam noch dazu'))
+            inDialog('Keep text').click()
+            inDialog('Keep text').click() // a double click
+            await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy(), { timeout: 3000 })
+            expect(isAsked()).toBe(false)
+            expect(recognizers[0].listening).toBe(false)
+            expect(editors).toHaveLength(1)
+            expect(editors[0].html).toContain(TEXT)
+            expect(editors[0].html).toContain('Das kam noch dazu')
+            // Nobody knows who has said that
+            expect(editors[0].html).not.toContain('Anna')
+        })
+        it('stores nothing if somebody does not want the text', async () => {
+            await readAndFinish()
+            await press('Discard text')
+            await vi.waitFor(() => expect(button('Finish')).toBeFalsy(), { timeout: 3000 })
+            expect(micTracks.every(track => track.stopped)).toBe(true)
+            expect(axios.put).not.toHaveBeenCalled()
+            expect(editors).toHaveLength(0)
+        })
+        it('keeps the text on the page if the file cannot be created', async () => {
+            await readAndFinish()
+            axios.put.mockRejectedValue(new Error('507'))
+            inDialog('Keep text').click()
+            await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy(), { timeout: 5000 })
+            expect(root.querySelector('.workspace').textContent).toContain(TEXT)
+            expect(button('Try again')).toBeTruthy()
+        })
+        it('does not ask if nobody has said anything', async () => {
+            await start('Read along')
+            await press('Finish')
+            await vi.waitFor(() => expect(button('Finish')).toBeFalsy(), { timeout: 3000 })
+            expect(isAsked()).toBe(false)
+        })
+        it('does not ask if the text is being kept, also as long as the file is not there yet', async () => {
+            await start('Read along')
+            recognizers[0].final(TEXT)
+            await vi.waitFor(() => expect(root.querySelector('.captions').textContent).toContain(TEXT))
+            let answer
+            axios.put.mockReturnValue(new Promise((resolve) => { answer = () => resolve({}) }))
+            await press('Keep text')
+            await press('Finish')
+            await nextTick()
+            expect(isAsked()).toBe(false)
+            answer()
+            await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy(), { timeout: 3000 })
+            expect(editors[0].html).toContain(TEXT)
+        })
+        it('closing the question is no answer: nothing is stored, nothing is gone, and "Finish" asks again', async () => {
+            await readAndFinish()
+            const leaving = new Event('beforeunload', { cancelable: true })
+            window.dispatchEvent(leaving)
+            expect(leaving.defaultPrevented).toBe(true)
+            inDialog('Discard text').parentElement.dispatchEvent(new Event('closing'))
+            await nextTick()
+            expect(isAsked()).toBe(false)
+            expect(recognizers[0].listening).toBe(true)
+            expect(root.querySelector('.captions').textContent).toContain(TEXT)
+            expect(axios.put).not.toHaveBeenCalled()
+            await press('Finish')
+            await nextTick()
+            expect(isAsked()).toBe(true)
+            expect(recognizers[0].listening).toBe(true)
+        })
+        it('asks again if the text could not be kept before', async () => {
+            await start('Read along')
+            recognizers[0].final(TEXT)
+            await vi.waitFor(() => expect(root.querySelector('.captions').textContent).toContain(TEXT))
+            axios.put.mockRejectedValue(new Error('507'))
+            await press('Keep text')
+            await vi.waitFor(() => expect(showError).toHaveBeenCalled())
+            await press('Finish')
+            await nextTick()
+            expect(isAsked()).toBe(true)
+        })
     })
 
     it('whoever has read along on an enlarged page goes on reading: in the same large letters, and not behind title and buttons', async () => {

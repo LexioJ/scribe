@@ -3,23 +3,25 @@ declare(strict_types=1);
 namespace OCA\Scribe\Service;
 
 use InvalidArgumentException;
-use OCA\Scribe\AppInfo\Application;
 use OCP\Files\File;
 use OCP\Http\Client\IClientService;
-use OCP\IAppConfig;
 use OCP\TaskProcessing\IManager;
 use OCP\TaskProcessing\ISynchronousProvider;
+use OCP\TaskProcessing\TaskTypes\AudioToText;
 use RuntimeException;
 
 /**
  * Turns a finished recording into text, with the service the admin has chosen.
  */
 class SpeechService {
-    public const OFF = 'off';
+    public const OFF = ServiceSettings::OFF;
     /** The speech recognition of another Nextcloud app */
-    public const NEXTCLOUD = 'nextcloud';
+    public const NEXTCLOUD = ServiceSettings::NEXTCLOUD;
     /** An OpenAI-compatible server, for example WhisperLiveKit */
-    public const SERVER = 'server';
+    public const SERVER = ServiceSettings::SERVER;
+
+    private const TASK = 'speech';
+    private const ENDPOINT = '/audio/transcriptions';
 
     /** Plain "core:audio2text" has no times, so nobody could be matched to the text */
     private const TASK_TYPE = 'core:audio2text:subtitles';
@@ -27,20 +29,18 @@ class SpeechService {
     private const CHECK_TIMEOUT_SECONDS = 60;
 
     public function __construct(
-        private IAppConfig $config,
+        private ServiceSettings $settings,
         private IClientService $clientService,
         private IManager $taskManager,
         private TranscriptWriter $writer,
+        private NextcloudTasks $tasks,
+        private ServiceCheck $serviceCheck,
+        private RecordingStorage $storage,
     ) {}
 
     /** @return array{source: string, url: string, model: string, hasKey: bool} */
     public function getSettings(): array {
-        return [
-            'source' => $this->config->getValueString(Application::APP_ID, 'speech_source', self::OFF),
-            'url' => $this->config->getValueString(Application::APP_ID, 'speech_url'),
-            'model' => $this->config->getValueString(Application::APP_ID, 'speech_model'),
-            'hasKey' => $this->key() !== '',
-        ];
+        return $this->settings->read(self::TASK, self::OFF);
     }
 
     /**
@@ -49,28 +49,7 @@ class SpeechService {
      * @throws InvalidArgumentException
      */
     public function updateSettings(?string $source, ?string $url, ?string $model, #[\SensitiveParameter] ?string $key): void {
-        if ($source !== null && !in_array($source, [self::OFF, self::NEXTCLOUD, self::SERVER], true)) {
-            throw new InvalidArgumentException('Unknown source');
-        }
-        if ($url !== null) {
-            $url = $this->validateUrl($url);
-            $current = $this->getSettings()['url'];
-            // A stored key must not be sent to an address it was not entered for
-            if ($key === null && $this->origin($url) !== $this->origin($current)) {
-                $key = '';
-            }
-            $this->config->setValueString(Application::APP_ID, 'speech_url', $url);
-        }
-        if ($model !== null) {
-            $this->config->setValueString(Application::APP_ID, 'speech_model', mb_substr(trim($model), 0, 200));
-        }
-        if ($key !== null) {
-            // Sensitive values are encrypted in the database
-            $this->config->setValueString(Application::APP_ID, 'speech_key', trim($key), sensitive: true);
-        }
-        if ($source !== null) {
-            $this->config->setValueString(Application::APP_ID, 'speech_source', $source);
-        }
+        $this->settings->update(self::TASK, self::ENDPOINT, $source, $url, $model, $key);
     }
 
     /** Whether recordings can be turned into a better text */
@@ -83,13 +62,33 @@ class SpeechService {
         };
     }
 
+    /** Whether the service gets the own words. The interface of Nextcloud has no field for them. */
+    public function takesWords(): bool {
+        return $this->getSettings()['source'] === self::SERVER && $this->isReady();
+    }
+
     public function hasNextcloudProvider(): bool {
-        return $this->nextcloudProvider() !== null;
+        return $this->tasks->isReady(self::TASK_TYPE) && $this->nextcloudProvider() !== null;
+    }
+
+    /**
+     * What administrators have to know if it does not work. The similar task without times is easily taken for the right
+     * one, so they get to know that it is there, but not enough.
+     *
+     * @return array{state: 'ready'|'soon'|'off'|'external'|'missing', hasPlain: bool} see NextcloudTasks;
+     *   external: the app runs outside of Nextcloud (AppAPI)
+     */
+    public function nextcloudState(): array {
+        $state = $this->tasks->state(self::TASK_TYPE);
+        return [
+            'state' => in_array($state, ['ready', 'soon'], true) && $this->nextcloudProvider() === null ? 'external' : $state,
+            'hasPlain' => $this->tasks->isReady(AudioToText::ID),
+        ];
     }
 
     /**
      * @return list<array{start: float, end: float, text: string, speaker: ?string}>
-     * @param bool $tellVoicesApart Not needed if people were chosen while recording
+     * @param bool $tellVoicesApart Not needed if that was done while recording
      * @param string $extension Of the sound file, for example "mp3"
      * @param string $hint Words that may occur. The interface of Nextcloud has no field for it.
      * @throws RuntimeException If the service does not deliver text with times
@@ -110,15 +109,34 @@ class SpeechService {
     }
 
     /**
-     * Send a second of silence to the server.
+     * Send two short tones to the service, no voice.
      *
-     * @throws RuntimeException If it does not answer as expected
+     * @return array{works: bool, problem?: string, status?: int} see ServiceCheck; 'nextcloud': the service of another app
+     *   has reported an error, 'times': it has answered without times
      */
-    public function check(): void {
-        $sound = str_repeat("\0", 32000);
-        $wav = 'RIFF' . pack('V', 36 + strlen($sound)) . 'WAVEfmt ' . pack('VvvVVvv', 16, 1, 1, 16000, 32000, 2, 16)
+    public function check(string $userId): array {
+        if ($this->getSettings()['source'] !== self::NEXTCLOUD) {
+            return $this->serviceCheck->run(self::TASK, fn () => $this->askServer(fn () => $this->testSound(), 'check.wav', 'en', self::CHECK_TIMEOUT_SECONDS, true));
+        }
+        try {
+            $subtitles = trim($this->storage->withTestSound($this->testSound(), fn (File $sound): string => $this->readSubtitles($sound, $userId, 'en')));
+        } catch (\Throwable $e) {
+            // What the service itself says is in the log already, if the other app writes it there
+            return ['works' => false, 'problem' => 'nextcloud'];
+        }
+        // Nobody has said anything, so there may be no subtitles, but no plain text either
+        $hasTimes = $subtitles === '' || str_starts_with($subtitles, 'WEBVTT') || $this->writer->parseSubtitles($subtitles) !== [];
+        return $hasTimes ? ['works' => true] : ['works' => false, 'problem' => 'times'];
+    }
+
+    /** Two seconds as a WAV file, 16 kHz */
+    private function testSound(): string {
+        $sound = '';
+        for ($i = 0; $i < 32000; $i++) {
+            $sound .= pack('v', (int)(3000 * sin(2 * M_PI * ($i < 16000 ? 440 : 660) * $i / 16000)) & 0xFFFF);
+        }
+        return 'RIFF' . pack('V', 36 + strlen($sound)) . 'WAVEfmt ' . pack('VvvVVvv', 16, 1, 1, 16000, 32000, 2, 16)
             . 'data' . pack('V', strlen($sound)) . $sound;
-        $this->askServer(fn () => $wav, 'check.wav', 'en', self::CHECK_TIMEOUT_SECONDS, true);
     }
 
     /**
@@ -135,6 +153,10 @@ class SpeechService {
     }
 
     private function askNextcloud(File $audio, string $userId, string $language): array {
+        return $this->writer->parseSubtitles($this->readSubtitles($audio, $userId, $language));
+    }
+
+    private function readSubtitles(File $audio, string $userId, string $language): string {
         $provider = $this->nextcloudProvider() ?? throw new RuntimeException('No app offers subtitles');
         $input = [...$provider->getOptionalInputShapeDefaults(), 'input' => $audio];
         $languages = array_map(fn ($value) => $value->getValue(), $provider->getOptionalInputShapeEnumValues()['language'] ?? []);
@@ -142,7 +164,7 @@ class SpeechService {
             $input['language'] = $language;
         }
         $output = $provider->process($userId, $input, fn (): bool => true)['output'] ?? '';
-        return $this->writer->parseSubtitles(is_string($output) ? $output : (string)$output->getData());
+        return is_string($output) ? $output : (string)$output->getData();
     }
 
     /**
@@ -163,13 +185,14 @@ class SpeechService {
     /** @return array|int The answer, or the status if it is not usable */
     private function sendSound(callable $open, string $fileName, string $language, int $timeout, bool $tellVoicesApart, #[\SensitiveParameter] string $hint): array|int {
         $settings = $this->getSettings();
-        $url = $settings['url'] . '/audio/transcriptions';
+        $url = $settings['url'] . self::ENDPOINT;
+        $key = $this->settings->key(self::TASK);
         $status = 0;
         // Only some servers can tell voices apart; the others refuse this format.
         // The other one has times for single words, better for people chosen by hand.
         foreach ($tellVoicesApart ? ['diarized_json', 'verbose_json'] : ['verbose_json'] as $format) {
             $response = $this->clientService->newClient()->post($url, [
-                'headers' => $this->key() === '' ? [] : ['Authorization' => 'Bearer ' . $this->key()],
+                'headers' => $key === '' ? [] : ['Authorization' => 'Bearer ' . $key],
                 'multipart' => [
                     ['name' => 'file', 'contents' => $open(), 'filename' => $fileName],
                     ['name' => 'model', 'contents' => $settings['model'] ?: 'whisper-1'],
@@ -198,29 +221,5 @@ class SpeechService {
             }
         }
         return $status;
-    }
-
-    private function key(): string {
-        return $this->config->getValueString(Application::APP_ID, 'speech_key');
-    }
-
-    private function origin(string $url): string {
-        $parts = parse_url($url) ?: [];
-        return implode(':', [$parts['scheme'] ?? '', $parts['host'] ?? '', $parts['port'] ?? '']);
-    }
-
-    /** @return string Without a slash at the end, always with the version */
-    private function validateUrl(string $url): string {
-        $url = rtrim(trim($url), '/');
-        if ($url === '') {
-            return '';
-        }
-        $parts = parse_url($url);
-        if (!filter_var($url, FILTER_VALIDATE_URL) || !in_array($parts['scheme'] ?? '', ['http', 'https'], true)
-            || isset($parts['user']) || isset($parts['query']) || isset($parts['fragment'])) {
-            throw new InvalidArgumentException('Invalid address');
-        }
-        $url = preg_replace('#/audio/transcriptions$#', '', $url);
-        return preg_match('#/v\d+$#', $url) ? $url : $url . '/v1';
     }
 }

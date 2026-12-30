@@ -57,6 +57,21 @@ describe('useTranscriptFiles', () => {
         expect(axios.put.mock.calls[0][2].headers['If-None-Match']).toBe('*')
     })
 
+    it('a second import with the same name gets a transcript of its own, also if the first one has no text yet', async () => {
+        const header = '# Aufnahme\n\n*Scribe - 5.11.2026*'
+        axios.get.mockResolvedValue({ data: { path: 'Scribe/Aufnahme.md', etag: 'a', content: header } })
+        axios.put.mockImplementation(async (url) => url.endsWith('/Aufnahme.md') ? refuse(412) : {})
+        axios.mockResolvedValue(listing(entry(`${base}/Aufnahme.md`, 3, 'Thu, 05 Nov 2026 10:00:00 GMT')))
+        expect((await make().create('Aufnahme', header)).path).toBe('Scribe/Aufnahme (2).md')
+    })
+
+    it('asks for the same name only once, although the full quarter of an hour is the exact minute as well', async () => {
+        axios.mockResolvedValue(listing(entry(`${base}/x.md`, 9, 'Wed, 23 Dec 2026 10:00:00 GMT')))
+        axios.put.mockImplementationOnce(() => refuse(412)).mockResolvedValueOnce({})
+        expect((await make().create(['Besprechung, 9.00', 'Besprechung, 9.00'])).title).toBe('Besprechung, 9.00 (2)')
+        expect(axios.put).toHaveBeenCalledTimes(2)
+    })
+
     it('tries other names before it counts', async () => {
         axios.mockImplementation(({ method }) => method === 'MKCOL'
             ? refuse(405)
@@ -94,6 +109,19 @@ describe('useTranscriptFiles', () => {
             expect(await settle(make().rename(ALT, 'Neu'))).toMatchObject({ path: 'Scribe/Neu (2).md' })
             expect(moves()).toEqual(['Neu.md', 'Neu (2).md'])
         })
+        const fault = exception => Promise.reject(Object.assign(new Error('500'), { response: { status: 500, data: `<?xml version="1.0"?><d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns"><s:exception>${exception}</s:exception><s:message>"files/anna/Scribe/Alt.md" is locked</s:message></d:error>` } }))
+        it.each(['OCP\\Lock\\LockedException', 'OCP\\Lock\\ManuallyLockedException'])('Text is storing it right now, and Nextcloud answers 500 (%s): waits', async (exception) => {
+            axios.mockResolvedValue({}).mockImplementationOnce(() => fault(exception)).mockImplementationOnce(() => fault(exception))
+            expect(await settle(make().rename(ALT, 'Neu'))).toMatchObject({ path: 'Scribe/Neu.md' })
+            expect(moves()).toEqual(['Neu.md', 'Neu.md', 'Neu.md'])
+        })
+        it.each([['Scribe/Alt.md', false], ['Scribe/Neu.md', true]])('another fault with 500 is not tried again. The file is at %s then, so it has worked: %s', async (path, hasWorked) => {
+            axios.mockImplementation(() => fault('OCP\\Files\\NotPermittedException'))
+            axios.get.mockResolvedValue({ data: { path, etag: 'a', content: '' } })
+            const result = await settle(make().rename(ALT, 'Neu'))
+            expect(hasWorked ? result.path : result).toEqual(hasWorked ? 'Scribe/Neu.md' : expect.any(Error))
+            expect(moves()).toEqual(['Neu.md'])
+        })
         it('writing into the empty file: waits for the lock, and looks again if somebody has written', async () => {
             const look = (content, etag) => ({ data: { path: 'Scribe/Alt.md', etag, content } })
             axios.get.mockResolvedValue(look('', 'a'))
@@ -122,6 +150,14 @@ describe('useTranscriptFiles', () => {
         expect(await store.isShared({ path: 'Scribe/Budget.md' }, 'abc')).toBe(true)
         expect(axios.get).toHaveBeenCalledWith('/ocs/v2.php/apps/files_sharing/api/v1/shares', { params: { path: '/Scribe/Budget.md' } })
         expect(await store.isShared({ path: 'Scribe/Budget.md' }, 'xyz')).toBe(false)
+    })
+
+    it('a deleted transcript leaves the list, also if that still has its old name', async () => {
+        axios.mockResolvedValue({})
+        const store = make()
+        store.files.value = [{ ...ALT }, { fileId: 9, path: 'Scribe/Anderes.md' }]
+        await store.remove({ ...ALT, path: 'Scribe/Neu.md' })
+        expect(store.files.value.map(({ fileId }) => fileId)).toEqual([9])
     })
 
     it('renames without replacing another file', async () => {

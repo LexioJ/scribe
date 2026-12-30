@@ -41,6 +41,7 @@ async function show(more = {}) {
             settledAs: ({ id }) => known.settled[id] ?? null,
             accept: (...args) => { events.push(['accept', ...args]); return new Promise((resolve) => { answer.push(resolve) }) },
             dismiss: async (...list) => { events.push(['dismiss', ...list]); known.suggestions = known.suggestions.filter(other => !list.includes(other)) },
+            undismiss: async (...list) => { events.push(['undismiss', ...list]); known.suggestions = [...known.suggestions, ...list] },
             onEdit: () => events.push(['edit']), onRead: () => events.push(['read']), onSkip: () => events.push(['skip']),
             'onUpdate:unsaved': draft => events.push(['unsaved', draft]),
         }),
@@ -123,6 +124,34 @@ describe('somebody goes through them', () => {
         await press('Dismiss', cardOf('Das Budget'))
         expect(events).toEqual([['dismiss', BUDGET]])
         expect(cards()).not.toContain('Das Budget reicht')
+    })
+
+    it('… and bringing it back: a mistake leaves its place and a way back until something else is done', async () => {
+        const before = lines()
+        const button = [...cardOf('Der Umzug').querySelectorAll('button')].find(b => flat(b) === 'Dismiss')
+        button.focus()
+        button.click()
+        await settle()
+        expect(root.querySelector('.suggestions__dismissed').textContent).toContain('Dismissed: Der Umzug ist im Mai')
+        expect(root.querySelector('[role=status]').textContent).toBe('Dismissed: Der Umzug ist im Mai')
+        expect(document.activeElement.getAttribute('aria-label')).toContain('Accept: zwei Angebote')
+        await press('Undo')
+        await settle()
+        expect([events.at(-1), lines()]).toEqual([['undismiss', MOVE], before])
+        expect(document.activeElement.getAttribute('aria-label')).toBe('Accept: Der Umzug ist im Mai')
+        await press('Dismiss', cardOf('Der Umzug'))
+        await press('Change', cardOf('Das Budget'))
+        expect(root.querySelector('.suggestions__dismissed')).toBeNull()
+    })
+
+    it('… also after all of them', async () => {
+        await press('Dismiss all')
+        await press('Yes, dismiss all')
+        await settle()
+        expect(flat(root)).toContain('There are no open suggestions any more. Undo')
+        await press('Undo')
+        await settle()
+        expect(cards()).toHaveLength(4)
     })
 
     it('dismissing all of them in one go, but never by accident', async () => {
@@ -245,7 +274,7 @@ describe('somebody goes through them', () => {
         // … and with it whoever has said it, if it becomes a task
         ;[...root.querySelectorAll('form fieldset label')].find(label => flat(label) === 'Task').click()
         await nextTick()
-        expect(root.querySelector('.person-field__button').textContent).toContain('Jonas Wolf')
+        expect(root.querySelector('.person-field input').value).toContain('Jonas Wolf')
     })
 
     it('or not after all', async () => {

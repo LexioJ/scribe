@@ -18,12 +18,8 @@ class ConfigService {
         private WordList $wordList,
     ) {}
 
-    /**
-     * Get the current transcription provider
-     *
-     * @return string Provider identifier (defaults to 'transformers')
-     */
-    public function getProvider(): string {
+    /** The speech recognition the administrators have chosen, null as long as nobody has */
+    public function getProvider(): ?string {
         return $this->providerService->getProvider();
     }
 
@@ -100,6 +96,14 @@ class ConfigService {
 
     public function setUserWords(string $userId, #[\SensitiveParameter] array $words): void {
         $this->config->setUserValue($userId, Application::APP_ID, 'words', json_encode($this->wordList->clean($words), JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param ?array $before What the page had loaded, see WordList::merge()
+     * @throws InvalidArgumentException If it cannot be stored
+     */
+    public function changeUserWords(string $userId, #[\SensitiveParameter] array $words, #[\SensitiveParameter] ?array $before): void {
+        $this->setUserWords($userId, $this->wordList->merge($this->getUserWords($userId), $words, $before));
     }
 
     /** @throws InvalidArgumentException If it cannot be stored */

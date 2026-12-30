@@ -47,6 +47,11 @@ export function readDate(written) {
     return ''
 }
 
+/** Browsers take 27 for the year 27 */
+export const withWholeYear = (due) => due.replace(/^00(?=[1-9]\d-)/, '20')
+/** Nobody has to do something in the year 7 or 127: somebody has not finished typing */
+export const isMeantYear = (due) => due === '' || /^2\d{3}-/.test(withWholeYear(due))
+
 /** Only what has to be done, wherever the date stands. Does not read it: notes are compared very often. */
 export const withoutDue = (text) => text.replace(/\s*\(\s*(?:bis|by)\s[^()]*\)/gi, '')
 

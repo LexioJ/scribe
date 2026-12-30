@@ -9,7 +9,7 @@ namespace OCP\Files\Lock { interface ILock {} interface ILockManager {} class Lo
 namespace OCP\Files\Storage { interface ISharedStorage {} }
 namespace OCP\Lock { class LockedException extends \Exception {} }
 namespace OCA\Scribe\AppInfo { class Application { const APP_ID = 'scribe'; } }
-namespace OCA\Scribe\Service { class TextSessions {} }
+namespace OCA\Scribe\Service { class TextLock {} }
 namespace {
     require __DIR__ . '/stubs/nextcloud.php';
     require REPO . '/lib/Service/Shares.php';
@@ -40,7 +40,7 @@ namespace {
         public function getFirstNodeById(int $id): ?object { return [7 => $this->file, 8 => new stdClass()][$id] ?? null; }
         public function getRelativePath(string $path): string { return substr($path, strlen('/emma/files')); }
     };
-    $make = fn () => new OCA\Scribe\Controller\TranscriptController(new class implements OCP\IRequest {}, $files, new class implements OCP\Files\Lock\ILockManager {}, new OCA\Scribe\Service\TextSessions(), new class implements Psr\Log\LoggerInterface { public function warning($m, array $c = []) {} public function debug($m, array $c = []) {} }, 'emma');
+    $make = fn () => new OCA\Scribe\Controller\TranscriptController(new class implements OCP\IRequest {}, $files, new OCA\Scribe\Service\TextLock(), 'emma');
     $show = function (int $id) use ($make): array { $answer = $make()->show($id); return [$answer->status, $answer->data]; };
 
     check('where it is now, and what stands there', [200, ['path' => 'Projekte/Budget.md', 'etag' => 'abc', 'content' => "# Büdget\n"]], $show(7));

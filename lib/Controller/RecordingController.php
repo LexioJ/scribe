@@ -26,6 +26,8 @@ class RecordingController extends Controller {
     private const MAX_FILE_BYTES = 2_000_000_000;
     /** More than 24 hours */
     private const MAX_CHUNKS = 10_000;
+    /** The browser sends a piece that often, see useAudioUpload.js */
+    private const CHUNK_SECONDS = 10;
     /** At the same time. The sound does not count towards the quota of a user, so it needs a limit of its own. */
     private const MAX_RECORDINGS = 20;
     /** A transcript of 24 hours has about 1 MB */
@@ -91,15 +93,16 @@ class RecordingController extends Controller {
      *
      * @param int $fileId The live transcript
      * @param int $chunks How many were sent
-     * @param list<array{from: float, name: string}> $turns Who was speaking from when on
+     * @param list<array{from: float, name: string, kind?: string}> $turns Who was speaking from when on, see TranscriptWriter::assignNames()
      * @param list<array{start: float, end: float, text: string}> $live What was recognized while recording
      * @param bool $isEdited Whether someone changed the text while recording
      * @param array<string, string> $accounts User ID for names of people with an account
      * @param int $tail So many paragraphs at the end belong to this recording, 0 for the whole transcript
      * @param string|null $source File name of a recording made elsewhere; there is no live text then
+     * @param float|null $duration Seconds of sound the browser has recorded, null from a page before an update
      */
     #[NoAdminRequired]
-    public function finish(int $id, int $fileId, int $chunks, #[\SensitiveParameter] array $turns, #[\SensitiveParameter] array $live, bool $hasHeadings, bool $isEdited, string $language, #[\SensitiveParameter] array $accounts = [], int $tail = 0, #[\SensitiveParameter] ?string $source = null): JSONResponse {
+    public function finish(int $id, int $fileId, int $chunks, #[\SensitiveParameter] array $turns, #[\SensitiveParameter] array $live, bool $hasHeadings, bool $isEdited, string $language, #[\SensitiveParameter] array $accounts = [], int $tail = 0, #[\SensitiveParameter] ?string $source = null, ?float $duration = null): JSONResponse {
         $recording = $this->find($id, Recording::RECORDING);
         $file = $this->rootFolder->getUserFolder((string)$this->userId)->getFirstNodeById($fileId);
         if ($recording === null || !$file instanceof File) {
@@ -111,7 +114,9 @@ class RecordingController extends Controller {
         $names = [];
         foreach ($turns as $turn) {
             if (is_array($turn) && is_numeric($turn['from'] ?? null) && is_string($turn['name'] ?? null)) {
-                $names[] = ['from' => (float)$turn['from'], 'name' => mb_substr($turn['name'], 0, 200)];
+                $names[] = ['from' => (float)$turn['from'], 'name' => mb_substr($turn['name'], 0, 200),
+                    // A page from before an update does not say it. Then the names win, as they did there.
+                    'kind' => in_array($turn['kind'] ?? null, ['clicked', 'given', 'added'], true) ? $turn['kind'] : 'heard'];
             }
         }
         $pieces = [];
@@ -131,15 +136,22 @@ class RecordingController extends Controller {
             // Speech servers look at the extension
             'extension' => $source === null ? 'webm' : $this->extension($source),
             'isImport' => $source !== null,
+            'seconds' => $source === null ? $chunks * self::CHUNK_SECONDS : null,
+            // Text behind it is dropped, so only if it fits what has arrived. Nobody knows it of a file from elsewhere.
+            'duration' => $source === null && $duration !== null && $duration > max(0, ($chunks - 2) * self::CHUNK_SECONDS) ? $duration : null,
         ]);
         return new JSONResponse([], $isStarted ? 200 : 409);
     }
 
-    /** State of the work on a transcript, null if there is none */
+    /** State of the work on a transcript, null if there is none. seconds: about how long the recording is, null if unknown. */
     #[NoAdminRequired]
     public function status(int $fileId): JSONResponse {
         $recording = $this->mapper->findByFile($fileId, (string)$this->userId);
-        return new JSONResponse($recording === null ? null : ['id' => $recording->getId(), 'status' => $recording->getStatus(), 'isImport' => $recording->readDetails()['isImport'] ?? false]);
+        if ($recording === null) {
+            return new JSONResponse(null);
+        }
+        $details = $recording->readDetails();
+        return new JSONResponse(['id' => $recording->getId(), 'status' => $recording->getStatus(), 'isImport' => $details['isImport'] ?? false, 'seconds' => $details['seconds'] ?? null]);
     }
 
     /**

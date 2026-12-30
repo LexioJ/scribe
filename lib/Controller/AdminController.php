@@ -8,10 +8,11 @@ use OCA\Scribe\Service\ConfigService;
 use OCA\Scribe\Service\ServerCheck;
 use OCA\Scribe\Service\SpeechService;
 use OCA\Scribe\Service\Failure;
+use OCA\Scribe\Service\TextService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\IRequest;
-use Psr\Log\LoggerInterface;
+use OCP\IUserSession;
 
 /**
  * Settings for the whole instance.
@@ -25,7 +26,8 @@ class AdminController extends Controller {
         private ConfigService $configService,
         private ServerCheck $serverCheck,
         private SpeechService $speech,
-        private LoggerInterface $logger,
+        private TextService $text,
+        private IUserSession $userSession,
     ) {
         parent::__construct(Application::APP_ID, $request);
     }
@@ -90,14 +92,32 @@ class AdminController extends Controller {
         return new JSONResponse($this->speech->getSettings());
     }
 
-    /** Whether the saved speech server turns sound into text with times */
+    /** Whether the chosen service turns sound into text with times, and what is wrong if not */
     public function checkSpeech(): JSONResponse {
+        return new JSONResponse($this->speech->check($this->userSession->getUser()->getUID()));
+    }
+
+    /** What Nextcloud offers at the moment: administrators may just have changed it */
+    public function nextcloudState(): JSONResponse {
+        return new JSONResponse(['speech' => $this->speech->nextcloudState(), 'text' => $this->text->nextcloudState()]);
+    }
+
+    /**
+     * AI for minutes, suggestions and dictations; omitted values stay as they are.
+     *
+     * @param string|null $key Empty to remove it. It is never sent back.
+     */
+    public function updateText(?string $source = null, ?string $url = null, ?string $model = null, #[\SensitiveParameter] ?string $key = null): JSONResponse {
         try {
-            $this->speech->check();
-            return new JSONResponse(['works' => true]);
-        } catch (\Throwable $e) {
-            $this->logger->info('[Scribe] Speech server check failed: ' . Failure::describe($e));
-            return new JSONResponse(['works' => false, 'isKeyWrong' => in_array($e->getCode(), [401, 403], true)]);
+            $this->text->updateSettings($source, $url, $model, $key);
+        } catch (InvalidArgumentException $e) {
+            return new JSONResponse(['error' => $e->getMessage()], 400);
         }
+        return new JSONResponse($this->text->getSettings());
+    }
+
+    /** Whether the saved server for texts answers a question, and what is wrong if not */
+    public function checkText(): JSONResponse {
+        return new JSONResponse($this->text->check());
     }
 }

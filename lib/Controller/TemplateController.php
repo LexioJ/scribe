@@ -5,6 +5,7 @@ namespace OCA\Scribe\Controller;
 use InvalidArgumentException;
 use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\TemplateService;
+use OCA\Scribe\Service\TextService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
@@ -12,8 +13,6 @@ use OCP\AppFramework\Http\DataDownloadResponse;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\Files\NotFoundException;
 use OCP\IRequest;
-use OCP\TaskProcessing\IManager;
-use OCP\TaskProcessing\TaskTypes\TextToText;
 
 /**
  * Word templates for minutes. Without #[NoAdminRequired] a method is for
@@ -25,7 +24,7 @@ class TemplateController extends Controller {
     public function __construct(
         IRequest $request,
         private TemplateService $templates,
-        private IManager $taskManager,
+        private TextService $text,
     ) {
         parent::__construct(Application::APP_ID, $request);
     }
@@ -35,7 +34,7 @@ class TemplateController extends Controller {
     public function index(): JSONResponse {
         return new JSONResponse([
             'templates' => $this->templates->list(),
-            'hasAi' => isset($this->taskManager->getAvailableTaskTypes()[TextToText::ID]),
+            'hasAi' => $this->text->isReady(),
         ]);
     }
 

@@ -1,13 +1,17 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
 const toasts = vi.hoisted(() => [])
 vi.mock('@nextcloud/dialogs', () => ({
-    showError: vi.fn(), showSuccess: vi.fn(),
+    showError: vi.fn(), showInfo: vi.fn(), showSuccess: vi.fn((message) => { const toast = { message, hideToast: vi.fn() }; toasts.push(toast); return toast }),
     showUndo: vi.fn((message, takeBack) => { const toast = { message, takeBack, hideToast: vi.fn() }; toasts.push(toast); return toast }),
 }))
 import { showError, showSuccess } from '@nextcloud/dialogs'
-import { announce, announcement, offerUndo, tell, tellError } from '../../src/utils/tell.js'
+import { showUndo } from '@nextcloud/dialogs'
+import { announce, announcement } from '../../src/utils/announce.js'
+import { hideMessages, offerUndo, tell, tellError } from '../../src/utils/tell.js'
 
 beforeEach(() => { announcement.value = ''; toasts.length = 0 })
 
@@ -63,4 +67,39 @@ it('only the latest change can be taken back: a pile of messages lay over the bu
     offerUndo('“Kaja” replaced', () => {}, { isSaid: true })
     await nextTick()
     expect(announcement.value).toBe('This was said by Anna now')
+})
+
+it('whoever takes something back in the message is where they were before: the focus went with the message', async () => {
+    document.body.innerHTML = '<button id="here">Here</button><button id="there">There</button><div class="toastify"><button id="undo">Undo</button></div>'
+    const [here, there, undo] = ['here', 'there', 'undo'].map(id => document.getElementById(id))
+    const pressed = async (takeBack) => {
+        showUndo.mockImplementationOnce((message, onUndo) => { const toast = { message, takeBack: onUndo, hideToast: vi.fn(), toastElement: document.querySelector('.toastify') }; toasts.push(toast); return toast })
+        offerUndo('Person 2 is now Hedwig', takeBack)
+        here.focus()
+        undo.focus()
+        await toasts.at(-1).takeBack()
+    }
+    await pressed(() => {})
+    expect(document.activeElement).toBe(here)
+    // Somebody knows a better place
+    await pressed(() => there.focus())
+    expect(document.activeElement).toBe(there)
+    document.body.innerHTML = ''
+})
+
+it('no other file uses the messages of Nextcloud directly: "Saved" in the settings was not heard', () => {
+    const files = fs.readdirSync('src', { recursive: true }).filter(name => /\.(?:js|vue)$/.test(name) && !name.endsWith(path.join('utils', 'tell.js')))
+    expect(files.length).toBeGreaterThan(100)
+    expect(files.filter(name => /\bshow(?:Error|Success|Info|Warning|Undo|Message)\b/.test(fs.readFileSync(path.join('src', name), 'utf8')))).toEqual([])
+})
+
+it('messages about what was before go when a dialog opens: they lay over the place that had to be checked', () => {
+    tell('Saved')
+    offerUndo('“Rosner” replaced', () => {})
+    const before = [...toasts]
+    hideMessages()
+    expect(before.map(({ hideToast }) => hideToast.mock.calls.length)).toEqual([1, 1])
+    tell('Text copied')
+    hideMessages()
+    expect(before.map(({ hideToast }) => hideToast.mock.calls.length)).toEqual([1, 1])
 })

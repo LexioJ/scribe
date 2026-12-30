@@ -1,6 +1,7 @@
 import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 import { warn } from '../utils/logger.js'
+import { isUpdating } from '../utils/updates.js'
 
 const CHUNK_MS = 10_000
 const FINISH_TIMEOUT_MS = 30_000
@@ -26,8 +27,22 @@ export function startAudioUpload(stream) {
     let sending = null
     let id = null
     let isCancelled = false
+    let isStopped = false // by Scribe, not by the browser
+    let hasEndedEarly = false
+    // The length of the sound, without pauses. Rather too long: the server drops what the recognizer has made up behind it.
+    let recordedMs = 0
+    let recordsSince = performance.now()
+    const holdClock = () => {
+        if (recordsSince !== null) recordedMs += performance.now() - recordsSince
+        recordsSince = null
+    }
 
-    const recorded = new Promise(resolve => { recorder.onstop = resolve })
+    const recorded = new Promise((resolve) => {
+        recorder.onstop = () => {
+            hasEndedEarly = !isStopped
+            resolve()
+        }
+    })
     recorder.ondataavailable = ({ data }) => {
         if (!data.size || isCancelled) return
         chunks.push(data)
@@ -54,6 +69,8 @@ export function startAudioUpload(stream) {
 
     /** Call this before the stream ends */
     function stop() {
+        isStopped = true
+        holdClock()
         if (recorder.state !== 'inactive') recorder.stop()
     }
 
@@ -65,14 +82,15 @@ export function startAudioUpload(stream) {
         stop()
         const work = (async () => {
             await recorded
-            for (let attempt = 1; !isCancelled; attempt++) {
+            for (let attempt = 1; !isCancelled;) {
                 try {
                     do await send(); while (sentCount < chunks.length && !isCancelled)
                     if (isCancelled) return false
-                    await axios.post(url('/{id}/finish', { id }), { ...details, chunks: chunks.length })
+                    await axios.post(url('/{id}/finish', { id }), { ...details, chunks: chunks.length, duration: recordedMs / 1000 })
                     return true
                 } catch (err) {
-                    if (attempt === ATTEMPTS) throw err
+                    // An update takes some seconds. The time for all of this is limited anyway.
+                    if (!isUpdating(err) && attempt++ === ATTEMPTS) throw err
                     await wait(1000 * attempt)
                 }
             }
@@ -93,8 +111,18 @@ export function startAudioUpload(stream) {
     }
 
     return {
-        pause: () => recorder.state === 'recording' && recorder.pause(),
-        resume: () => recorder.state === 'paused' && recorder.resume(),
+        pause() {
+            if (recorder.state !== 'recording') return
+            recorder.pause()
+            holdClock()
+        },
+        resume() {
+            if (recorder.state !== 'paused') return
+            recordsSince = performance.now()
+            recorder.resume()
+        },
         stop, finish, cancel,
+        /** The browser ends the recorder by itself if it fails, or if the microphone goes away. Then the rest is missing, and the server cannot know. */
+        hasEndedEarly: () => hasEndedEarly,
     }
 }

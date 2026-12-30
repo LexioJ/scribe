@@ -79,15 +79,17 @@ export function useMicMeter(isActive) {
     let last = -Infinity
     let highest = 0
 
-    watch(isActive, () => {
+    function forget() {
         loudness.value = 0
         verdict.value = null
         judge = createJudge()
         highest = 0
-    }, { flush: 'sync' })
+    }
+    watch(isActive, forget, { flush: 'sync' })
 
-    /** For every picture of the screen; 20 times a second is enough to look at */
+    /** For every picture of the screen, ten times a second if nobody sees the page; 20 times is enough to look at. null: there is no sound to judge, not even silence */
     function hear(rms, peak, now = performance.now()) {
+        if (rms === null) return verdict.value !== null || loudness.value ? forget() : undefined
         highest = Math.max(highest, peak)
         if (now - last < FRAME_MS) return
         last = now

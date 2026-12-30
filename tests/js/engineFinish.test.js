@@ -5,6 +5,7 @@ vi.mock('@nextcloud/initial-state', () => ({ loadState: () => state }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 vi.mock('@nextcloud/router', () => ({ generateUrl: (path) => path }))
+vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => 'ready' }))
 
 import { useWhisperLiveKitAdapter } from '../../src/composables/engines/WhisperLiveKitAdapter.js'
 import { useClientSideTranscription } from '../../src/composables/useClientSideTranscription.js'
@@ -40,7 +41,7 @@ class MockWorker extends EventTarget {
         if (message.type === 'transcribe') {
             this.emit({ type: 'segment', data: { text: 'rest', start: 0, end: 2, speaker: null } })
         }
-        if (message.type === 'flush') setTimeout(() => this.emit({ type: 'flushed' }), 5)
+        if (message.type === 'flush' && !this.isSlow) setTimeout(() => this.emit({ type: 'flushed' }), 5)
     }
 }
 
@@ -93,6 +94,54 @@ describe('finish()', () => {
         expect(done).toBe(false)
         await vi.advanceTimersByTimeAsync(2000)
         expect(done).toBe(true)
+    })
+
+    describe('Whisper on a slow computer: when the limit is reached', () => {
+        const word = (text, start, end) => ({ text, start, end })
+        const segment = (...words) => ({ text: words.map(({ text }) => text).join(' '), start: words[0].start, end: words.at(-1).end, speaker: null, words })
+        const HELD = { ...segment(word('900', 11.2, 11.7), word('Euro.', 11.7, 11.98)), end: 12 }
+        const texts = []
+        let engine
+        beforeEach(async () => {
+            state.provider = 'transformers'
+            texts.length = 0
+            engine = useTranscriptionEngine()
+            await engine.connect({ onSegment: ({ text }) => texts.push(text) })
+            expect(engine.activeProvider.value).toBe('transformers')
+            MockWorker.last.isSlow = true
+            MockWorker.last.emit({ type: 'held', data: HELD })
+            vi.useFakeTimers()
+        })
+        afterEach(() => { state.provider = 'whisperlivekit' })
+        const finish = async () => {
+            const finished = engine.finish()
+            await vi.advanceTimersByTimeAsync(29_000)
+            expect(texts).toEqual([]) // The last window may still hear them better
+            await vi.advanceTimersByTimeAsync(2000)
+            expect(await finished).toBe(false)
+        }
+
+        it('what was held back is written, once', async () => {
+            await finish()
+            expect(texts).toEqual(['900 Euro.'])
+            engine.disconnect()
+            expect(texts).toEqual(['900 Euro.'])
+        })
+
+        it('a window that still comes only adds what follows', async () => {
+            await finish()
+            MockWorker.last.emit({ type: 'segment', data: segment(word('970', 11.2, 11.72), word('Euro.', 11.72, 12), word('Was', 12.3, 12.5), word('noch?', 12.5, 13)) })
+            MockWorker.last.emit({ type: 'segment', data: segment(word('Danke.', 20, 20.4)) })
+            expect(texts).toEqual(['900 Euro.', 'Was noch?', 'Danke.'])
+            expect(engine.segments.value[1]).toMatchObject({ start: 12.3, end: 13 })
+        })
+
+        it('… also one without times, or with nothing new', async () => {
+            await finish()
+            MockWorker.last.emit({ type: 'segment', data: HELD })
+            MockWorker.last.emit({ type: 'segment', data: { text: '900 Euro. Was noch?', start: 11.2, end: 19, speaker: null, words: null } })
+            expect(texts).toEqual(['900 Euro.', 'Was noch?'])
+        })
     })
 })
 

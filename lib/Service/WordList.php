@@ -22,17 +22,70 @@ class WordList {
      * @return list<array{word: string, heard: list<string>}>
      */
     public function clean(array $words): array {
+        return array_map(
+            fn (array $entry): array => ['word' => $entry['word'], 'heard' => array_slice($entry['heard'], 0, self::MAX_HEARD)],
+            array_slice($this->read($words), 0, self::MAX_WORDS),
+        );
+    }
+
+    /** @return list<array{word: string, heard: list<string>}> All of them, however many there are */
+    private function read(array $words): array {
         $cleaned = [];
         foreach ($words as $entry) {
             $word = $this->cleanText(is_array($entry) ? $entry['word'] ?? null : null);
-            if ($word === '' || count($cleaned) >= self::MAX_WORDS) {
+            if ($word === '') {
                 continue;
             }
             $heard = is_array($entry['heard'] ?? null) ? array_map($this->cleanText(...), $entry['heard']) : [];
             $heard = array_filter($heard, fn (string $text): bool => $text !== '' && $text !== $word);
-            $cleaned[$word] = ['word' => $word, 'heard' => array_slice(array_values(array_unique($heard)), 0, self::MAX_HEARD)];
+            $cleaned[$word] = ['word' => $word, 'heard' => array_values(array_unique($heard))];
         }
         return array_values($cleaned);
+    }
+
+    /**
+     * A page sends its whole list, and meanwhile another one may have remembered a corrected word. So only what has changed
+     * in this page since it was loaded is taken over.
+     *
+     * @param list<array{word: string, heard: list<string>}> $stored
+     * @param array $words Untrusted, the list as the page wants it
+     * @param ?array $before Untrusted, the list as the page had loaded it. null: a page from before an update, which does not
+     *   tell. Then nobody knows whether something was removed or is new, so nothing goes.
+     * @return list<array{word: string, heard: list<string>}>
+     * @throws InvalidArgumentException If there are too many. Nothing is left out without a word.
+     */
+    public function merge(array $stored, array $words, ?array $before): array {
+        $heardOf = fn (array $list): array => array_column($this->read($list), 'heard', 'word');
+        [$now, $wanted, $known] = [$heardOf($stored), $heardOf($words), $heardOf($before ?? [])];
+        $merged = [];
+        foreach ($wanted as $word => $heard) {
+            $isKnown = array_key_exists($word, $known);
+            $isStored = array_key_exists($word, $now);
+            $added = array_diff($heard, $known[$word] ?? []);
+            if ($isKnown && !$isStored && $added === []) {
+                continue; // Removed elsewhere
+            }
+            $removed = array_diff($known[$word] ?? [], $heard);
+            // In the order of the page, then what was remembered elsewhere
+            $others = array_diff($now[$word] ?? [], $heard, $removed);
+            $kept = $isStored ? array_filter($heard, fn (string $spelling): bool => in_array($spelling, $now[$word], true) || in_array($spelling, $added, true)) : $heard;
+            $merged[$word] = [...$kept, ...$others];
+        }
+        foreach ($now as $word => $heard) {
+            if (array_key_exists($word, $wanted)) {
+                continue;
+            }
+            $isKnown = array_key_exists($word, $known);
+            // Removed here. Only a spelling this page did not know yet stays.
+            $rest = $isKnown ? array_diff($heard, $known[$word]) : $heard;
+            if (!$isKnown || $rest !== []) {
+                $merged[$word] = $rest;
+            }
+        }
+        if (count($merged) > self::MAX_WORDS || max([0, ...array_map(count(...), $merged)]) > self::MAX_HEARD) {
+            throw new InvalidArgumentException('Too many words');
+        }
+        return array_map(fn (int|string $word): array => ['word' => (string)$word, 'heard' => array_values($merged[$word])], array_keys($merged));
     }
 
     /**

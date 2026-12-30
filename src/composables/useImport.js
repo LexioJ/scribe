@@ -1,6 +1,7 @@
 import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 import { warn } from '../utils/logger.js'
+import { dayOf, momentOf } from '../utils/moment.js'
 
 /** Below common upload limits of web servers */
 const CHUNK_BYTES = 3_500_000
@@ -28,10 +29,10 @@ export function readMoment({ name, lastModified }) {
             // Zoom writes "GMT20260113-131500"
             const isUtc = /GMT$/.test(name.slice(0, match.index))
             const moment = isUtc ? new Date(Date.UTC(year, month - 1, day, hour, minute)) : date
-            return match[5] ? moment.toLocaleString() : moment.toLocaleDateString()
+            return match[5] ? momentOf(moment) : dayOf(moment)
         }
     }
-    return new Date(lastModified).toLocaleDateString()
+    return dayOf(new Date(lastModified))
 }
 
 /**

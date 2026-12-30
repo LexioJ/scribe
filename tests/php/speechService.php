@@ -1,0 +1,132 @@
+<?php
+// Run with: php tests/php/speechService.php    What administrators get to know about the speech recognition of other apps
+declare(strict_types=1);
+namespace OCP { interface IAppConfig {} }
+namespace OCP\Http\Client { interface IClientService {} }
+namespace OCP\TaskProcessing { interface IManager {} interface ISynchronousProvider {} }
+namespace OCP\TaskProcessing\TaskTypes { class AudioToText { const ID = 'core:audio2text'; } }
+namespace OCA\Scribe\AppInfo { class Application { const APP_ID = 'scribe'; } }
+namespace OCP\Files { class NotFoundException extends \Exception {} interface IAppData {} }
+namespace OCP { interface IConfig {} }
+namespace {
+    use OCA\Scribe\Service\{NextcloudTasks, RecordingStorage, ServiceCheck, ServiceSettings, SpeechService, TranscriptWriter};
+    use OCP\Files\File;
+
+    require __DIR__ . '/stubs/nextcloud.php';
+    foreach (['ServiceSettings', 'NextcloudTasks', 'ServiceCheck', 'RecordingStorage', 'WordList', 'TranscriptWriter', 'SpeechService'] as $file) require REPO . "/lib/Service/$file.php";
+
+    const SUBTITLES = 'core:audio2text:subtitles';
+    const PLAIN = 'core:audio2text';
+    $config = new class implements OCP\IAppConfig {
+        public array $values = ['speech_source' => 'nextcloud'];
+        public function getValueString(string $app, string $key, string $default = '', bool $lazy = false): string { return $this->values[$key] ?? $default; }
+    };
+    $manager = new class implements OCP\TaskProcessing\IManager {
+        public array $offered = [];
+        public array $off = [];
+        public bool $isExternal = false;
+        /** What Nextcloud remembers for a minute, null: the same as now */
+        public ?array $remembered = null;
+        public $process;
+        public function getAvailableTaskTypes(bool $showDisabled = false): array { return array_fill_keys($showDisabled ? $this->offered : $this->remembered ?? array_diff($this->offered, $this->off), []); }
+        /** As in Nextcloud: whether the task is switched off does not matter here */
+        public function getPreferredProvider(string $type): object {
+            if (!in_array($type, $this->offered, true)) throw new Exception('No matching provider found');
+            return $this->isExternal ? new stdClass() : new class($this->process) implements OCP\TaskProcessing\ISynchronousProvider {
+                public function __construct(private $answer) {}
+                public function getOptionalInputShapeDefaults(): array { return ['format' => 'srt']; }
+                public function getOptionalInputShapeEnumValues(): array { return []; }
+                public function process(?string $userId, array $input, callable $report): array { return ['output' => ($this->answer)($userId, $input)]; }
+            };
+        }
+    };
+    /** The app storage with one folder, and the same files as Nextcloud shows them to other apps */
+    $files = new class implements OCP\Files\IAppData, OCP\Files\IRootFolder {
+        public array $sounds = [];
+        public array $seen = [];
+        private bool $hasFolder = false;
+        public function getFolder(string $name): object { return $this->hasFolder ? $this : throw new OCP\Files\NotFoundException(); }
+        public function newFolder(string $name): object { $this->hasFolder = true; return $this; }
+        public function newFile(string $name, string $content): object {
+            $this->sounds[$name] = $content;
+            $this->seen[] = $content;
+            return new class($this, $name) { public function __construct(private $files, private string $name) {} public function delete(): void { unset($this->files->sounds[$this->name]); } };
+        }
+        public function get(string $path): object { return new class($path) implements File { public function __construct(public string $path) {} }; }
+        public function getUserFolder(string $u) {}
+    };
+    $http = new class implements OCP\Http\Client\IClientService {
+        public $answer;
+        public function newClient(): object { return $this; }
+        public function post(string $url, array $options): object { return ($this->answer)($options); }
+        public function get(string $url, array $options): object { return ($this->answer)($options); }
+    };
+    $reply = fn (int $status, string $body) => new class($status, $body) {
+        public function __construct(private int $status, private string $body) {}
+        public function getStatusCode(): int { return $this->status; }
+        public function getBody(): string { return $this->body; }
+    };
+    $settings = new ServiceSettings($config);
+    $system = new class implements OCP\IConfig { public function getSystemValueString(string $key): string { return 'abc'; } };
+    $service = new SpeechService($settings, $http, $manager, new TranscriptWriter(...array_fill(0, (new ReflectionClass(TranscriptWriter::class))->getConstructor()?->getNumberOfParameters() ?? 0, null)), new NextcloudTasks($manager, $config), new ServiceCheck($settings, $http), new RecordingStorage($files, $files, $system, new class implements Psr\Log\LoggerInterface { public function error($m, array $c = []) {} public function warning($m, array $c = []) {} public function debug($m, array $c = []) {} }));
+    foreach ([
+        ['both', [PLAIN, SUBTITLES], [], false, 'ready', true],
+        ['only subtitles', [SUBTITLES], [], false, 'ready', false],
+        ['both offered, plain transcription switched off', [PLAIN, SUBTITLES], [PLAIN], false, 'ready', false],
+        ['both offered, subtitles switched off', [PLAIN, SUBTITLES], [SUBTITLES], false, 'off', true],
+        ['both switched off', [PLAIN, SUBTITLES], [PLAIN, SUBTITLES], false, 'off', false],
+        ['only plain transcription, for example before Nextcloud 35', [PLAIN], [], false, 'missing', true],
+        ['nothing', [], [], false, 'missing', false],
+        ['an app outside of Nextcloud', [PLAIN, SUBTITLES], [], true, 'external', true],
+    ] as [$name, $manager->offered, $manager->off, $manager->isExternal, $state, $hasPlain]) {
+        $config->values['ai.taskprocessing_type_preferences'] = json_encode(array_fill_keys($manager->off, false));
+        check($name, [['state' => $state, 'hasPlain' => $hasPlain], $state === 'ready'], [$service->nextcloudState(), $service->isReady()]);
+    }
+
+    [$manager->offered, $manager->off, $manager->isExternal] = [[PLAIN, SUBTITLES], [], false];
+    $manager->remembered = [PLAIN];
+    check('just switched on: Nextcloud needs up to a minute to notice it', ['soon', false], [$service->nextcloudState()['state'], $service->isReady()]);
+    $manager->remembered = null;
+    check('own words: Nextcloud has no field for them', [true, false], [$service->isReady(), $service->takesWords()]);
+    foreach ([['', false], ['https://speech.example/v1', true]] as [$url, $isTaken]) {
+        $config->values = ['speech_source' => 'server', 'speech_url' => $url] + $config->values;
+        check("own words: a server" . ($url === '' ? ' without an address' : ''), $isTaken, $service->takesWords());
+        unset($config->values['speech_url']);
+    }
+    $config->values['speech_source'] = 'off';
+    check('own words: nobody gets them', false, $service->takesWords());
+    $config->values['speech_source'] = 'nextcloud';
+    $config->values['ai.taskprocessing_type_preferences'] = json_encode([SUBTITLES => false, PLAIN => true]);
+    $manager->remembered = [PLAIN, SUBTITLES];
+    check('just switched off', 'off', $service->nextcloudState()['state']);
+    unset($config->values['ai.taskprocessing_type_preferences']);
+    $manager->remembered = null;
+
+    $srt = "1\n00:00:00,000 --> 00:00:02,000\nBeep";
+    foreach ([
+        ['subtitles', $srt, ['works' => true]],
+        ['nobody has said anything', '', ['works' => true]],
+        ['no words, but the right form', "WEBVTT\n\n", ['works' => true]],
+        ['a text without times', 'Thank you.', ['works' => false, 'problem' => 'times']],
+        ['something else', '{"error":"secret"}', ['works' => false, 'problem' => 'times']],
+    ] as [$name, $answer, $expected]) {
+        $given = null;
+        $manager->process = function ($user, $input) use ($answer, &$given) { $given = [$user, $input['format'], $input['input']->path]; return $answer; };
+        check("test through Nextcloud: $name", $expected, $service->check('emma'));
+        check('… and no sound is left', [[], true, 'emma', 'srt'], [$files->sounds, str_starts_with($given[2], 'appdata_abc/scribe/tests/check-'), $given[0], $given[1]]);
+    }
+    $manager->process = function () { throw new RuntimeException('the server said: secret'); };
+    check('test through Nextcloud: an error, and nothing of what it says', ['works' => false, 'problem' => 'nextcloud'], $service->check('emma'));
+    check('… no sound is left then either', [], $files->sounds);
+    check('it is a WAV file of two seconds', ['RIFF', 'WAVE', 64044, 64036], [substr($files->seen[0], 0, 4), substr($files->seen[0], 8, 4), strlen($files->seen[0]), unpack('V', $files->seen[0], 4)[1]]);
+
+    $config->values = ['speech_source' => 'server', 'speech_url' => 'https://s.example.org/v1', 'speech_model' => 'large'];
+    $http->answer = fn ($options) => isset($options['multipart']) ? $reply(200, '{"segments":[]}') : $reply(404, '');
+    check('own server for speech', ['works' => true], $service->check('emma'));
+    $http->answer = fn ($options) => isset($options['multipart']) ? $reply(200, '{"text":"secret"}') : $reply(404, '');
+    check('own server without times', ['works' => false, 'problem' => 'answer'], $service->check('emma'));
+    $http->answer = fn ($options) => isset($options['multipart']) ? $reply(400, 'secret') : $reply(200, '{"data":[{"id":"small"}]}');
+    check('own server that does not know the model', ['works' => false, 'problem' => 'model'], $service->check('emma'));
+    echo $failed ? "\n$failed failed\n" : "\nall good\n";
+    exit($failed ? 1 : 0);
+}

@@ -43,7 +43,7 @@
 				<ul>
 					<li>{{ t('scribe', 'Taken from the transcript: {names}', { names: EXAMPLES.facts }) }}</li>
 					<li>{{ t('scribe', 'Written by the AI: {names}', { names: EXAMPLES.ai }) }}</li>
-					<li>{{ t('scribe', 'Written down by people during a call in Talk, then without AI: {names}', { names: EXAMPLES.notes }) }}</li>
+					<li>{{ t('scribe', 'From the overview of a recording or a call in Talk, then without AI: {names}', { names: EXAMPLES.notes }) }}</li>
 					<li>{{ t('scribe', 'Your own sections: {example}', { example: EXAMPLES.own }) }}</li>
 				</ul>
 				<p>{{ t('scribe', 'Put a placeholder into a bullet point to get a list.') }}</p>
@@ -65,12 +65,12 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import axios from '@nextcloud/axios'
-import { showError } from '@nextcloud/dialogs'
 import { getLanguage, translate as t } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
 import { NcButton, NcDialog, NcLoadingIcon, NcNoteCard, NcSettingsSection } from '@nextcloud/vue'
 import { error } from '../utils/logger.js'
 import { placeholderKind } from '../utils/minutes.js'
+import { tellError } from '../utils/tell.js'
 
 // Kept out of the template, where Vue would read the braces as its own
 const EXAMPLES = getLanguage().startsWith('de')
@@ -140,7 +140,7 @@ async function remove() {
 		templates.value = (await axios.delete(templateUrl(toDelete.value))).data.templates
 	} catch (err) {
 		error('Could not delete template', err)
-		showError(t('scribe', 'The template could not be deleted.'))
+		tellError(t('scribe', 'The template could not be deleted.'))
 	}
 }
 </script>

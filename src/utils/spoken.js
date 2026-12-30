@@ -47,7 +47,7 @@ export function asQuestion(sentence) {
     return `${text[0].toUpperCase()}${text.slice(1).replace(/[\s.,?…]+$/, '')}?`
 }
 
-const anyOf = (words) => new RegExp(`${NO_LETTER_BEFORE}(?:${words})${NO_LETTER_AFTER}`, 'iu')
+const anyOf = (words, flags = 'iu') => new RegExp(`${NO_LETTER_BEFORE}(?:${words})${NO_LETTER_AFTER}`, flags)
 
 /** "Ich glaube", "ich hätte": nobody does anything */
 const NO_ACTION = '(?!(?:habe|hatte|hätte|höre|sehe|glaube|denke|finde|meine|brauche|würde|möchte|wollte|könnte|dachte|hoffe|s(?:ch)?lage|kenne|verstehe|freue|danke|heiße|komme|gehe|bleibe|sage|wäre|wusste|konnte|sollte|musste|achte) )'
@@ -82,21 +82,52 @@ const DECISION = anyOf([
     // "Das ist hier mit beschrossen"
     "beschlossen|beschlie(?:ß|ss)en|hier ?mit besch\\p{L}+|entschieden|einverstanden|genehmigt|abgemacht|(?:das|es|so) machen wir|machen wir (?:das|es|so)|(?:nehmen|bleiben) wir|wir nehmen",
     `dann ${NO_TOPIC}\\p{L}+n wir`,
-    "decided|agreed|approved|let['’]?s do|we(?:['’]ll| will) do|then we (?!are|have|need|should|can|could|must|come|go|will)\\p{L}+",
+    "decided|agreed|approved|let['’]?s (?:do|(?:say|take|keep)(?! (?:it|that|this|them|\\p{L}+ then)(?!\\p{L}))|go (?:with|for (?:the|it|that))|stick (?:with|to)|settle (?:on|for)|make (?:it|that))|we(?:['’]ll| will) (?:do|(?:say|take)(?! (?:it|that|this|them)(?!\\p{L}))|go (?:with|for (?:the|it|that))|stick (?:with|to)|settle (?:on|for))|then we (?!are|have|need|should|can|could|must|come|go|will)\\p{L}+",
+    "we(?: all| both| hereby)? (?:decide|agree) (?:on|to|that)|we(?:['’]?re| are) (?:going (?:with|for (?:the|it|that))|taking(?! (?:it|that|this|them)(?!\\p{L}))|sticking (?:with|to)|settling (?:on|for))|motion (?:is )?(?:carried|passed|passes|carries)",
 ].join('|'))
+/** "Friday it is", "Two euros it is then", "Carried, then." */
+const SETTLED_SHORTLY = /(?:^|[,.;:]\s+)(?:(?:okay|ok|right|fine|good|so|well|then)[,.]? )*(?!.*(?<!\p{L})(?:what|how|who|where|when|that|this|as|if|whatever|there|here|know|think|say)(?!\p{L}).* it is)[\p{L}\d][\p{L}\d:' -]{1,40} it is(?:,? then)?[.!]*$|^(?:motion |it['’]?s )?carried(?:,? then)?[.!]*$/iu
 /** One thing may be decided, and another one in the same sentence is not */
-const NO_DECISION = anyOf("(?:nicht|nichts) (?:\\p{L}+ )?(?:beschlossen|entschieden|genehmigt|abgemacht)|(?:not|nothing)(?: \\p{L}+)? (?:decided|agreed|approved)")
-export const isDecision = (text) => DECISION.test(text.replace(NO_DECISION, ''))
+const NO_DECISION = anyOf([
+    "(?:nicht|nichts) (?:\\p{L}+ )?(?:beschlossen|entschieden|genehmigt|abgemacht)|(?:not|nothing|\\p{L}+n['’]?t)(?: \\p{L}+){0,2} (?:decided?|agreed?|approved?)",
+    // "Do we agree on that?", "we have to decide", "before we agree to it"
+    "(?:do|did|can|could|shall|should|would|are|have|has|is|if|when|once|before|until|unless|whether|how) (?:we|you|they|it|that|this|everyone|everybody)(?: \\p{L}+)? (?:decided?|agreed?|approved?|settled|going)(?: (?:on|to|that|with|for))?",
+    "(?:to|we(?:['’]ll| will| must| should| could| can| might)) (?:decide|agree|approve)(?: (?:on|to|that))?",
+].join('|'), 'giu')
+export const isDecision = (text) => DECISION.test(text.replace(NO_DECISION, ' ')) || SETTLED_SHORTLY.test(text.trim())
+
+/** "Ja, auf jeden Fall.", "Einverstanden.", "Passt für mich.": nothing but yes */
+const YES = "ja|jawohl|jo|genau|gut|sehr gut|okay|ok|klar|sicher|natürlich|gerne?|passt|einverstanden|dafür|bin (?:ich )?(?:auch |sofort )?dafür|(?:auf )?(?:jeden|alle) fall|von mir aus|in ordnung|finde ich (?:auch )?gut|(?:für|bei) mich?r? (?:auch|passt das|geht das)|das passt|geht klar|sehe ich auch so|yes|yeah|yep|sure|fine|agreed|absolutely|definitely|of course|sounds good|good|great|okay (?:with|by) me|(?:fine|works) (?:with|for|by) me"
+const AGREEMENT = new RegExp(`^(?:(?:${YES}|auch|für mich|mich|aber|doch|und|with me|for me|too)(?!\\p{L})[\\s,.!–-]*)+$`, 'iu')
+const STARTS_WITH_YES = new RegExp(`^(?:${YES})(?!\\p{L})`, 'iu')
+export const isAgreement = (text) => STARTS_WITH_YES.test(text.trim()) && AGREEMENT.test(text.trim())
+
+/** "…, da sind wir uns einig, oder?", "…, einverstanden?": what stands before that is meant, and it is no question */
+const ASKS_FOR_YES = /[,.–-]? *(?:(?:da |darüber )?sind wir uns(?: alle)? einig|(?:sind |seid )?(?:alle |ihr )?einverstanden|passt das(?: für (?:alle|euch))?|oder|okay|ja|nicht wahr|right|agreed|okay with everyone)[?.!,]*$/iu
+export function withoutAsking(sentence) {
+    const shorter = sentence.replace(ASKS_FOR_YES, '')
+    return shorter !== sentence && shorter.trim() ? withoutAsking(shorter) : sentence.trim().replace(/[,;]$/, '')
+}
 
 /** "Der Gemeinderat hat beschlossen", "im Gemeinderat haben wir dann beschlossen". Here and now it is "ist beschlossen" or "wir beschließen". */
-const TOLD = /(?<!\p{L})(?:hat|haben|hatten?|has|have|had)(?!\p{L}).{0,90}(?:beschlossen|entschieden|festgelegt|abgestimmt|decided|voted|approved|agreed)|(?:council|committee|board) (?:\p{L}+ )?(?:decided|voted|approved|said)/iu
+const TOLD = /(?<!\p{L})(?:hat|haben|hatten?|has|have|had|(?:they|he|she)['’]?(?:ve|s|d)?)(?!\p{L}).{0,90}(?:beschlossen|entschieden|festgelegt|abgestimmt|decided|voted|approved|agreed)|(?:council|committee|board) (?:\p{L}+ )?(?:decided|voted|approved|said)/iu
 export const isTold = (text) => TOLD.test(text)
 
 /** "Wir verschieben den Umzug", "den geben wir zurück". Not "wir brauchen einen Stand" or "wir könnten umziehen". */
 const PLANNED = 'machen|nehmen|lassen|verschieben|probieren|testen|gehen|bleiben|kaufen|bestellen|kündigen|behalten|streichen|treffen|schicken|fahren|starten|beginnen|bauen|setzen|legen|halten|geben|verlängern|stellen|planen|buchen|holen|verwenden|nutzen|bieten|führen|übernehmen|ändern'
-const PLAN = anyOf(`wir (?:${PLANNED})|(?:${PLANNED}) wir|we(?:['’]ll| will| take| keep| postpone| move| cancel| buy| order| start| stop| stay| use| test| try| drop| skip| go with)`)
+const PLAN = anyOf(`wir (?:${PLANNED})|(?:${PLANNED}) wir|we(?:['’]ll| will| take| keep| postpone| move| cancel| buy| order| start| stop| stay| use| test| try| drop| skip| open| close| shut| meet| pay| leave it| go with)`)
 /** What a group is going to do. Often a decision, but not as certain as isDecision(): only to choose between sentences about the same matter. */
 export const isPlan = (text) => PLAN.test(text)
+
+/** Nobody has settled anything with that: it is about the speaker, only an idea, or it was so before */
+const NOT_SETTLED = anyOf("ich|mir|mich|i|i['’]\\p{L}+|me|vielleicht|eventuell|vermutlich|wahrscheinlich|könnten?|sollten?|müssten?|würden?|hätten?|wären?|maybe|perhaps|probably|could|should|might|would|war|waren|hatten?|gesagt|sagt|sagen|was|were|had|said|says|danke|thanks|thank you|leider|unfortunately")
+/** "Na gut, dann …", "Sixteenth of May it is" */
+const SETTLES = [
+    /^(?:(?:na|oh|ja|so|also|und|well|yes|yeah)[,.!]? +)*(?:gut|okay|ok|in ordnung|fein|all right|alright|right|fine|dann|then)(?!\p{L})[,.!:]? +(?=(?:\S+ +)+\S)/iu,
+    anyOf("it is|gestrichen|steht (?:damit )?fest|bleib(?:t|en) (?:es )?(?:bei|beim)|gibt(?:['’]s| es) (?:\\p{L}+ ){0,2}nicht mehr|(?:fällt|fallen) (?:\\p{L}+ ){0,3}(?:aus|weg)|we['’]?(?:re| are) (?:not )?\\p{L}+ing"),
+]
+/** Not as certain as isDecision(): only for the last sentence, when somebody says that it was a decision */
+export const soundsSettled = (text) => !NOT_SETTLED.test(text) && !isUnsettled(text) && !isAgreement(text) && (isPlan(text) || SETTLES.some(form => form.test(text)))
 
 /** "Kommen wir zum Budget", "nächster Punkt, die Webseite", "wir haben heute vier Themen, die Eröffnung, …" */
 const ANNOUNCEMENT = anyOf([
@@ -107,3 +138,57 @@ const ANNOUNCEMENT = anyOf([
 const MAX_ANNOUNCEMENT = 20
 /** What only tells the next topic. It says nothing about the matter itself. */
 export const isAnnouncement = (text) => ANNOUNCEMENT.test(text) && text.split(' ').length <= MAX_ANNOUNCEMENT
+
+/** Nobody writes these down */
+export const COURTESY = anyOf('guten (?:morgen|tag|abend)|hallo|servus|mahlzeit|willkommen|danke|auf wieder(?:hören|sehen|schauen)|tschüss|schönen? (?:tag|abend|feierabend|wochenende)|good (?:morning|afternoon|evening|bye)|goodbye|thanks|thank you|have a (?:nice|good|great)')
+const LEAVING = '(?:(?:vielen |herzlichen |schönen |besten )?dank|danke|dankeschön|tschüss?|ciao|baba|servus|pfiat|macht[\'’]?s? gut|auf wieder(?:hören|sehen|schauen)|schönen? (?:tag|abend|feierabend|wochenende)|(?:many )?thanks|thank you|cheers|bye(?:[ -]bye)?|goodbye|good ?bye|take care|have a (?:nice|good|great|lovely))'
+const SEE_YOU = '(?:(?:i[\'’]ll )?(?:see|catch) (?:you|ya)|(?:talk|speak) to you|(?:wir )?(?:sehen|hören) (?:wir )?uns)'
+/** What people say around it: to whom, when they meet again … */
+const AROUND = 'und|dann|also|so|gut|super|okay|ok|ja|na|noch|sehr|schön|schöne[nrs]?|vielen|vielmals|herzlichen|euch|ihnen|dir|dich|allen?|alle|allerseits|zusammen|miteinander|leute|and|then|so|well|great|good|nice|lovely|right|all|everyone|everybody|guys|folks|team|you|very|much|again|for today|für heute|für alles|für eure zeit|for coming|for your time|an'
+const WHEN = [
+    'am|um|zum|zur|on|at|in|nächsten?s?|kommenden?|next|mal|bald|später|gleich|soon|later|heute|morgen|übermorgen|früh|vormittag|mittag|nachmittag|abend|today|tonight|tomorrow|morning|afternoon|evening|woche|jahr|monat|week|weekend|wochenende|rest|day|tag|time|one',
+    '(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch|sonnabend|(?:mon|tues|wednes|thurs|fri|satur|sun)day|jänner|januar|feber|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember|january|february|march|may|june|july|october|december',
+    'uhr|o[\'’]?clock|halb|viertel|vor|nach|half|past|quarter|[ap]\\.?m\\.?|\\d+(?:[.:]\\d+)?(?:st|nd|rd|th)?|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|(?:ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)?und(?:zwanzig|dreißig)sten|\\p{L}+(?:zehn|zig|ßig)?ten|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve',
+].join('|')
+/** One word or phrase of a goodbye, from here on. Read one after the other: as a single expression, a long sentence kept the page busy for ever. */
+const nextOf = (words) => new RegExp(`(?:${words})(?![\\p{L}\\p{N}])[\\s,.!–-]*`, 'iuy')
+const PARTS = { thanks: nextOf(`${LEAVING}|${SEE_YOU}`), until: nextOf('bis|until|till'), around: nextOf(AROUND), when: nextOf(WHEN) }
+/** @returns {string[]|null} what it consists of, null if there is anything else in it */
+function readGoodbye(text) {
+    const parts = []
+    for (let at = 0; at < text.length;) {
+        const part = Object.keys(PARTS).find((name) => { PARTS[name].lastIndex = at; return PARTS[name].test(text) })
+        if (!part) return null
+        parts.push(part)
+        at = PARTS[part].lastIndex
+    }
+    return parts
+}
+
+/**
+ * "Danke euch, bis Samstag", "Thanks everyone, see you Friday". Not "bis Samstag schicke ich die Liste", nor "danke, die Liste bitte bis Samstag".
+ *
+ * @param {string} sentence
+ * @param {string[]} people whose names may stand in it
+ * @param {object} options
+ * @param {boolean} options.isAnswer "bis Samstag" alone may be the answer to "bis wann?"
+ */
+export function isGoodbye(sentence, people = [], { isAnswer = false } = {}) {
+    const names = new Set(people.flatMap(name => name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []))
+    const parts = readGoodbye(sentence.replace(/[\p{L}\p{N}]+/gu, word => names.has(word.toLowerCase()) ? '' : word).replace(/^[\s,.!-]+/, ''))
+    if (!parts) return false
+    return parts.includes('thanks') || (!isAnswer && parts.find(part => part !== 'around') === 'until')
+}
+
+const LEAVES = new RegExp(`[\\s,.!–-]+(?=${LEAVING}(?!\\p{L}))`, 'giu')
+/** Nobody takes longer to say goodbye */
+const MAX_GOODBYE = 150
+/** Captions have no full stops: "ich schicke die Liste danke euch bis Samstag". That day is no deadline for what was said before. */
+export function withoutGoodbye(text) {
+    const place = [...text.matchAll(LEAVES)].find(({ 0: { length }, index }) => {
+        const rest = text.slice(index + length)
+        const parts = rest.length <= MAX_GOODBYE && readGoodbye(rest)
+        return parts && (parts.includes('until') || new RegExp(SEE_YOU, 'iu').test(rest))
+    })
+    return place ? text.slice(0, place.index) : text
+}

@@ -4,6 +4,7 @@ namespace OCA\Scribe\Settings;
 
 use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\ConfigService;
+use OCA\Scribe\Service\SpeechService;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Services\IInitialState;
 use OCP\Defaults;
@@ -13,6 +14,7 @@ use OCP\Util;
 class PersonalSettings implements ISettings {
     public function __construct(
         private ConfigService $configService,
+        private SpeechService $speech,
         private IInitialState $initialState,
         private Defaults $defaults,
         private ?string $userId,
@@ -33,6 +35,8 @@ class PersonalSettings implements ISettings {
             'provider' => $this->configService->getProvider(),
             'platformName' => $this->configService->getPlatformName() ?: $this->defaults->getName(),
             'hasServer' => $this->configService->getWsUrl() !== '',
+            'improvesTranscripts' => $this->speech->isReady(),
+            'sendsWords' => $this->speech->takesWords(),
         ]);
 
         return new TemplateResponse(Application::APP_ID, 'personal', [], 'blank');

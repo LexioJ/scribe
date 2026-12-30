@@ -2,7 +2,7 @@
  * The sound of a whole call has no names. Recognized words are cut into
  * sentences here, and each sentence goes to the person who spoke longest in it.
  */
-import { endsSentence } from '../utils/sections.js'
+import { endsSentence, joinPieces } from '../utils/sections.js'
 
 // Shorter interruptions are coughs or a "mhm", not a change of speaker
 const MIN_WORDS = 3
@@ -44,9 +44,9 @@ export function assignWords(words, mainSpeaker) {
     for (const unit of units) {
         const [start, end] = [unit[0].start, unit.at(-1).end]
         const session = mainSpeaker(start, end)
-        const text = unit.map(word => word.text).join(' ')
+        const text = joinPieces(unit.map(word => word.text))
         const last = pieces.at(-1)
-        if (last?.session === session) Object.assign(last, { text: `${last.text} ${text}`, end })
+        if (last?.session === session) Object.assign(last, { text: joinPieces([last.text, text]), end })
         else pieces.push({ session, text, start, end })
     }
     return pieces
@@ -67,7 +67,7 @@ export function createSentences({ mainSpeaker, onSentence, onWaiting = () => {},
 
     function handOver(count) {
         if (count > 0) assignWords(waiting.splice(0, count), mainSpeaker).forEach(onSentence)
-        onWaiting(waiting.map(({ text }) => text).join(' '))
+        onWaiting(joinPieces(waiting.map(({ text }) => text)))
     }
 
     function flush() {

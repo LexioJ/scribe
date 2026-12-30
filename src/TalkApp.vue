@@ -1,10 +1,10 @@
 <template>
     <Teleport :to="page.bar">
-        <NcButton v-if="showsHint" :variant="isWriting ? 'secondary' : 'tertiary'" @click="openTab">
+        <NcButton v-if="showsHint" :variant="isConfirming ? 'primary' : isWriting ? 'secondary' : record ? 'primary' : 'tertiary'" @click="comeFromAbove">
             <template #icon>
                 <span :class="isWriting ? 'talk__dot' : 'scribe-talk-icon'" aria-hidden="true" />
             </template>
-            {{ isWriting ? t('scribe', 'Scribe is writing along') : t('scribe', 'Start transcript') }}
+            {{ isConfirming ? t('scribe', 'Speech recognition is ready') : isWriting ? t('scribe', 'Scribe is writing along') : record ? t('scribe', 'Continue transcript') : t('scribe', 'Start transcript') }}
         </NcButton>
     </Teleport>
 
@@ -16,7 +16,7 @@
         <NcButton v-if="transcript.canJoin && problem !== 'rights'" variant="primary" @click="join">
             {{ problem === 'join' ? t('scribe', 'Try again') : t('scribe', 'Open the overview') }}
         </NcButton>
-        <NcButton v-if="canStart" variant="tertiary" @click="wantsOwn = true">
+        <NcButton v-if="canStart" variant="tertiary" @click="startAsWell">
             {{ record ? t('scribe', 'Continue transcript') : t('scribe', 'Write along as well') }}
         </NcButton>
     </div>
@@ -36,12 +36,13 @@
         :needs-consent="config.requireConsent"
         :can-continue="record !== null"
         :problem="helpProblem ? null : problem"
+        :is-server-only="config.transcriptionMode === 'server'"
         @start="start" />
 
     <div v-else-if="state === 'done'" class="talk__result">
         <h3 role="status">{{ resultText }}</h3>
         <template v-if="file">
-            <SaveWarning v-if="hasSaveFailed" />
+            <SaveWarning v-if="hasSaveFailed" :save-again="session.saveAgain" :get-text="session.getText" />
             <NcNoteCard v-if="warning" type="warning" role="alert">{{ warning }}</NcNoteCard>
             <!-- Its documents, as in the list of all transcripts -->
             <slot name="result" v-bind="result" />
@@ -74,6 +75,7 @@
                 :settled-as="notes.settledAs"
                 :accept="session.accept"
                 :dismiss="notes.dismiss"
+                :undismiss="notes.undismiss"
                 :unsaved="unsaved?.suggestion ? unsaved : null"
                 @update:unsaved="unsaved = $event"
                 @edit="people.length || loadPeople()"
@@ -81,7 +83,6 @@
                 @skip="notes.skipRest" />
             <slot v-if="isLongList" name="next" v-bind="result" />
         </template>
-        <!-- With the same explanations as the first time -->
         <NcButton v-if="isInCall && canStart" variant="tertiary" @click="startMore">
             {{ record ? t('scribe', 'Continue transcript') : t('scribe', 'Start transcript') }}
         </NcButton>
@@ -91,9 +92,10 @@
         </template>
     </div>
 
-    <header v-if="isBusy" class="talk__bar">
+    <header v-if="isBusy" class="talk__bar" :class="{ 'talk__bar--loads': state === 'connecting' && !isHelping }">
         <p class="talk__status" role="status">
-            <NcLoadingIcon v-if="state !== 'recording'" :size="20" />
+            <CheckIcon v-if="isConfirming" :size="20" />
+            <NcLoadingIcon v-else-if="state !== 'recording'" :size="20" />
             <span v-else-if="notes.isRunning.value" class="talk__dot" aria-hidden="true" />
             <span :class="{ 'hidden-visually': state === 'recording' && !isHelping }">{{ statusText }}</span>
         </p>
@@ -108,7 +110,10 @@
             class="talk__audience"
             @update:model-value="changeAudience" />
         <!-- "Leave call" stands above. Whoever only hears the buttons has to know which one ends what. -->
+        <NcButton v-if="isConfirming" ref="startButton" variant="primary" @click="session.startNow">{{ t('scribe', 'Start transcript') }}</NcButton>
         <NcButton v-if="finishLabel" class="talk__finish" :aria-label="canFinish ? t('scribe', 'Finish the transcript') : undefined" @click="finish">{{ finishLabel }}</NcButton>
+        <!-- Behind it, on a line of its own: it comes a moment later, and "Cancel" stays where it is -->
+        <NcButton v-if="state === 'connecting' && step === 'language-pack-other'" class="talk__other" @click="session.useOther">{{ t('scribe', 'Start right away with Whisper') }}</NcButton>
     </header>
     <NcNoteCard v-if="hasAudienceFailed && state === 'recording'" type="error" role="alert">
         {{ t('scribe', 'This could not be changed. Please try again.') }}
@@ -161,6 +166,8 @@
             </p>
             <p v-else>{{ t('scribe', 'Speech recognition:') }} {{ sourceName(provider) }}</p>
         </template>
+        <!-- Whoever has switched it on once has it on in every call, and maybe only looks at the text -->
+        <AiSign v-if="isAiReading" class="talk__ai" in-call @off="switchAiOff" />
         <!-- In the same place as below the overview: its name does not say that decisions and tasks are written down there -->
         <KindButtons class="talk__kinds" :label="t('scribe', 'Write down the following:')" @choose="writeDown" />
     </footer>
@@ -174,8 +181,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { getCurrentUser } from '@nextcloud/auth'
 import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
+import CheckIcon from 'vue-material-design-icons/Check.vue'
 import { NcButton, NcLoadingIcon, NcNoteCard } from '@nextcloud/vue'
 import SuggestionIcon from 'vue-material-design-icons/CreationOutline.vue'
+import AiSign from './components/AiSign.vue'
 import AudienceSelect from './components/AudienceSelect.vue'
 import ChoiceBar from './components/ChoiceBar.vue'
 import NotesView from './components/NotesView.vue'
@@ -188,6 +197,7 @@ import NotesList from './components/NotesList.vue'
 import { useCallInfo } from './composables/useCallInfo.js'
 import { useCallSession } from './composables/useCallSession.js'
 import { useFollowEnd } from './composables/useFollowEnd.js'
+import { usePageTitle } from './composables/usePageTitle.js'
 import { useLongList } from './composables/useLongList.js'
 import { usePostNotes } from './composables/usePostNotes.js'
 import { useTranscriptFiles } from './composables/useTranscriptFiles.js'
@@ -198,6 +208,9 @@ import { sourceName } from './talk/callSourceNames.js'
 import { findSources, isEncrypted } from './talk/callSources.js'
 import { canTranscribe, isOneToOne, isPublic } from './talk/rooms.js'
 import { Provider } from './utils/engineChoice.js'
+import { announce } from './utils/announce.js'
+import { packQuestion } from './utils/engineProblem.js'
+import { focusOn, isNowhere } from './utils/focus.js'
 import { warn } from './utils/logger.js'
 import { platformName } from './utils/platform.js'
 import { releaseFile } from './utils/releaseFile.js'
@@ -223,21 +236,37 @@ const session = useCallSession({
     wsUrl: config.wsUrl,
     words: config.words,
 })
-const { notes, state, problem, file, provider, switchedFrom, isSilent, isBusy, time, seconds, startedAt, live, audience, hasAudienceFailed, isHelping, hasSaveFailed } = session
+const { notes, state, problem, step, file, provider, switchedFrom, isSilent, isBusy, time, seconds, startedAt, live, audience, hasAudienceFailed, isHelping, hasSaveFailed } = session
 const { hasAi, summaryBot, transcript, isKnown, ask } = useCallInfo(props.call.token)
 
+/** It took so long that somebody has to press a button again before anything begins */
+const isConfirming = computed(() => state.value === 'connecting' && step.value === 'confirm')
+const startButton = ref(null)
+usePageTitle(() => isConfirming.value ? t('scribe', 'Speech recognition is ready') : null)
+watch(isConfirming, (is) => {
+    const button = is && startButton.value?.$el
+    // Only from here: anywhere else in Talk the space bar switches the microphone
+    if (button && props.page.tab.contains(document.activeElement) && isNowhere(button)) focusOn(button)
+}, { flush: 'post' })
+
 const startForm = ref(null)
-/** It does not run yet: whoever does not see the form gets to hear what is still missing */
-async function openTab() {
+/** Somebody presses the button above the call. If it does not run yet, whoever does not see the form gets to hear what is still missing. */
+async function comeFromAbove() {
+    const goesOn = !isBusy.value && !isWriting.value && canGoOn.value
     props.page.openTab()
     await nextTick()
+    if (isConfirming.value) return focusOn(startButton.value?.$el)
     startForm.value?.focus()
+    if (goesOn) start()
 }
 const plain = { escape: false, sanitize: false }
 
+// A transcript of this call that can go on: interrupted, or just finished
+const record = shallowRef(findRecord(user.uid, props.room))
+
 // Where the text would come from
 const captionLanguage = ['', 'detect_language'].includes(props.room.liveTranscriptionLanguageId ?? '') ? '' : props.room.liveTranscriptionLanguageId
-const language = ref(captionLanguage || config.language || 'en')
+const language = ref(record.value?.language || captionLanguage || config.language || 'en')
 const sources = shallowRef([])
 const isReady = ref(false)
 watch(language, async (wanted) => {
@@ -247,17 +276,23 @@ watch(language, async (wanted) => {
     isReady.value = true
 }, { immediate: true })
 
-// An interrupted transcript of this call, or the one just finished
-const record = shallowRef(null)
 const wantsMore = ref(false)
 watch(state, () => {
     record.value = findRecord(user.uid, props.room)
     wantsMore.value = false
-}, { immediate: true })
+})
+/** Going on takes one click: the settings are known, and so is what happens. Unless the others have to be asked, that stands in the form. */
+const canGoOn = computed(() => record.value !== null && sources.value.length > 0 && isKnown.value && !config.requireConsent)
 /** The form takes the place of the result, which goes back into the list */
 function startMore() {
     session.handOver()
-    wantsMore.value = true
+    if (canGoOn.value) start()
+    else wantsMore.value = true
+}
+/** Although somebody else writes down this call */
+function startAsWell() {
+    if (canGoOn.value) start()
+    else wantsOwn.value = true
 }
 watch(transcript, () => { if (!transcript.value) wantsOwn.value = false })
 watch([state, file, wantsMore], () => emit('progress', wantsMore.value ? 'idle' : state.value, file.value?.fileId ?? null), { immediate: true })
@@ -324,6 +359,10 @@ const statusText = computed(() => {
     if (isHelping.value) return state.value === 'finishing' ? t('scribe', 'Saving …') : t('scribe', 'Getting ready …')
     if (state.value === 'recording') return t('scribe', 'Scribe is writing along')
     if (state.value === 'finishing') return t('scribe', 'Writing down the last words …')
+    if (isConfirming.value) return t('scribe', 'Speech recognition is ready')
+    if (step.value?.startsWith('language-pack')) {
+        return packQuestion() ?? t('scribe', 'Downloading the language pack, 100 to 150 MB. With a slow connection this can take half an hour. It happens only once.')
+    }
     return provider.value === Provider.TRANSFORMERS
         ? t('scribe', 'Loading speech recognition. The first time can take a minute.')
         : t('scribe', 'Getting ready …')
@@ -356,6 +395,14 @@ const views = computed(() => {
 })
 /** Only whoever writes it down sees the last words arriving */
 const showsText = computed(() => isBusy.value && (state.value === 'recording' ? view.value === 'text' : !isHelping.value || state.value === 'connecting'))
+const isAiReading = computed(() => notes.hasAi.value && notes.aiState.value !== 'off')
+async function switchAiOff() {
+    notes.setAi(false)
+    announce(t('scribe', 'Suggestions are switched off.'))
+    await nextTick()
+    // The sign is gone, and "m" would switch the microphone
+    scroller.value?.focus({ preventScroll: true })
+}
 const notesView = ref(null)
 const suggestions = ref(null) // of the AI, after the end
 async function writeDown(kind) {
@@ -440,13 +487,16 @@ async function postAndFinish(list) {
     if (!list && isClosing.value && !hasPostFailed.value) session.stop()
 }
 
-// A focused button that disappears would send keyboard users back to the top of Talk
-watch(state, async (now) => {
+// A focused button that disappears would send keyboard users back to the top of Talk. While speech recognition gets ready, buttons
+// come and go with the step. Not to "Cancel": whoever still holds Enter would press it.
+watch([state, step], async ([now], [before]) => {
     // Whoever has hung up without a mouse is nowhere: that button is gone as well, and here is what comes next
-    const isNowhere = now === 'done' && document.activeElement === document.body && props.page.isTabVisible()
+    const isNowhere = now === 'done' && before !== now && document.activeElement === document.body && props.page.isTabVisible()
     if (!isNowhere && !props.page.tab.contains(document.activeElement)) return
     await nextTick()
-    if (!props.page.tab.contains(document.activeElement)) props.page.tab.focus({ preventScroll: true })
+    if (props.page.tab.contains(document.activeElement)) return
+    if (isConfirming.value) focusOn(startButton.value?.$el)
+    else props.page.tab.focus({ preventScroll: true })
 })
 
 /** After a call between two people Talk shows another tab, whatever was open. That takes it a moment. */
@@ -472,14 +522,14 @@ function look() {
     // The document opens with the tab: it needs rights, and a lock on the file
     if (joinsBySelf.value && isVisible) join()
     if (tellsWhoHelps() && ++glances % LOOK_AROUND_EVERY_S === 0) lookAround()
-    showsHint.value = props.page.hasTab() && !isVisible && (isBusy.value || isOffered.value ? isWriting.value : canStart && state.value !== 'done')
+    showsHint.value = props.page.hasTab() && !isVisible && (isConfirming.value || isBusy.value || isOffered.value ? isConfirming.value || isWriting.value : canStart && state.value !== 'done')
 
     // The result stays until the user goes to another conversation
     if (isBusy.value || state.value === 'done') return stayOpen(isVisible)
     if (!isInCall.value || (!canStart && isKnown.value && !transcript.value)) emit('gone')
 }
 
-const release = () => { if (file.value && isBusy.value) releaseFile(file.value.fileId) }
+const release = () => { if (file.value && (isBusy.value || hasSaveFailed.value)) releaseFile(file.value.fileId) }
 let timer = null
 onMounted(() => {
     ask()
@@ -513,6 +563,20 @@ defineExpose({
     align-items: center;
     gap: 8px;
     margin: 0;
+}
+/* The sidebar is narrow: beside the text, the buttons were cut off. Whatever it says, they stay where they are. */
+.talk__bar--loads {
+    flex-wrap: wrap;
+}
+.talk__bar--loads .talk__status {
+    flex: 1 1 100%;
+    min-height: 7.5em; /* five lines, the longest text */
+}
+.talk__status > :first-child:not(:last-child) {
+    flex: none;
+}
+.talk__other {
+    flex: 1 1 100%;
 }
 .talk__dot {
     display: block;
@@ -580,6 +644,9 @@ defineExpose({
     padding: 9px 8px 12px;
     border-top: 1px solid var(--color-border);
     color: var(--color-text-maxcontrast);
+}
+.talk__ai {
+    align-self: flex-start;
 }
 .talk__source > p {
     margin: 0;

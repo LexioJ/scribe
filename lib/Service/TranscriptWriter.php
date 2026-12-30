@@ -16,12 +16,39 @@ class TranscriptWriter {
     private const LIVE_DELAY_SECONDS = 2;
     /** Nobody speaks this fast; about 3 are normal */
     private const IMPOSSIBLE_WORDS_PER_SECOND = 8;
+    /** What begins so long after the end of the sound, nobody has said. The clocks of browser and server differ by less. */
+    private const BEHIND_SECONDS = 0.3;
+    /** A sentence that is there once more ends so long after it. Below that, somebody may have said it twice. */
+    private const ECHO_BEHIND_SECONDS = 1;
     private const FLEETING_SECONDS = 3;
     private const FLEETING_SHARE = 0.02;
     private const MIN_MISSING_WORDS = 4;
+    /** Whoever clicks along does not click for a "yes" */
+    private const MIN_TURN_SECONDS = 2;
+    /** So many changes of voice in a row without a click: somebody has stopped clicking */
+    private const MISSED_IN_A_ROW = 10;
+    /** … and a click may come so much later than the voice */
+    private const CLICK_DELAY_SECONDS = 3;
+    /** Names fit the voices if at least this share of the time below each of them is one voice */
+    private const FITTING_SHARE = 0.75;
+    /** So many times as many people as voices: the voices are wrong, not the clicks */
+    private const TOO_MANY_PEOPLE = 2;
     /** Live text has no sentences to break at; a longer block is hard to read */
     private const PARAGRAPH_LENGTH = 600;
+    /** Nobody can read a talk without pauses in one piece. The same as in src/utils/sections.js */
+    private const LONG_CHARS = 1000;
+    private const LONG_SECONDS = 90;
+    /** A full stop behind these may belong to the word: "z. B.", "Dr. Kern". In case of doubt the section goes on. */
+    private const NO_END = '/^["“„(]?(?:\p{L}|mrs?|ms|dr|prof|hrn?|mag|dipl|ing|e\.g|i\.e|z\.b|d\.h|u\.a|vs|approx|ca|bzw|inkl|incl|usw|etc|st|fr|nr|nos?)\.$/iu';
+    /** So far a word of a speech server may lie behind the one before it in the whole text */
+    private const LOOK_AHEAD_BYTES = 200;
+    /** What may belong to the word before it: ".000", ":30", "-Mail", "'t", "%". No quotation marks and brackets that open. */
+    private const PIECE = '/^[^\p{L}\p{N}\s"“„«»‚‘(\[{¿¡]/u';
     private const HEADING = '/^.*\(\d\d:\d\d:\d\d - \d\d:\d\d:\d\d\).*$/m';
+    /** Headings of the overview in all languages and versions, the same as WRITTEN in src/utils/noteKinds.js */
+    private const OVERVIEW = '/^## (?:Overview|Überblick)\s*$/u';
+    private const KIND = '/^\*\*(?:Decisions|Tasks|Open questions|Notes|Key points|Beschlüsse|Aufgaben|Offene Fragen|Notizen|Kernpunkte)\*\*\s*$/u';
+    private const LIST_LINE = '/^\s*(?:[-*+]|\d+[.)])\s|^[ \t]+\S/';
 
     /**
      * @param string $subtitles SRT or WebVTT
@@ -84,24 +111,69 @@ class TranscriptWriter {
     private function sentences(array $words, array $segments): array {
         $sentences = [];
         $isOpen = false;
-        foreach ($words as $word) {
+        $attached = $this->findAttached($words, $segments);
+        foreach ($words as $i => $word) {
             if (!is_array($word) || !is_string($word['word'] ?? null) || !is_numeric($word['start'] ?? null) || !is_numeric($word['end'] ?? null)) {
                 return [];
             }
             $speaker = $this->voiceOf($word, $segments);
             $last = array_key_last($sentences);
-            // "Spoiler-Alarm" comes as "Spoiler" and "-Alarm", sometimes with a wrong gap in between
-            $isSameWord = $isOpen && preg_match('/^-[\p{L}\d]/u', trim($word['word']));
+            $text = trim($word['word']);
+            // "Spoiler-Alarm" comes as "Spoiler" and "-Alarm", sometimes with a wrong gap in between, and "48.000" as "48" and ".000"
+            $isSameWord = $last !== null && ($attached[$i] ?? ($isOpen && $this->looksAttached($sentences[$last]['text'], $text)));
             if ($isSameWord || ($isOpen && $speaker === $sentences[$last]['speaker'] && $word['start'] - $sentences[$last]['end'] < self::SENTENCE_GAP_SECONDS)) {
                 $separator = $isSameWord ? '' : ' ';
-                $sentences[$last]['text'] .= $separator . trim($word['word']);
+                $sentences[$last]['text'] .= $separator . $text;
                 $sentences[$last]['end'] = (float)$word['end'];
             } else {
-                $sentences[] = ['start' => (float)$word['start'], 'end' => (float)$word['end'], 'text' => trim($word['word']), 'speaker' => $speaker];
+                $sentences[] = ['start' => (float)$word['start'], 'end' => (float)$word['end'], 'text' => $text, 'speaker' => $speaker];
             }
-            $isOpen = !preg_match('/[.!?…]["”“»«]?$/u', trim($word['word']));
+            $isOpen = !preg_match('/[.!?…]["”“»«]?$/u', $text);
         }
         return $sentences;
+    }
+
+    /**
+     * Whisper cuts "48.000" into "48" and ".000", and "20:30" into "20" and ":30". Only a space in front of a word tells where a
+     * new one begins. Some servers keep it, others take it away, but nearly all of them send the whole text as well.
+     *
+     * @return array<int, bool|null> whether a word belongs to the one before it, null if the server does not tell
+     */
+    private function findAttached(array $words, array $segments): array {
+        $texts = array_map(fn ($word): string => is_array($word) && is_string($word['word'] ?? null) ? $word['word'] : '', $words);
+        $hasSpaces = preg_grep('/^\s/u', $texts) !== [];
+        // Between two segments nobody knows it: servers take away the spaces there
+        $whole = implode("\n", array_map(fn ($segment): string => is_array($segment) && is_string($segment['text'] ?? null)
+            ? trim(preg_replace('/\s+/u', ' ', $segment['text']) ?? '') : '', $segments));
+        // Some servers build it from the words, with a space between all of them. Then "E -Mail" stands there and says nothing.
+        $isBuilt = trim(preg_replace('/\s+/', ' ', $whole) ?? '') === implode(' ', array_filter(array_map(trim(...), $texts), fn (string $text): bool => $text !== ''));
+        $attached = [];
+        $at = 0;
+        foreach ($texts as $i => $text) {
+            $word = trim($text);
+            // Never far away, otherwise a word that is missing there would be taken for a later one
+            $found = $word === '' ? false : strpos(substr($whole, $at, self::LOOK_AHEAD_BYTES), $word);
+            $between = $found === false ? null : substr($whole, $at, $found);
+            $attached[$i] = match (true) {
+                !preg_match(self::PIECE, $word) => false,
+                // Its own space is certain, also at a border
+                $hasSpaces && preg_match('/^\s/u', $text) === 1 => false,
+                $between !== null && $between !== '' && trim($between, "\n") === '' => null,
+                $hasSpaces, $between === '' => true,
+                $between === ' ' && $isBuilt && preg_match('/^-\p{L}/u', $word) === 1 => null,
+                // Nobody writes "48 .000", so such a text is built from the words as well
+                $between === ' ' => $i > 0 && preg_match('/\d$/', trim($texts[$i - 1])) && preg_match('/^[.,:]\d/', $word),
+                default => null,
+            };
+            $at += $found === false ? 0 : $found + strlen($word);
+        }
+        return $attached;
+    }
+
+    /** Only what is certain without the whole text: "48" and ".000", "9" and ",", "E" and "-Mail", "don" and "'t" */
+    private function looksAttached(string $before, string $word): bool {
+        return preg_match('/^(?:-[\p{L}\d]|[.,:;!?…]+$|[\'’](?:t|s|re|ve|ll|d|m)(?!\p{L}))/iu', $word) === 1
+            || (preg_match('/\d$/', $before) && preg_match('/^[.,:]\d/', $word));
     }
 
     private function voiceOf(array $word, array $segments): ?string {
@@ -132,6 +204,28 @@ class TranscriptWriter {
     }
 
     /**
+     * Whisper goes on behind the end now and then: with a sentence nobody has said, or with the last one once more, half a
+     * minute long. In case of doubt the text stays.
+     *
+     * @param list<array{start: float, end: float, text: string, speaker: string|null}> $segments
+     * @param float $duration Seconds of sound, rather too many than too few
+     */
+    public function endWithSound(array $segments, float $duration): array {
+        $words = fn (string $text): string => ' ' . trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', mb_strtolower($text)) ?? '') . ' ';
+        $kept = [];
+        foreach ($segments as $segment) {
+            $before = $kept === [] ? '' : $words(end($kept)['text']);
+            $isEcho = $kept !== [] && $segment['end'] > $duration + self::ECHO_BEHIND_SECONDS && trim($words($segment['text'])) !== ''
+                && end($kept)['speaker'] === $segment['speaker'] && str_ends_with($before, $words($segment['text']));
+            if ($isEcho || $segment['start'] > $duration + self::BEHIND_SECONDS) {
+                continue;
+            }
+            $kept[] = [...$segment, 'end' => min($segment['end'], max($segment['start'], $duration))];
+        }
+        return $kept;
+    }
+
+    /**
      * Speech servers sometimes skip whole sentences. Keep the live text where
      * the new text has nothing, so that improving never loses anything.
      *
@@ -157,37 +251,125 @@ class TranscriptWriter {
         return $all;
     }
 
+    /** A server has told the voices apart during the recording already, and people have given them their names */
+    public function hasHeardVoices(array $turns): bool {
+        $heard = array_filter($turns, fn (array $turn): bool => ($turn['kind'] ?? 'heard') === 'heard');
+        return count(array_unique(array_column($heard, 'name'))) > 1;
+    }
+
     /**
-     * Decide who said what. People chosen during the recording win; voices
-     * told apart by the service only count if nobody was chosen.
+     * Decide who said what. Voices heard during the recording win, and so do people if somebody has really clicked along.
+     * Otherwise the voices of the service count: entering names must never make the result worse. Nobody guesses which name
+     * belongs to which voice; only a section that was given to somebody by hand keeps its name.
      *
      * @param list<array{start: float, end: float, text: string, speaker: ?string}> $segments
-     * @param list<array{from: float, name: string}> $turns Who was speaking from when on
+     * @param list<array{from: float, name: string, kind?: string}> $turns Who was speaking from when on. kind: 'heard' by
+     *   a server, 'clicked', 'given' to a section by hand, or 'added', if nobody has said that this one is speaking
      * @param callable(int): string $nameVoice Name for the nth voice, starting with 1
      */
     public function assignNames(array $segments, array $turns, callable $nameVoice): array {
         usort($turns, fn (array $a, array $b): int => $a['from'] <=> $b['from']);
         $segments = $this->dropFleetingVoices($segments);
-        $voices = array_values(array_unique(array_filter(array_column($segments, 'speaker'), is_string(...))));
-        $usesVoices = count($voices) > 1 && count(array_unique(array_column($turns, 'name'))) < 2;
-        $voice = 0;
+        $voices = array_unique(array_filter(array_column($segments, 'speaker'), is_string(...)));
+        $usesVoices = count($voices) > 1 && !$this->hasHeardVoices($turns) && !$this->hasClickedAlong($segments, $turns);
+        $numbers = [];
+        $number = 1;
         foreach ($segments as &$segment) {
-            if ($usesVoices) {
+            $turn = $this->turnOf($segment, $turns);
+            if ($usesVoices && ($turn['kind'] ?? null) !== 'given') {
                 // Text from the live recognition has no voice; stay with the last one
-                $voice = $segment['speaker'] === null ? $voice : (int)array_search($segment['speaker'], $voices, true);
-                $segment['name'] = $nameVoice($voice + 1);
+                if ($segment['speaker'] !== null) {
+                    $number = $numbers[$segment['speaker']] ??= count($numbers) + 1;
+                }
+                $segment['name'] = $nameVoice($number);
                 continue;
             }
-            // Who was speaking for most of the sentence
-            $middle = ($segment['start'] + $segment['end']) / 2;
-            $segment['name'] = $turns[0]['name'] ?? $nameVoice(1);
-            foreach ($turns as $turn) {
-                if ($turn['from'] <= $middle) {
-                    $segment['name'] = $turn['name'];
-                }
-            }
+            $segment['name'] = $turn['name'] ?? $nameVoice(1);
         }
         return $segments;
+    }
+
+    /** Who was speaking for most of the sentence */
+    private function turnOf(array $segment, array $turns): ?array {
+        $middle = ($segment['start'] + $segment['end']) / 2;
+        $found = $turns[0] ?? null;
+        foreach ($turns as $turn) {
+            if ($turn['from'] <= $middle) {
+                $found = $turn;
+            }
+        }
+        return $found;
+    }
+
+    /**
+     * Whether the clicks say who was speaking, or somebody has only entered the names, or stopped clicking after a while.
+     * Late and forgotten clicks are normal, and a server hears changes where there are none. So the names only go if they do not
+     * fit the voices, and less than half of the changes were clicked or many in a row were not. Never if the service has
+     * hardly heard any voices for so many people, and somebody was still clicking in the second half.
+     */
+    private function hasClickedAlong(array $segments, array $turns): bool {
+        $clicks = [];
+        $last = $turns[0]['name'] ?? null;
+        foreach ($turns as $turn) {
+            // Back to whoever it was before others were added is no change
+            if (($turn['kind'] ?? null) === 'clicked' && $turn['name'] !== $last) {
+                $clicks[] = $turn['from'];
+                $last = $turn['name'];
+            }
+        }
+        if ($clicks === []) {
+            return false;
+        }
+        $seconds = $voices = $people = [];
+        foreach ($segments as $segment) {
+            ['name' => $name, 'kind' => $kind] = $this->turnOf($segment, $turns) + ['kind' => 'heard'];
+            if ($kind === 'clicked') {
+                $people[$name] = true;
+            }
+            if ($segment['speaker'] !== null) {
+                $voices[$segment['speaker']] = true;
+                $seconds[$name][$segment['speaker']] = ($seconds[$name][$segment['speaker']] ?? 0) + $segment['end'] - $segment['start'];
+            }
+        }
+        // A service that hears two voices where somebody has clicked for five people cannot tell them apart. But whoever has
+        // stopped clicking early has everything after that below one name, and that is worse.
+        $goesOn = end($clicks) >= max(array_column($segments, 'end')) / 2;
+        if ($goesOn && count($people) >= count($voices) * self::TOO_MANY_PEOPLE) {
+            return true;
+        }
+        if (array_sum(array_map(max(...), $seconds)) >= array_sum(array_map(array_sum(...), $seconds)) * self::FITTING_SHARE) {
+            return true;
+        }
+        $changes = $this->listChanges($segments);
+        $next = $missed = $most = 0;
+        foreach ($changes as $change) {
+            $missed++;
+            while ($next < count($clicks) && $clicks[$next] <= $change + self::CLICK_DELAY_SECONDS) {
+                $next++;
+                $missed = 0;
+            }
+            $most = max($most, $missed);
+        }
+        return count($clicks) * 2 >= count($changes) && $most < self::MISSED_IN_A_ROW;
+    }
+
+    /** @return list<float> when another voice begins to speak, without short remarks */
+    private function listChanges(array $segments): array {
+        $join = function (array $all): array {
+            $joined = [];
+            foreach ($all as $segment) {
+                $last = array_key_last($joined);
+                if ($last !== null && $joined[$last]['speaker'] === $segment['speaker']) {
+                    $joined[$last]['end'] = $segment['end'];
+                } else {
+                    $joined[] = $segment;
+                }
+            }
+            return $joined;
+        };
+        $spoken = array_filter($segments, fn (array $segment): bool => $segment['speaker'] !== null);
+        $long = array_filter($join($spoken), fn (array $turn): bool => $turn['end'] - $turn['start'] >= self::MIN_TURN_SECONDS);
+        return array_slice(array_column($join($long), 'start'), 1);
     }
 
     /** A single "yes" often counts as a person of its own. It then goes to whoever spoke before. */
@@ -213,14 +395,25 @@ class TranscriptWriter {
      */
     public function write(array $segments, bool $hasHeadings, array $accounts = []): string {
         $sections = [];
-        foreach ($segments as $segment) {
+        // A dictation has paragraphs, see below
+        $pieces = $segments;
+        while (($segment = array_shift($pieces)) !== null) {
             $last = array_key_last($sections);
-            $continues = $last !== null && $sections[$last]['name'] === $segment['name']
+            $continues = $last !== null && !($segment['startsSection'] ?? false) && $sections[$last]['name'] === $segment['name']
                 && ($segment['start'] - $sections[$last]['end'] < self::NEW_SECTION_AFTER_SECONDS
-                    || count(explode(' ', implode(' ', $sections[$last]['paragraphs']))) < self::MIN_WORDS);
+                    // Two words behind a border are the end of a talk ("Vielen Dank."), and do not wait for the next speaker
+                    || (count(explode(' ', implode(' ', $sections[$last]['paragraphs']))) < self::MIN_WORDS && !($sections[$last]['startsSection'] ?? false)));
+            if ($continues && $hasHeadings && ($cut = $this->cutLong($sections[$last], $segment)) !== null) {
+                array_unshift($pieces, ...$cut);
+                continue;
+            }
             if (!$continues) {
                 $sections[] = [...$segment, 'paragraphs' => [$segment['text']]];
                 continue;
+            }
+            if ($segment['start'] - $sections[$last]['end'] >= self::NEW_SECTION_AFTER_SECONDS) {
+                // Only a word or two before a long silence, which is no speech
+                $sections[$last]['speaksSince'] = $segment['start'];
             }
             $sections[$last]['end'] = max($sections[$last]['end'], $segment['end']);
             $paragraph = array_key_last($sections[$last]['paragraphs']);
@@ -247,19 +440,140 @@ class TranscriptWriter {
     }
 
     /**
-     * Separate title and date from the spoken text.
+     * A section that has become long ends with its sentence, and at twice the length in any case. See cutLong() in
+     * src/utils/sections.js: both have to pass tests/sections.json.
      *
-     * @return array{string, string} Both parts joined are the whole content
+     * @return list<array>|null the two parts of the segment, or only the second one; null if the section goes on
      */
-    public function split(string $content): array {
+    private function cutLong(array $last, array $segment): ?array {
+        // What has been cut off already ends the section
+        if ($segment['isEnd'] ?? false) {
+            return null;
+        }
+        $before = implode(' ', $last['paragraphs']);
+        $seconds = $last['end'] - ($last['speaksSince'] ?? $last['start']);
+        $isLong = fn (int $times): bool => mb_strlen($before) >= self::LONG_CHARS * $times || $seconds >= self::LONG_SECONDS * $times;
+        if (!$isLong(1)) {
+            return null;
+        }
+        $at = $this->findNextSentence($before, $segment['text']);
+        if ($at === null && !$isLong(2)) {
+            return null;
+        }
+        $at ??= 0;
+        $border = max($last['end'], $segment['start'] + ($segment['end'] - $segment['start']) * $at / strlen($segment['text']));
+        $rest = [...$segment, 'text' => substr($segment['text'], $at), 'start' => $border, 'end' => max($border, $segment['end']), 'startsSection' => true];
+        return $at === 0 ? [$rest] : [[...$segment, 'text' => rtrim(substr($segment['text'], 0, $at)), 'end' => $border, 'isEnd' => true], $rest];
+    }
+
+    /** Where in the text a new sentence begins, in bytes; 0 if the one before has ended already */
+    private function findNextSentence(string $before, string $text): ?int {
+        $word = preg_match('/\S+$/u', $before, $match) ? $match[0] : '';
+        preg_match_all('/\S+/u', $text, $words, PREG_OFFSET_CAPTURE);
+        foreach ($words[0] as [$next, $at]) {
+            if (preg_match('/[.!?…。！？]["“”»«)]*$/u', $word) && !preg_match('/^\d+\.$/', $word) && !preg_match(self::NO_END, $word) && !preg_match('/^\p{Ll}/u', $next)) {
+                return $at;
+            }
+            $word = $next;
+        }
+        return null;
+    }
+
+    /**
+     * Separate title, date and overview from the spoken text.
+     *
+     * @param bool $hasHeadings false for a dictation, which has no overview: all lists in it were said
+     * @return array{string, string} Both parts joined are the whole content. Only what belongs to the overview, but stands
+     *   between the sections, is in the first one: nobody has said it.
+     */
+    public function split(string $content, bool $hasHeadings = false): array {
         if (preg_match(self::HEADING, $content, $match, PREG_OFFSET_CAPTURE)) {
-            $start = $match[0][1];
+            [$late, $body] = $this->takeOutOverview(substr($content, $match[0][1]), preg_match(self::OVERVIEW . 'm', $content) === 1);
+            return [substr($content, 0, $match[0][1]) . $late, $body];
         } elseif (preg_match('/^[*_]Scribe - .*[*_]\s*(?:^(?:---+|\*\*\*+|___+)\s*$)?\s*/m', $content, $match, PREG_OFFSET_CAPTURE)) {
             $start = $match[0][1] + strlen($match[0][0]);
+            // Nothing was recognized so far, but something may have been written down
+            if ($hasHeadings) {
+                $start += $this->overviewLength(substr($content, $start));
+            }
         } else {
             $start = 0;
         }
         return [substr($content, 0, $start), substr($content, $start)];
+    }
+
+    /**
+     * Two people may write at the same moment, one of them the first section and the other one an entry. Then the overview, or
+     * a part of it, may stand below that section. The rules are those of findLateParts() in src/utils/lateOverview.js.
+     *
+     * @param string $body from the first section on
+     * @param bool $hasOverview whether its heading stands anywhere
+     * @return array{string, string} these parts, and everything else
+     */
+    private function takeOutOverview(string $body, bool $hasOverview): array {
+        $lines = preg_split('/(?<=\n)/', $body) ?: [];
+        $count = count($lines);
+        $skipEmpty = function (int $i) use ($lines, $count): int {
+            while ($i < $count && trim($lines[$i]) === '') {
+                $i++;
+            }
+            return $i;
+        };
+        $late = '';
+        $rest = '';
+        for ($i = 0; $i < $count;) {
+            $hasHeading = preg_match(self::OVERVIEW, $lines[$i]) === 1;
+            $end = null;
+            $next = $hasHeading ? $skipEmpty($i + 1) : $i;
+            while ($next < $count && preg_match(self::KIND, $lines[$next])) {
+                $list = $skipEmpty($next + 1);
+                $next = $list;
+                while ($next < $count && preg_match(self::LIST_LINE, $lines[$next])) {
+                    $next = $skipEmpty($next + 1);
+                }
+                if ($next === $list) {
+                    break;
+                }
+                $end = $next;
+            }
+            $part = $end === null ? '' : implode('', array_slice($lines, $i, $end - $i));
+            $isBetween = $end === $count || ($end !== null && (preg_match(self::HEADING, $lines[$end]) || preg_match(self::OVERVIEW, $lines[$end])));
+            // Without its heading only if there is an overview elsewhere, or an entry has a time
+            if ($end !== null && ($hasHeading || ($isBetween && ($hasOverview || preg_match('/\(\d\d:\d\d:\d\d\)[*_]?\s*$/m', $part))))) {
+                $late .= rtrim($part) . "\n\n";
+                $i = $end;
+                continue;
+            }
+            $rest .= $lines[$i++];
+        }
+        return [$late, $rest];
+    }
+
+    /**
+     * How far the overview reaches, as written by src/utils/notesDocument.js: a heading, then a bold line and a list for
+     * each kind of entry. Line by line, because an expression for all of it gives up on long lists.
+     */
+    private function overviewLength(string $text): int {
+        $length = 0;
+        $position = 0;
+        $isInside = false;
+        foreach (preg_split('/(?<=\n)/', $text) ?: [] as $line) {
+            $position += strlen($line);
+            if (trim($line) === '') {
+                continue;
+            }
+            if (!$isInside) {
+                if (!str_starts_with($line, '## ')) {
+                    return 0;
+                }
+                $isInside = true;
+            } elseif (preg_match(self::LIST_LINE, $line)) {
+                $length = $position;
+            } elseif (!preg_match('/^\*\*.+\*\*\s*$/', $line)) {
+                break;
+            }
+        }
+        return $length;
     }
 
     /**
@@ -268,8 +582,8 @@ class TranscriptWriter {
      * @param int $paragraphs 0 for the whole spoken text
      * @return array{string, string} Both parts joined are the whole content
      */
-    private function splitEnd(string $content, int $paragraphs): array {
-        [$header, $body] = $this->split($content);
+    private function splitEnd(string $content, int $paragraphs, bool $hasHeadings = false): array {
+        [$header, $body] = $this->split($content, $hasHeadings);
         if ($paragraphs === 0) {
             return [$header, $body];
         }
@@ -285,13 +599,26 @@ class TranscriptWriter {
         return $spoken !== '' && $letters($this->splitEnd($content, $paragraphs)[1]) === $spoken;
     }
 
-    /** Whether the spoken text changed; a new title does not count */
-    public function hashBody(string $content, int $paragraphs = 0): string {
-        return hash('sha256', trim($this->splitEnd($content, $paragraphs)[1]));
+    /** Whether the spoken text changed; a new title and entries in the overview do not count */
+    public function hashBody(string $content, int $paragraphs = 0, bool $hasHeadings = false): string {
+        return hash('sha256', trim($this->splitEnd($content, $paragraphs, $hasHeadings)[1]));
     }
 
-    public function replaceBody(string $content, string $body, int $paragraphs = 0): string {
-        $header = rtrim($this->splitEnd($content, $paragraphs)[0]);
+    /**
+     * Whether somebody has typed something, although nothing was recognized while recording. It cannot be told apart from
+     * the overview with certainty, for example a remark between two of its lists.
+     */
+    public function hasOwnText(string $content): bool {
+        return !$this->hasSections($content) && trim($this->split($content, true)[1]) !== '';
+    }
+
+    private function hasSections(string $content): bool {
+        return preg_match(self::HEADING, $content) === 1;
+    }
+
+    public function replaceBody(string $content, string $body, int $paragraphs = 0, bool $hasHeadings = false): string {
+        // Without any recognized text there is nothing to replace: all of it belongs to the user
+        $header = rtrim($hasHeadings && !$this->hasSections($content) ? $content : $this->splitEnd($content, $paragraphs, $hasHeadings)[0]);
         return ($header === '' ? '' : $header . "\n\n") . $body . "\n";
     }
 

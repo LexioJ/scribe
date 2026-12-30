@@ -96,7 +96,7 @@ describe('numbers nobody has said', () => {
 
     it('a day is one in English as well, whatever stands behind it', () => {
         expect(findNewNumbers('The donation day moved to February 20th.', "And the market's on the twentieth, so there's more people in town.")).toEqual([])
-        expect(findNewNumbers('The donation day moved to February 21st.', "And the market's on the twentieth, so there's more people in town.")).toEqual(['21'])
+        expect(findNewNumbers('The donation day moved to February 21st.', "And the market's on the twentieth, so there's more people in town.")).toEqual(['February 21st'])
     })
 
     it.each([
@@ -111,7 +111,7 @@ describe('numbers nobody has said', () => {
     })
 
     it('… and still finds the wrong ones', () => {
-        expect(findNewNumbers('It costs 350 pounds.', 'A basic one is about two hundred and fifty pounds, I think.')).toEqual(['350'])
+        expect(findNewNumbers('It costs 350 pounds.', 'A basic one is about two hundred and fifty pounds, I think.')).toEqual(['350 pounds'])
         expect(findNewNumbers('We need 45 chairs.', 'We need thirty-five chairs.')).toEqual(['45'])
         expect(findNewNumbers('The hall costs 13,500 euros.', 'The hall is twelve thousand five hundred.')).toEqual(['13,500 euros'])
     })
@@ -158,5 +158,45 @@ describe('a line that somebody has corrected', () => {
         ['', ''],
     ])('is another one: %s', (line, other) => {
         expect(resembles(line, other)).toBe(false)
+    })
+})
+
+describe('English dates, times and amounts are read as German ones are', () => {
+    const said = (words) => `I will order the stage ${words}. We also need three people and eleven chairs.`
+    it.each(['by March 12', 'by March 12th', 'by the 12th of March', 'by the twelfth of March', 'by march twelfth', 'by March the twelfth', 'by 12 March', 'by Mar. 12', 'by March 12, 2027'])('said: %s', (words) => {
+        for (const right of ['March 12', 'March 12th', '12 March', '12th of March', 'Mar. 12', 'March 12, 2027', 'the twelfth of March']) expect(findNewNumbers(`Order the stage by ${right}`, said(words)), right).toEqual([])
+        expect(findNewNumbers('Order the stage by March 11', said(words))).toEqual(['March 11'])
+        expect(findNewNumbers('Order the stage by April 12', said(words))).toEqual(['April 12'])
+        expect(findNewNumbers('Order the stage by the 21st of March', said(words))).toEqual(['21st of March'])
+    })
+    it.each([
+        // A day without its month may be in any
+        ['We meet on March 12.', 'Shall we say the twelfth? Yes.'],
+        ['From March 12 to 14, and on March 20.', 'It runs from March twelfth to the fourteenth, and again on the twentieth of March.'],
+        ['The fete is on April 21.', 'the fete is on the twenty first of april'],
+        ['By the second of April', 'the scaffold stays till the second and then it goes'],
+        ['In March 12 people came.', 'Twelve people came in March.'],
+        ['12 may be too many.', 'Twelve may be too many.'],
+        ['It costs $1,450.', 'It is fourteen fifty all in.'],
+        ['It costs $1,450.', 'It is fourteen hundred and fifty dollars.'],
+        ['It costs $12,000.', 'It is about twelve grand.'],
+        ['The set costs $3,500.', 'three and a half thousand for the set'],
+        ['Doors open at 7:30 p.m.', 'Doors at half past seven.'],
+        ['Doors open at 9:40.', 'Doors at twenty to ten.'],
+        ['Doors open at twenty to ten.', 'Doors at 9:40.'],
+        ['Reception at 6 pm, speeches at 6:30 pm', 'The reception is at six, with the speeches at half past.'],
+        ['We close at 12 noon.', 'We close at noon.'],
+        ['It takes 30 minutes.', 'It takes half an hour.'],
+    ])('right: %s', (text, source) => expect(findNewNumbers(text, source)).toEqual([]))
+    it.each([
+        ['We meet on March 2.', 'The second point is the budget. We meet on March 3.', 'March 2'],
+        ['It costs $1,540.', 'It is fourteen fifty all in.', '$1,540'],
+        ['Doors open at 6:30 p.m.', 'Doors at half past seven.', '6:30 p.m'],
+        // Three months are no three o'clock
+        ['We start at 3 p.m.', 'We start at five, for three months.', '3 p.m'],
+        ['Wir beginnen um 15 Uhr.', 'Wir beginnen um fünf, und drei Personen helfen.', '15 Uhr'],
+    ])('wrong: %s', (text, source, marked) => expect(findNewNumbers(text, source)).toEqual([marked]))
+    it('in German a number behind a month is no day', () => {
+        expect(findNewNumbers('Im Februar 12 Personen, im August 9 Kinder', 'zwölf Personen im Februar, neun Kinder im August')).toEqual([])
     })
 })

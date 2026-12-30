@@ -12,6 +12,11 @@
             :aria-describedby="`${inputId}-hint`"
             @input="searchSoon">
         <small :id="`${inputId}-hint`">{{ hint }}</small>
+        <!-- Most people look for themselves, and were far below. If it is their name already, only the place stays. -->
+        <button v-if="me && voice !== null" ref="meButton" type="button" class="person-form__me" :class="{ 'person-form__me--away': isMe }" :aria-label="`${meLabel}: ${voice}`" @click="choose(me)">
+            <PersonAvatar :name="me.name" :user-id="me.userId" :size="24" />
+            {{ meLabel }}
+        </button>
         <!-- Always there and always as high: whoever is about to click must not see everything move when the contacts arrive -->
         <div ref="list" class="person-form__groups">
             <section v-for="group in groups" :key="group.label">
@@ -28,6 +33,8 @@
                     </li>
                 </ul>
             </section>
+            <!-- An empty space looked as if the search was still going on -->
+            <p v-if="onlyListed" class="person-form__nobody" role="status">{{ nobodyText }}</p>
         </div>
         <div v-if="!onlyListed" class="person-form__actions">
             <NcButton variant="tertiary" @click="$emit('cancel')">{{ t('scribe', 'Cancel') }}</NcButton>
@@ -37,21 +44,17 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
-import { getCurrentUser } from '@nextcloud/auth'
+import { computed, onMounted, ref, useId } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton } from '@nextcloud/vue'
 import PersonAvatar from './PersonAvatar.vue'
+import { usePeopleSearch } from '../composables/usePeopleSearch.js'
 import { findContacts } from '../utils/contacts.js'
-import { warn } from '../utils/logger.js'
 import { platformName } from '../utils/platform.js'
-import { personKey } from '../utils/transcriptDocument.js'
 
 const props = defineProps({
     label: { type: String, required: true },
     initialName: { type: String, default: '' },
-    /** What somebody has typed already to get here: that is a search */
-    typed: { type: String, default: '' },
     /** People already in the transcript: [{ key, name, userId }] */
     people: { type: Array, default: () => [] },
     /** Keys of those who are not offered */
@@ -62,66 +65,49 @@ const props = defineProps({
     hint: { type: String, default: () => t('scribe', 'Any name, or someone from {platform}', { platform: platformName() }, undefined, { escape: false, sanitize: false }) },
     /** Somebody from the list, no other name, and not the user */
     onlyListed: { type: Boolean, default: false },
+    /** Whose name this is about, for the button "That's me". null: without it, because the form is about something else */
+    voice: { type: String, default: null },
+    /** It is the name of the user already */
+    isMe: { type: Boolean, default: false },
+    /** What else can be done if nobody was found, as a sentence */
+    nobodyHint: { type: String, default: '' },
 })
 /** submit: name, account ({ id, displayName } or null), entry of the list */
 const emit = defineEmits(['submit', 'cancel'])
 
+defineExpose({
+    /** Somebody has typed something that is not applied yet */
+    isTyped: () => name.value.trim() !== '' && name.value !== props.initialName,
+    focus: () => input.value.focus(),
+})
+
 const inputId = `person-${useId()}`
 const input = ref(null)
 const list = ref(null)
-const name = ref(props.typed || props.initialName)
-const query = ref(props.typed) // the initial name is no search
-const contacts = shallowRef([])
-const answered = ref(null) // which query the contacts belong to
-const isAnswered = () => answered.value === query.value
-let timer = null
-let latest = 0
-
-// Nextcloud leaves out the user who is searching
-const user = getCurrentUser()
-const me = user && { key: personKey({ userId: user.uid }), name: user.displayName || user.uid, userId: user.uid, detail: t('scribe', 'You') }
+const name = ref(props.initialName)
+const { query, me, matches, present, found, hasFailed, isAnswered, find, stop, searchFor } = usePeopleSearch({ people: () => props.people, search: words => props.search(words), without: () => props.without })
+const meButton = ref(null)
+const meLabel = t('scribe', 'That\'s me')
 
 const groups = computed(() => {
-    const matches = ({ key, name, email = '' }) => !props.without.includes(key) && [name, email].some(text => text.toLowerCase().includes(query.value.toLowerCase()))
-    const present = props.people.filter(matches)
-    // The server finds more than that, but until it has answered nobody wants to see those from before
-    const found = isAnswered() ? contacts.value.filter(({ key }) => !props.without.includes(key)) : contacts.value.filter(matches)
-    const others = [...(me && !props.onlyListed && matches(me) ? [me] : []), ...found]
-        .filter(({ key }) => !props.people.some(person => person.key === key))
+    const isMeOffered = me && !props.onlyListed && matches(me) && !props.people.some(({ key }) => key === me.key)
     return [
-        { label: t('scribe', 'In this conversation'), people: present },
-        { label: props.foundLabel, people: others },
+        { label: t('scribe', 'In this conversation'), people: present.value },
+        { label: props.foundLabel, people: [...(isMeOffered ? [me] : []), ...found.value] },
     ].filter(({ people }) => people.length > 0)
 })
 
-async function find() {
-    const request = ++latest
-    const filter = query.value
-    try {
-        const found = await props.search(filter)
-        if (request !== latest) return
-        answered.value = filter
-        contacts.value = found
-    } catch (err) {
-        warn('Contact search failed', err)
-    }
-}
-
-function searchSoon() {
-    query.value = name.value.trim()
-    clearTimeout(timer)
-    timer = setTimeout(find, 250)
-}
-
-/** More letters, before the field had the cursor */
-watch(() => props.typed, (typed) => {
-    if (!typed) return
-    name.value = typed
-    searchSoon()
+const nobodyText = computed(() => {
+    if (hasFailed.value) return t('scribe', 'The search did not work. Please try again.')
+    if (!query.value || !isAnswered() || groups.value.length) return ''
+    const text = t('scribe', 'Nobody found for “{name}”. Only people and groups in {platform} can be found here, sometimes only by their full name.', { name: query.value, platform: platformName() }, undefined, { escape: false, sanitize: false })
+    return [text, props.nobodyHint].filter(Boolean).join(' ')
 })
 
+const searchSoon = () => searchFor(name.value)
+
 function move(step) {
-    const stops = [input.value, ...(list.value?.querySelectorAll('button') ?? [])]
+    const stops = [input.value, ...(meButton.value && !props.isMe ? [meButton.value] : []), ...(list.value?.querySelectorAll('button') ?? [])]
     stops[Math.max(0, stops.indexOf(document.activeElement) + step)]?.focus()
 }
 
@@ -133,7 +119,7 @@ async function submit() {
     if (props.onlyListed) {
         // Whoever is the only one so far may not be the only one of that name
         if (!isAnswered()) {
-            clearTimeout(timer)
+            stop()
             await find()
             if (!isAnswered()) return
         }
@@ -145,10 +131,9 @@ async function submit() {
 
 onMounted(() => {
     input.value.focus()
-    if (!props.typed) input.value.select()
+    input.value.select()
     find()
 })
-onBeforeUnmount(() => clearTimeout(timer))
 </script>
 
 <style scoped>
@@ -184,6 +169,10 @@ onBeforeUnmount(() => clearTimeout(timer))
     font-weight: 600;
     color: var(--color-text-maxcontrast);
 }
+.person-form__nobody {
+    margin: 0;
+    padding: 6px 0;
+}
 .person-form ul button {
     display: flex;
     align-items: center;
@@ -218,6 +207,18 @@ onBeforeUnmount(() => clearTimeout(timer))
     .person-form > small {
         display: none;
     }
+}
+.person-form__me {
+    display: flex;
+    align-items: center;
+    justify-self: start;
+    gap: 8px;
+    min-height: 34px;
+    margin: 0;
+    padding: 2px 12px 2px 6px;
+}
+.person-form__me--away {
+    visibility: hidden;
 }
 .person-form__actions {
     display: flex;

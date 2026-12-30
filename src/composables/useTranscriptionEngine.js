@@ -1,37 +1,29 @@
 /**
- * Transcription Engine Factory
- *
- * Provides unified access to all transcription engines with automatic provider
- * selection and intelligent fallback logic.
- *
- * Provider Priority:
- * 1. webspeech (when available) - On-device browser speech recognition, NO diarization
- * 2. transformers (default) - Local browser-based, works offline, NO diarization
- * 3. whisperlivekit (fallback) - Self-hosted server, supports diarization
+ * One interface for all engines. connect() takes the first one that works, in the order of utils/engineChoice.js,
+ * and gets each of them ready before: the recognizer of the browser may need a language pack, and Whisper a model
+ * that an administrator has to load.
  *
  * Audio never leaves the browser or the organisation's own server; cloud
  * providers are deliberately not supported.
- *
- * Features:
- * - Auto-select engine based on provider config
- * - Browser capability detection (WebGPU, WASM, SharedArrayBuffer)
- * - Automatic fallback on failure
- * - User notifications for provider changes
- * - Manual override via settings
  */
 
 import { ref, shallowRef, computed } from 'vue'
 import { loadState } from '@nextcloud/initial-state'
-import { showError, showInfo } from '@nextcloud/dialogs'
 import { translate as t } from '@nextcloud/l10n'
-import { debug, warn, error, info } from '../utils/logger.js'
+import { debug, warn, error } from '../utils/logger.js'
 
 // Import engines
 import { useClientSideTranscription } from './useClientSideTranscription.js'
 import { useWhisperLiveKitAdapter } from './engines/WhisperLiveKitAdapter.js'
 import { useWebSpeechAdapter } from './engines/WebSpeechAdapter.js'
-import { Provider, FALLBACK_ORDER, isEngineAllowed } from '../utils/engineChoice.js'
-import { checkWebSpeechAvailability, installWebSpeechLanguage, mapToBcp47 } from '../utils/webSpeech.js'
+import { Provider, engineOrder } from '../utils/engineChoice.js'
+import { Cancelled, NoEngine, whyNoEngine } from '../utils/engineProblem.js'
+import { isFirefox, praise } from '../utils/browserPack.js'
+import { followPack, loadPack, mayLook, needsPack, prepareRecognizer, wasUnanswered } from '../utils/languagePack.js'
+import { watchWait } from '../utils/lateStart.js'
+import { findModel } from '../utils/modelCache.js'
+import { checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
+import { tellError, tellNews } from '../utils/tell.js'
 
 export { Provider }
 
@@ -43,6 +35,11 @@ export const ConnectionState = {
     RECONNECTING: 'reconnecting',
     FAILED: 'failed'
 }
+
+/** After so long the page says that the language pack is still on its way, otherwise it looks as if it hung */
+const STILL_LOADING_MS = 10_000
+/** … and that this takes some minutes. Whoever is still waiting then has a browser that is really loading, see prepareRecognizer() */
+const LONG_LOADING_MS = 46_000
 
 // Upper bound for collecting the last results after stop (slow WASM inference)
 const FINISH_TIMEOUT_MS = 30000
@@ -117,43 +114,12 @@ async function detectBrowserCapabilities() {
 }
 
 /**
- * Validate provider configuration
- * Returns empty array if provider is properly configured
- */
-export function validateProviderConfig(provider, config) {
-    const errors = []
-
-    switch (provider) {
-        case Provider.TRANSFORMERS:
-            // Transformers.js works out of the box, no config needed
-            // Always available
-            break
-
-        case Provider.WHISPERLIVEKIT:
-            // WhisperLiveKit requires a configured WebSocket endpoint
-            if (!config.wsUrl || config.wsUrl.trim() === '') {
-                errors.push('WhisperLiveKit endpoint URL is required')
-            }
-            break
-
-        case Provider.WEBSPEECH:
-            // Availability is checked fresh on every connect (never cached —
-            // Chrome can disable on-device speech via server-side field trial).
-            if (config.webSpeechStatus !== 'available') {
-                errors.push('On-device browser speech recognition is not available')
-            }
-            break
-    }
-
-    return errors
-}
-
-/**
  * Transcription engine factory
  *
  * @param {Object} options - Configuration options
  * @param {string} options.provider - Override provider (optional)
  * @param {Object} options.config - Provider configuration (optional)
+ * @param {(from: string) => string} options.tellMore What else people have to know if another provider takes over from this one (optional)
  * @param {Function} options.onProviderChange - Called with (from, to) once another provider has taken over (optional)
  * @returns {Object} Unified transcription engine interface
  */
@@ -161,20 +127,24 @@ export function useTranscriptionEngine(options = {}) {
     // State
     const activeProvider = ref(Provider.TRANSFORMERS)
     const browserCapabilities = ref(null)
-    const providerErrors = ref([])
     const isFallbackActive = ref(false)
 
     // Engine instances
     // Reactive so the computed state below follows engine changes; shallow so
     // the engine's own refs are not unwrapped
     const engine = shallowRef(null)
-    /** What connect() is waiting for: idle | preparing | language-pack | model | microphone | ready */
+    /** What connect() is waiting for: idle | preparing | language-pack | language-pack-slow | language-pack-long | model | confirm | microphone | ready */
     const connectStep = ref('idle')
+
+    /** While the language pack is loading: what is ready, so that nobody has to wait for it */
+    const other = ref(null)
+    /** Nothing recognizes speech any more in the middle of a recording, and nothing could take over */
+    const hasStopped = ref(false)
 
     // Of the recording
     let isEnding = false
     let isPaused = false
-    let isTakingOver = false
+    let takingOver = null
     let onResume = null
 
     // Callbacks
@@ -184,16 +154,9 @@ export function useTranscriptionEngine(options = {}) {
      * Load provider configuration from multiple sources
      */
     function loadProviderConfig() {
-        // Priority: options parameter > OC.InitialState > default
         const initialState = loadState('scribe', 'config') || {}
-
-        // Determine provider
-        let provider = options.provider
-            || initialState.provider
-            || Provider.TRANSFORMERS
-
-        // Normalize provider name
-        provider = provider.toLowerCase().trim()
+        // null if no administrator has chosen anything
+        const provider = options.provider || initialState.provider || null
 
         // Build config object
         const config = {
@@ -226,28 +189,33 @@ export function useTranscriptionEngine(options = {}) {
         return provider === Provider.WEBSPEECH ? 'microphone' : provider === Provider.TRANSFORMERS ? 'model' : 'preparing'
     }
 
-    /** Engines that can be used now, best first */
-    function listCandidates(config, except = []) {
-        return FALLBACK_ORDER.filter((provider) => {
-            if (except.includes(provider) || !isEngineAllowed(provider, config)) return false
-            const errors = validateProviderConfig(provider, config)
-            if (errors.length) debug('Engine: Skipping provider', { provider, errors })
-            return !errors.length
-        })
+    /**
+     * Get an engine everything it needs. The first one is not the only one: on a new server the next one is what works.
+     *
+     * @returns {Promise<string|null>} why it cannot be used, see whyNoEngine()
+     */
+    async function prepare(provider, config, waiting) {
+        if (provider === Provider.WHISPERLIVEKIT) return config.wsUrl.trim() ? null : 'no-server'
+        if (provider === Provider.WEBSPEECH) return prepareRecognizer(mapToBcp47(config.language), waiting)
+        if (typeof WebAssembly !== 'object') return 'failed'
+        return { missing: 'no-model', offline: 'offline' }[await findModel()] ?? null
+    }
+    /** What can be used instead of the recognizer of the browser: the next one, of those that have not failed yet */
+    async function findOther(order, reasons, config) {
+        for (const provider of order) {
+            if (provider in reasons) continue
+            if (provider === Provider.WHISPERLIVEKIT && config.wsUrl.trim()) return provider
+            if (provider === Provider.TRANSFORMERS && await findModel() === 'ready') return provider
+        }
+        return null
     }
 
-    /**
-     * Select best provider based on config and capabilities
-     */
-    function selectProvider(preferredProvider, config) {
-        const isUsable = isEngineAllowed(preferredProvider, config) && !validateProviderConfig(preferredProvider, config).length
-        const provider = isUsable ? preferredProvider : listCandidates(config)[0]
-        if (!provider) {
-            error('Engine: No valid provider available')
-            throw new Error('No valid transcription provider available. Please configure a provider in settings.')
-        }
-        debug('Engine: Selected provider', provider)
-        return provider
+    /** All that may be used, best first. A language pack that did not come the last time is waited for only if nothing else works. */
+    async function listCandidates(chosen, config) {
+        const order = engineOrder(chosen, config)
+        const language = mapToBcp47(config.language)
+        const isTedious = order.includes(Provider.WEBSPEECH) && wasUnanswered(language) && (!mayLook(language) || needsPack(await checkWebSpeechAvailability(language)))
+        return isTedious ? [...order.filter(provider => provider !== Provider.WEBSPEECH), Provider.WEBSPEECH] : order
     }
 
     /**
@@ -271,13 +239,14 @@ export function useTranscriptionEngine(options = {}) {
         }
     }
 
-    function announce(provider) {
+    function announce(provider, more = '') {
         const providerName = {
-            [Provider.TRANSFORMERS]: t('scribe', 'Transformers.js (browser)'),
+            [Provider.TRANSFORMERS]: t('scribe', 'Whisper (browser)'),
             [Provider.WHISPERLIVEKIT]: t('scribe', 'WhisperLiveKit (server)'),
             [Provider.WEBSPEECH]: t('scribe', 'Browser speech recognition (on-device)')
         }[provider]
-        showInfo(t('scribe', 'Switching to {provider}...', { provider: providerName }))
+        const change = t('scribe', 'Switching to {provider}...', { provider: providerName }, undefined, { escape: false, sanitize: false })
+        tellNews(more ? `${change} ${more}` : change)
     }
 
     /** What an engine reports only counts while it is in use, not before and not after */
@@ -288,7 +257,8 @@ export function useTranscriptionEngine(options = {}) {
             onSegments: whileUsed(connectOptions.onSegments),
             onBuffer: whileUsed(connectOptions.onBuffer),
             onReconnected: whileUsed(connectOptions.onReconnected),
-            onConnectionLost: whileUsed(() => takeOver(provider, config, connectOptions)),
+            // Before the recording has begun nothing takes over: connect() looks for the next one, and asks before that listens
+            onConnectionLost: whileUsed(() => breakStart ? breakStart(new Error('Lost before the recording began')) : takeOver(provider, config, connectOptions)),
         })
     }
 
@@ -296,104 +266,195 @@ export function useTranscriptionEngine(options = {}) {
      * An engine has failed in the middle of a recording. It stays until another one
      * is ready: it may come back, and maybe there is no other.
      */
-    async function takeOver(failed, config, connectOptions) {
-        if (isTakingOver || isEnding) return
-        isTakingOver = true
+    function takeOver(failed, config, connectOptions) {
+        if (takingOver || isEnding) return takingOver
         connectOptions.onConnectionLost?.()
-        const old = engine.value
-        for (const provider of listCandidates(config, [failed])) {
+        const own = takingOver = replace(engine.value, failed, config, connectOptions).finally(() => {
+            if (takingOver === own) takingOver = null
+        })
+        return own
+    }
+
+    async function replace(old, failed, config, connectOptions) {
+        const isNeeded = () => !isEnding && engine.value === old && old?.connectionState?.value !== ConnectionState.CONNECTED
+        for (const provider of engineOrder(config.chosen, config)) {
+            if (provider === failed) continue
+            // What is said meanwhile is lost, so nobody waits for a language pack
+            const problem = await prepare(provider, config, { canWait: false })
+            if (problem) {
+                debug('Engine: Cannot take over', { provider, problem })
+                if (problem === 'pack-late') {
+                    loadPack(mapToBcp47(config.language)).then(async (state) => {
+                        await takingOver
+                        if (state === 'ready' && isNeeded()) takeOver(failed, config, connectOptions)
+                    })
+                }
+                continue
+            }
             // Nobody may listen during a pause
             if (isPaused) await new Promise(resolve => { onResume = resolve })
+            if (!isNeeded()) return
             const own = createEngine(provider, config)
-            announce(provider)
+            announce(provider, options.tellMore?.(failed))
             const isReady = await connectEngine(own, provider, config, connectOptions).then(() => true, (err) => {
                 error(`Engine: ${provider} could not take over`, err)
                 return false
             })
-            const isBack = old?.connectionState?.value === ConnectionState.CONNECTED
-            if (!isReady || engine.value !== old || isEnding || isBack) {
+            if (!isReady || !isNeeded()) {
                 own.disconnect()
-                if (isReady) break
+                if (isReady) return
                 continue
             }
             engine.value = own
             activeProvider.value = provider
             isFallbackActive.value = true
+            hasStopped.value = false
             // It would go on trying
             old.disconnect()
             if (isPaused) own.pause?.()
             onProviderChangeCallback?.(failed, provider)
             connectOptions.onReconnected?.()
-            break
+            return
         }
-        isTakingOver = false
+        // A server may come back. Whatever runs in the browser does not.
+        if (isNeeded() && old?.connectionState?.value === ConnectionState.FAILED && !hasStopped.value) {
+            hasStopped.value = true
+            tellError(t('scribe', 'Speech recognition has stopped.'))
+        }
+    }
+
+    /** Set while connect() is working */
+    let giveUp = null
+    /** Nobody wants to wait any longer. connect() fails with Cancelled then; the browser goes on loading its language pack. */
+    function cancel() {
+        stopWaiting('cancelled')
+        giveUp?.(new Cancelled())
+    }
+    let stopWaiting = () => {}
+    /** Go on with what is ready instead of waiting for the language pack */
+    function useOther() {
+        waited?.startOver()
+        stopWaiting('skipped')
+    }
+    let waited = null
+    let startNow = () => {}
+    /** Set until connect() is done: the engine in use has failed */
+    let breakStart = null
+    /**
+     * After a long wait nothing listens until somebody presses a button, see startNow(). Whatever opens the microphone comes
+     * behind this: the recognizer of the browser, which does it while it connects, and the end of connect() for all others.
+     */
+    async function waitForClick(unlessCancelled, needsClick) {
+        if (!waited.isTooLong() && !needsClick?.()) return
+        connectStep.value = 'confirm'
+        await unlessCancelled(new Promise((resolve) => { startNow = resolve }))
+        waited.startOver()
     }
 
     /**
-     * Connect to transcription engine
+     * Use the best engine that works.
+     *
+     * @param {() => boolean} connectOptions.needsClick what comes next only works shortly after a click, and that is too long ago
+     * @throws {NoEngine|Cancelled} or the refusal of the microphone
      */
     async function connect(connectOptions = {}) {
         debug('Engine: Connecting...')
-        isEnding = isPaused = isTakingOver = false
+        isEnding = isPaused = hasStopped.value = false
+        takingOver = null
         connectStep.value = 'preparing'
+        waited = watchWait()
+        const cancelled = new Promise((resolve, reject) => { giveUp = reject })
+        cancelled.catch(() => {})
+        const unlessCancelled = (work) => Promise.race([work, cancelled])
+        try {
+            await unlessCancelled(findEngine(connectOptions, unlessCancelled))
+        } catch (err) {
+            engine.value?.disconnect()
+            // The browser goes on loading it, so the page tells when it is there
+            if (err.problem === 'pack-late' || (err instanceof Cancelled && connectStep.value.startsWith('language-pack'))) followPack()
+            connectStep.value = 'idle'
+            throw err
+        } finally {
+            giveUp = null
+            stopWaiting = startNow = () => {}
+            breakStart = null
+            waited.end()
+        }
+    }
 
-        // Initialize browser capabilities
+    async function findEngine(connectOptions, unlessCancelled) {
         await initializeCapabilities()
 
-        // Load provider configuration
-        const { provider, config } = loadProviderConfig()
+        const { provider: chosen, config } = loadProviderConfig()
         if (connectOptions.language) config.language = connectOptions.language
-        config.source = connectOptions.source || 'microphone'
+        Object.assign(config, { chosen, source: connectOptions.source || 'microphone' })
 
-        // Fresh per-connect check — NEVER cache (Chrome field-trial fragility)
-        const bcp47 = mapToBcp47(config.language)
-        config.webSpeechStatus = await checkWebSpeechAvailability(bcp47)
-        debug('Engine: Web Speech on-device availability', config.webSpeechStatus)
-
-        // 'downloadable' means Chrome can fetch the on-device language pack —
-        // e.g. after a browser update or on a new origin/profile. The connect
-        // click provides the required user activation, so install it now
-        // instead of failing the session with a config error.
-        if (isEngineAllowed(Provider.WEBSPEECH, config) && provider === Provider.WEBSPEECH && (config.webSpeechStatus === 'downloadable' || config.webSpeechStatus === 'downloading')) {
-            debug('Engine: Installing Web Speech language pack', bcp47)
-            connectStep.value = 'language-pack'
-            try {
-                await installWebSpeechLanguage(bcp47)
-                config.webSpeechStatus = await checkWebSpeechAvailability(bcp47)
-                debug('Engine: Web Speech availability after install', config.webSpeechStatus)
-            } catch (e) {
-                warn('Engine: Web Speech language pack install failed', e)
+        const order = [...await unlessCancelled(listCandidates(chosen, config))]
+        const reasons = {}
+        let cause
+        let isLastTry = false
+        for (const candidate of order) {
+            const timers = []
+            let isWaiting = false
+            const onLoading = () => {
+                isWaiting = true
+                waited.waitForPack()
+                connectStep.value = 'language-pack'
+                timers.push(...[[STILL_LOADING_MS, 'language-pack-slow'], [LONG_LOADING_MS, 'language-pack-long']]
+                    .map(([ms, step]) => setTimeout(() => { connectStep.value = step }, ms)))
+                hasOther.then((provider) => { if (isWaiting) other.value = provider })
             }
-        }
-
-        // A preferred engine that is not usable here (e.g. browser speech in
-        // Firefox) is not an error: selectProvider() moves on to the next one
-        providerErrors.value = validateProviderConfig(provider, config)
-
-        const first = selectProvider(provider, config)
-        let reason
-        for (const candidate of [first, ...listCandidates(config, [first])]) {
-            if (candidate !== first) announce(candidate)
+            const hasOther = candidate === Provider.WEBSPEECH ? findOther(order.slice(order.indexOf(candidate) + 1), reasons, config) : null
+            const until = new Promise(resolve => { stopWaiting = resolve })
+            const problem = await unlessCancelled(prepare(candidate, config, { onLoading, hasOther, until })).finally(() => {
+                timers.forEach(clearTimeout)
+                isWaiting = false
+                other.value = null
+            })
+            // If the others do not work either, waiting is all that is left
+            if (problem === 'pack-late' && !isLastTry && await unlessCancelled(hasOther)) {
+                isLastTry = true
+                order.push(candidate)
+            }
+            if (problem) {
+                debug('Engine: Skipping provider', { candidate, problem })
+                reasons[candidate] = problem
+                continue
+            }
+            // It listens as soon as it is connected. The others only get sound afterwards, and may need a minute until then.
+            const opensMicrophone = candidate === Provider.WEBSPEECH
+            if (opensMicrophone) await waitForClick(unlessCancelled)
+            // Only if something has failed that should work. What was never there is no news.
+            if (cause) announce(candidate)
             activeProvider.value = candidate
             connectStep.value = stepFor(candidate)
-            isFallbackActive.value = candidate !== provider
+            isFallbackActive.value = candidate !== order[0]
             const own = engine.value = createEngine(candidate, config)
+            const lost = new Promise((resolve, reject) => { breakStart = reject })
+            lost.catch(() => {})
             try {
-                await connectEngine(own, candidate, config, connectOptions)
+                await unlessCancelled(connectEngine(own, candidate, config, connectOptions))
+                if (!opensMicrophone) await Promise.race([waitForClick(unlessCancelled, connectOptions.needsClick), lost])
                 debug('Engine: Connected successfully', candidate)
                 connectStep.value = 'ready'
+                // Whoever has just allowed 785 MB would think that this is what they get for it
+                if (isFirefox() && reasons[Provider.WEBSPEECH] === 'pack-late') {
+                    tellNews([
+                        t('scribe', 'If you have allowed it, Firefox is still loading its own speech recognition. As soon as it is there, new recordings use it.'),
+                        candidate === Provider.TRANSFORMERS && praise(mapToBcp47(config.language)),
+                    ].filter(Boolean).join(' '))
+                }
                 return
             } catch (err) {
-                error(`Engine: ${candidate} did not connect`, err)
                 own.disconnect()
                 // Another engine would be refused the microphone just the same
-                if (/: not-allowed/.test(err?.message)) throw err
-                reason = err
+                if (err instanceof Cancelled || /: not-allowed/.test(err?.message)) throw err
+                error(`Engine: ${candidate} did not connect`, err)
+                reasons[candidate] = 'failed'
+                cause = err
             }
         }
-        connectStep.value = 'idle'
-        showError(t('scribe', 'Failed to connect to any transcription provider.'))
-        throw reason
+        throw new NoEngine(whyNoEngine(reasons, config), cause)
     }
 
     /**
@@ -405,11 +466,13 @@ export function useTranscriptionEngine(options = {}) {
      */
     async function finish() {
         isEnding = true
+        if (hasStopped.value) return false
         if (!engine.value?.finish) return true
         let timer
         const timeout = new Promise((resolve) => {
             timer = setTimeout(() => {
                 warn('Engine: Timed out waiting for final results')
+                engine.value?.writeHeld?.()
                 resolve(false)
             }, FINISH_TIMEOUT_MS)
         })
@@ -447,7 +510,7 @@ export function useTranscriptionEngine(options = {}) {
             engine.value = null
         }
 
-        isFallbackActive.value = false
+        isFallbackActive.value = hasStopped.value = false
         connectStep.value = 'idle'
         debug('Engine: Disconnected')
     }
@@ -461,7 +524,7 @@ export function useTranscriptionEngine(options = {}) {
             return
         }
 
-        engine.value.sendAudio(data)
+        if (!hasStopped.value) engine.value.sendAudio(data)
     }
 
     /**
@@ -503,19 +566,6 @@ export function useTranscriptionEngine(options = {}) {
         }
     }
 
-    /**
-     * Check if specific provider is available
-     */
-    function isProviderAvailable(provider) {
-        if (provider === Provider.WEBSPEECH) {
-            // Requires an async availability check; only known after connect()
-            return false
-        }
-        const { config } = loadProviderConfig()
-        const errors = validateProviderConfig(provider, config)
-        return errors.length === 0
-    }
-
     // Computed state
     const isConnected = computed(() => engine.value?.isConnected?.value || false)
     const isConnecting = computed(() => engine.value?.isConnecting?.value || false)
@@ -528,6 +578,8 @@ export function useTranscriptionEngine(options = {}) {
         // State
         activeProvider,
         connectStep,
+        other,
+        hasStopped,
         isConnected,
         isConnecting,
         connectionState,
@@ -535,11 +587,13 @@ export function useTranscriptionEngine(options = {}) {
         segments,
         transcriptionLag,
         browserCapabilities,
-        providerErrors,
         isFallbackActive,
 
         // Methods
         connect,
+        cancel,
+        useOther,
+        startNow: () => startNow(),
         pause,
         resume,
         finish,
@@ -549,7 +603,6 @@ export function useTranscriptionEngine(options = {}) {
 
         // Utilities
         getProviderInfo,
-        isProviderAvailable,
         detectBrowserCapabilities: initializeCapabilities,
 
         // Constants

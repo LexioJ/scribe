@@ -9,10 +9,11 @@ import { timeRange } from './transcriptDocument.js'
  * @property {string} moment as written below the title: "28.12.2026, 08:30:37 – 09:15:02"
  * @property {Array<{name: string|null, userId: string|null, startTime: number, endTime: number, text: string}>} sections
  *   name: null for text only
+ * @property {string} overview decisions, tasks, questions and notes, written already, see notesOnPaper.js
  */
 
 /** What was said must not become links or markup */
-const escapeMarkdown = (text) => text
+export const escapeMarkdown = (text) => text
     .replace(/[\\`*_[\]<>|~&]/g, '\\$&')
     .replace(/^([#+=:-])/, '\\$1')
     .replace(/^(\d+)([.)])(?=\s|$)/, '$1\\$2')
@@ -26,11 +27,12 @@ const nameInMarkdown = (person) => canMention(person)
 const nameInText = ({ name, userId }) => `${userId === null ? '' : '@'}${name}`
 
 /** @param {Transcript} transcript */
-export function writeMarkdown({ title, moment, sections }) {
+export function writeMarkdown({ title, moment, sections, overview = '' }) {
     return [
         `# ${escapeMarkdown(title)}`,
         `*Scribe - ${escapeMarkdown(moment)}*`,
         '---',
+        ...(overview ? [overview] : []),
         ...sections.flatMap(section => [
             ...(section.name === null ? [] : [`${nameInMarkdown(section)} *${timeRange(section)}*`]),
             escapeMarkdown(section.text),
@@ -39,10 +41,11 @@ export function writeMarkdown({ title, moment, sections }) {
 }
 
 /** The same as paragraphs to read and copy, and to make minutes from. @param {Transcript} transcript */
-export function writeText({ title, moment, sections }) {
+export function writeText({ title, moment, sections, overview = '' }) {
     return [
         title,
         `Scribe - ${moment}`,
+        ...(overview ? [overview] : []),
         ...sections.flatMap(section => [
             ...(section.name === null ? [] : [`${nameInText(section)} ${timeRange(section)}`]),
             section.text,

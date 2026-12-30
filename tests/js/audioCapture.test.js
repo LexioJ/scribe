@@ -90,3 +90,108 @@ it('passes on the very last piece, which comes after the end', async () => {
     recorders[0].ondataavailable({ data: { size: 3 } })
     expect(received).toHaveLength(1)
 })
+
+describe('a tab or a screen', () => {
+    const track = (surface) => ({ stop: vi.fn(), getSettings: () => ({ displaySurface: surface }) })
+    function share(surface, hasSound) {
+        const [video, audio] = [track(surface), track()]
+        const tracks = [video, ...(hasSound ? [audio] : [])]
+        navigator.mediaDevices.getDisplayMedia = vi.fn(async () => ({ getTracks: () => tracks, getVideoTracks: () => [video], getAudioTracks: () => hasSound ? [audio] : [] }))
+        return tracks
+    }
+    it('is asked for with the sound of the computer', async () => {
+        share('monitor', true)
+        await capture.prepareDisplay()
+        expect(navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({ systemAudio: 'include', windowAudio: 'system' }))
+    })
+    it.each(['monitor', 'browser', 'window'])('without sound is let go at once: %s', async (surface) => {
+        const tracks = share(surface, false)
+        await expect(capture.prepareDisplay()).rejects.toMatchObject({ silentSurface: surface })
+        expect(tracks[0].stop).toHaveBeenCalled()
+    })
+})
+
+describe('the audio context stops by itself', () => {
+    let context, hears, onNoSound, refuses
+    const change = (state) => { context.state = state; context.dispatchEvent(new Event('statechange')) }
+    beforeEach(() => {
+        vi.useFakeTimers()
+        refuses = false
+        const node = () => ({ connect() {}, disconnect() {}, frequencyBinCount: 8, getByteTimeDomainData() {}, getFloatTimeDomainData() {} })
+        vi.stubGlobal('AudioContext', class extends EventTarget {
+            state = 'running'
+            constructor() { super(); context = this }
+            createMediaStreamSource = node
+            createAnalyser = node
+            createMediaStreamDestination = () => ({ ...node(), stream: { getTracks: () => [] } })
+            createScriptProcessor = node
+            createGain = () => ({ ...node(), gain: {} })
+            resume = vi.fn(async () => { if (refuses) throw new Error('no'); change('running') })
+            close() { this.state = 'closed' }
+        })
+        vi.stubGlobal('MediaStream', class { getTracks() { return [] } })
+        const stream = () => { const track = Object.assign(new EventTarget(), { stop() {} }); return { getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [] } }
+        Object.assign(navigator.mediaDevices, { getUserMedia: async () => stream(), getDisplayMedia: async () => stream() })
+        app.unmount()
+        hears = vi.fn()
+        onNoSound = vi.fn()
+        app = createApp({ setup() { capture = useAudioCapture({ onMicSound: hears, onNoSound }); return () => null } })
+        app.mount(document.createElement('div'))
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    it.each(['suspended', 'interrupted'])('it is started again at once (%s), and nobody has to know', async (state) => {
+        await capture.startCapture('both', null, 'both')
+        change(state)
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(context.state).toBe('running')
+        expect(context.resume).toHaveBeenCalledOnce()
+        expect(onNoSound).not.toHaveBeenCalled()
+    })
+    it('the page says so if that does not work within some seconds, and Scribe goes on trying', async () => {
+        await capture.startCapture('both', null, 'both')
+        refuses = true
+        change('suspended')
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(capture.hasNoSound.value).toBe(false)
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(capture.hasNoSound.value).toBe(true)
+        expect(onNoSound).toHaveBeenCalledOnce()
+        refuses = false
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(capture.hasNoSound.value).toBe(false)
+    })
+    it.each([['microphone', 'whisperlivekit', false], ['microphone', 'transformers', true], ['tab', 'transformers', true]])('only where the sound comes through it: %s, %s → %s', async (source, format, expected) => {
+        await capture.startCapture(source, () => {}, 'both', format)
+        refuses = true
+        change('suspended')
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(capture.hasNoSound.value).toBe(expected)
+    })
+    it('a context that stops again and again is not started without a break', async () => {
+        await capture.startCapture('both', null, 'both')
+        context.resume = vi.fn(async () => { change('running'); change('suspended') })
+        change('suspended')
+        await vi.advanceTimersByTimeAsync(9000)
+        expect(context.resume.mock.calls.length).toBeLessThan(6)
+    })
+    it('nothing is started again after the end', async () => {
+        await capture.startCapture('both', null, 'both')
+        capture.stopCapture()
+        change('suspended')
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(context.resume).not.toHaveBeenCalled()
+    })
+    it.each([['has stopped', () => { refuses = true; change('suspended') }], ['only stands still', () => {}]])('nobody judges old sound: it %s', async (what, stop) => {
+        let draw
+        vi.stubGlobal('requestAnimationFrame', (next) => { draw = next; return 1 })
+        await capture.startCapture('both', null, 'both')
+        context.currentTime = 5
+        draw()
+        expect(hears.mock.lastCall[0]).not.toBeNull()
+        stop()
+        await vi.advanceTimersByTimeAsync(1500)
+        draw()
+        expect(hears.mock.lastCall[0]).toBeNull()
+    })
+})

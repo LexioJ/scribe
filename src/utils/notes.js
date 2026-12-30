@@ -8,6 +8,7 @@ import { dateTask, takeDeadline } from './deadline.js'
 import { splitDue, withoutDue } from './due.js'
 import { noteSections, parseAnswer, splitText } from './minutes.js'
 import { withDigits } from './phrase.js'
+import { isUnnamed } from './overview.js'
 import { splitSentences } from './sections.js'
 import { isDecision, isPromise, isRequest, splitAtRequest } from './spoken.js'
 import { timeRange } from './transcriptDocument.js'
@@ -56,15 +57,19 @@ export function isRepeatedFrom(texts, line) {
     return size > 0 && texts.some(text => countCommon(withoutTime(line), text) >= size * 0.9)
 }
 
-/** Cut long speeches between sentences; the times in between are estimated by the length of the text */
-export function cutPassages(passages) {
+/**
+ * Cut long speeches between sentences; the times in between are estimated by the length of the text
+ *
+ * @param {number} longest how many characters one passage has at most
+ */
+export function cutPassages(passages, longest = MAX_PASSAGE) {
     return passages.flatMap((passage) => {
         const { start, end, text } = passage
-        if (text.length <= MAX_PASSAGE) return [passage]
+        if (text.length <= longest) return [passage]
         const parts = []
-        for (const piece of splitSentences(text).flatMap(sentence => splitText(sentence, MAX_PASSAGE))) {
+        for (const piece of splitSentences(text).flatMap(sentence => splitText(sentence, longest))) {
             const longer = `${parts.at(-1) ?? ''} ${piece}`.trim()
-            if (parts.length && longer.length <= MAX_PASSAGE) parts[parts.length - 1] = longer
+            if (parts.length && longer.length <= longest) parts[parts.length - 1] = longer
             else parts.push(piece)
         }
         let position = 0
@@ -117,6 +122,23 @@ export const fitGroup = (versions, note) => Math.max(...versions.map(version => 
 
 /** Only a task has a person. Under another heading the name is a part of the text. */
 export const lineOf = ({ person, text }) => person ? `${person}: ${text}` : text
+
+const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** Where a name stands in a line that has to change with it, see renameIn() */
+export const nameInLine = (name) => new RegExp(isUnnamed(name) ? `(?<![\\p{L}\\p{N}])${escapePattern(name)}(?![\\p{L}\\p{N}])` : `^${escapePattern(name)}(?=: )`, 'gu')
+
+/**
+ * Somebody has said who a voice is. "Person 2" is nobody else, so it goes wherever it stands. Any other name only where it
+ * says whose task it is, or who has said something: in the middle of a sentence somebody else may be meant.
+ *
+ * @returns {object} the same note if nothing changes
+ */
+export function renameIn(note, from, to) {
+    const text = note.text.replace(nameInLine(from), () => to)
+    const person = note.person === from ? to : note.person
+    return text === note.text && person === note.person ? note : { ...note, text, person }
+}
 
 /** The same line, maybe under another heading */
 export const hasSameWords = (a, b) => isNear(a, b) && (a.text === b.text || lineOf(a) === lineOf(b))
@@ -192,7 +214,7 @@ export function splitPerson(text, people) {
 export function readSuggestions(answer, passages, others = [], today = new Date()) {
     const sections = noteSections()
     const people = [...new Set([...passages.map(({ name }) => name), ...others])]
-    return parseAnswer(answer, sections).flatMap((section, i) => [...section.matchAll(NOTE_WITH_TIME)].flatMap(([, found, hours, minutes, seconds]) => {
+    return parseAnswer(answer, sections, people).flatMap((section, i) => [...section.matchAll(NOTE_WITH_TIME)].flatMap(([, found, hours, minutes, seconds]) => {
         const text = withDigits(found.replace(NO_DATE, ''))
         const at = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)
         const { kind } = sections[i]
@@ -407,15 +429,37 @@ export function updateSuggestions({ suggestions, found, handled, written = [], r
     return [...kept, ...latest.map(note => ({ ...note, id: ids.get(note) ?? note.id }))]
 }
 
-/** Somebody may have removed the time in the document */
-const passageAt = (at, passages) => at === null ? undefined : passages.findLast(({ start }) => start <= at)
+/** The more accurate text has other sections, and some of them begin a little earlier or later */
+const NEAR_SECONDS = 30
+/** Text appears a moment after the voice */
+const TOLERANCE_SECONDS = 3
+
+/**
+ * Where a note comes from. Its time leads to the right place, or close to it: then the words decide.
+ *
+ * @param {{text: string, at: number|null}} note without a time if somebody has removed it in the document
+ * @returns {number} index in the passages, -1 if there is no such place
+ */
+export function findPassage(note, passages) {
+    const { at } = note
+    if (at === null) return -1
+    const exact = passages.findLastIndex(({ start }) => start === at)
+    if (exact >= 0) return exact
+    const usual = passages.findLastIndex(({ start }) => start <= at + TOLERANCE_SECONDS)
+    const score = ({ start, end, text }) => start - NEAR_SECONDS <= at && end + NEAR_SECONDS >= at ? countSaid(note, text) : 0
+    return passages.reduce((best, passage, i) => score(passage) > (passages[best] ? score(passages[best]) : 0) ? i : best, usual)
+}
+
+/** How many of the words of a note were said there */
+export const countSaid = (note, text) => countKin(topicsOf(note), topicsOf({ text }))
 
 /** @returns {string} who said what a note is about, '' if nobody knows */
-export const speakerFor = ({ at }, passages) => passageAt(at, passages)?.name ?? ''
+export const speakerFor = (note, passages) => passages[findPassage(note, passages)]?.name ?? ''
 
 /** What was said at the place of a note: the sentence that fits best, and one next to it */
-export function quoteFor({ text, at }, passages) {
-    const passage = passageAt(at, passages)
+export function quoteFor(note, passages) {
+    const passage = passages[findPassage(note, passages)]
+    const { text } = note
     if (!passage) return ''
     const sentences = splitSentences(passage.text)
     const hits = sentences.map(sentence => countTopics(text, sentence))

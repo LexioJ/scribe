@@ -1,16 +1,23 @@
 import { ref, shallowRef, markRaw, onBeforeUnmount } from 'vue'
-import { showError } from '@nextcloud/dialogs'
 import { translate as t } from '@nextcloud/l10n'
 import { debug, warn, error } from '../utils/logger.js'
-import { groupSections, joinText } from '../utils/sections.js'
-import { appendSection, assignPerson, continueSection, countWord, currentSection, findBeginning, linkAccounts, listCuts, listSections, listSpoken, renameSections, replaceWord, selectedWord, splitSection, timeRange, withoutUndo, writeEnd } from '../utils/transcriptDocument.js'
+import { listSaid, renameInNotes } from '../utils/notesDocument.js'
+import { PARAGRAPHS, cutLong, groupSections, joinText } from '../utils/sections.js'
+import { appendSection, assignPerson, continueSection, countWord, currentSection, findBeginning, hasSection, linkAccounts, listCuts, listSections, listSpoken, renameSections, replaceWord, selectedWord, splitSection, textWithOverviewAbove, timeRange, withoutUndo, writeEnd } from '../utils/transcriptDocument.js'
 import { writeMarkdown, writeText } from '../utils/transcriptText.js'
 import { limited } from '../utils/limited.js'
+import { isOnDay, momentOf, timeOf, withRemark } from '../utils/moment.js'
 import { validateTranscriptText, validateSpeakerName, sanitizeUserId, escapeHTML } from '../utils/validation.js'
+import { tellError } from '../utils/tell.js'
 
 // Generous for slow computers: what is said meanwhile is not lost
 const LOAD_TIMEOUT_MS = 45_000
 const TIPTAP_TIMEOUT_MS = 10_000
+// Text sends its changes after 0.2 s, and only then it knows that they are not stored
+const SETTLE_LOOK_MS = 300
+const VERSION_TIMEOUT_MS = 3000 // … and gets its first version with the answer
+const SETTLE_CALM_LOOK_MS = 1000 // nobody waits for it
+const MAX_REFUSALS = 3
 
 /** Look ten times a second; null if it does not come in time */
 async function waitFor(find, ms) {
@@ -61,6 +68,7 @@ export function useTextEditor() {
     /** The document did not open. What is said is collected here, and nobody can change it. */
     const hasFailed = ref(false)
     const collectedText = shallowRef('') // … to read meanwhile
+    let remark = '' // stands behind it
     let beganAt = '' // as startedAt, but always there
     let endedAt = ''
     let opened = {} // the latest attempt. Whatever comes later from another one, nobody waits for it any more
@@ -90,6 +98,18 @@ export function useTextEditor() {
             }
         }
         return null
+    }
+
+    /**
+     * Up to NC 34, Text has its editor from the beginning, in an element nobody sees. It only comes onto the page with a
+     * document that has opened, and until then everything written into it goes nowhere.
+     */
+    function isOnPage(found, container) {
+        try {
+            return container.contains(found.view.dom)
+        } catch {
+            return false // TipTap throws without a view
+        }
     }
 
     function resolveSpeakerName(segment, speakerInfo) {
@@ -189,6 +209,20 @@ export function useTextEditor() {
     }
 
     function writeSegment(segment) {
+        const last = groupSections(segments).at(-1)
+        // Somebody has removed it, or given away its end: then this begins a new one anyway
+        const isGone = last && inDocument(hasSection, last, format !== 'plain') === false
+        const pieces = isGone ? [segment] : cutLong(last, segment, format === 'plain' ? PARAGRAPHS : {})
+        pieces.forEach(writePiece)
+    }
+
+    /** Whom somebody has given this section to by hand, null if it still has the name of its voice */
+    function correctedName({ startTime, endTime, ...section }) {
+        const written = getSections().findLast(({ start, end }) => start === Math.floor(startTime) && end === Math.floor(endTime))
+        return written && written.name !== displayName(section).replace(/^@/, '') ? { name: written.name, userId: written.userId } : null
+    }
+
+    function writePiece(segment) {
         const before = groupSections(segments)
         const after = groupSections([...segments, segment])
         const section = after.at(-1)
@@ -197,7 +231,8 @@ export function useTextEditor() {
         if (!continues) completeSentence(before.findLast(({ speaker }) => speaker === segment.speaker), segment)
         segments.push(segment)
         if (!isLonger && !continues) return // Nothing but punctuation
-        const heading = format === 'plain' ? null : displayName(segment)
+        // For people it is one speech, however many sections it has
+        const heading = format === 'plain' ? null : (segment.goesOn && correctedName(before.at(-1))) || displayName(segment)
 
         const written = editDocument(() => {
             if (continues && continueSection(tiptapEditor, before.at(-1), section, segment.text, heading !== null)) return
@@ -225,7 +260,7 @@ export function useTextEditor() {
     /** What the document would contain, with everything that was said */
     const collect = () => ({
         title: headerTitleText,
-        moment: `${beganAt}${endedAt && ` – ${endedAt}`}`,
+        moment: withRemark(`${beganAt}${endedAt && ` – ${endedAt}`}`, remark),
         sections: groupSections(segments).map(({ speaker, speakerInfo, startTime, endTime, text }) => ({
             name: format === 'plain' ? null : resolveSpeakerName({ speaker }, speakerInfo).name,
             userId: speakerInfo?.assignedUser ? sanitizeUserId(speakerInfo.assignedUser.id) || null : null,
@@ -253,7 +288,8 @@ export function useTextEditor() {
     }
 
     /** From here on collectOnly() can take over, also if there is no file yet */
-    function begin({ container, title = null, documentFormat = 'dialogue' }) {
+    function begin({ container, title = null, documentFormat = 'dialogue', remark: said = '', began = new Date() }) {
+        remark = said
         opened = {}
         format = documentFormat
         isPart = false
@@ -265,13 +301,17 @@ export function useTextEditor() {
         fallbackHeaderInserted = false
         hasFailed.value = false
         endedAt = ''
-        beganAt = new Date().toLocaleString()
+        beganAt = momentOf(began)
         headerTitleText = title || t('scribe', 'Voice Transcription')
     }
 
-    /** @param {boolean} options.goesOnWithout if the document does not open, collect the text instead of failing */
-    async function initEditor({ fileId, container, readOnly = false, title = null, documentFormat = 'dialogue', isExisting = false, goesOnWithout = false }) {
-        begin({ container, title, documentFormat })
+    /**
+     * @param {string} options.remark what everybody has to know who reads it later
+     * @param {Date} options.began when the recording has begun, which may be long before its document
+     * @param {boolean} options.goesOnWithout if the document does not open, collect the text instead of failing
+     */
+    async function initEditor({ fileId, container, readOnly = false, title = null, documentFormat = 'dialogue', isExisting = false, goesOnWithout = false, remark: said = '', began = new Date() }) {
+        begin({ container, title, documentFormat, remark: said, began })
         const own = opened
         const isClosed = () => own !== opened
         try {
@@ -283,7 +323,7 @@ export function useTextEditor() {
 
             debug('Editor: Using title', headerTitleText)
             startedAt = isExisting ? null : beganAt
-            headerHtml = `<h1>${escapeHTML(headerTitleText)}</h1><p><em>Scribe - ${escapeHTML(beganAt)}</em></p><hr>`
+            headerHtml = `<h1>${escapeHTML(headerTitleText)}</h1><p><em>Scribe - ${escapeHTML(withRemark(beganAt, remark))}</em></p><hr>`
 
             // Only needed for the NC 34 fallback in findTiptapEditor()
             window._oc_debug = true
@@ -320,7 +360,12 @@ export function useTextEditor() {
             // TipTap registers itself on its DOM element. NC 34 and older are
             // additionally covered by walking the instance's component tree.
             // On a slow computer "loaded" comes before the editor is on the page.
-            const find = () => container.querySelector('.ProseMirror')?.editor ?? findTiptapEditor(instance.vm)
+            // Text says "loaded" as well if it could not open the document.
+            const find = () => {
+                const shown = container.querySelector('.ProseMirror')?.editor
+                const inside = shown ? null : findTiptapEditor(instance.vm)
+                return shown ?? (inside && isOnPage(inside, container) ? inside : null)
+            }
             const foundTiptapEditor = await waitFor(() => isClosed() || find(), TIPTAP_TIMEOUT_MS)
             if (isClosed()) return
             if (!foundTiptapEditor) throw new Error('Text says that it has loaded, but there is no editor')
@@ -350,7 +395,7 @@ export function useTextEditor() {
                 collectOnly()
                 return
             }
-            showError(t('scribe', 'Failed to initialize editor'))
+            tellError(t('scribe', 'Failed to initialize editor'))
             isEditorReady.value = false
             throw err
         }
@@ -361,7 +406,7 @@ export function useTextEditor() {
         format = 'plain'
         segments = []
         startedAt = null
-        beganAt = new Date().toLocaleString()
+        beganAt = momentOf(new Date())
         endedAt = ''
         isPart = true
     }
@@ -436,9 +481,9 @@ export function useTextEditor() {
 
     /** The timer leaves out pauses, so the end cannot be calculated later */
     function markEnd(date = new Date()) {
-        endedAt = date.toLocaleTimeString()
+        endedAt = timeOf(date)
         if (hasFailed.value) showCollected()
-        editDocument(() => writeEnd(tiptapEditor, startedAt, line => isPart && !line.includes(date.toLocaleDateString()) ? date.toLocaleString() : date.toLocaleTimeString()))
+        editDocument(() => writeEnd(tiptapEditor, startedAt, line => isPart && !isOnDay(line, date) ? momentOf(date) : timeOf(date)))
     }
 
     /** Who said what in the open transcript, whoever wrote it */
@@ -469,7 +514,8 @@ export function useTextEditor() {
         const checked = validateSpeakerName(person.name)
         if (!checked.valid || !checked.sanitized) return null
         const named = { ...person, name: checked.sanitized }
-        return editWithUndo(() => only?.rest ? splitSection(tiptapEditor, named, only) : assignPerson(tiptapEditor, key, named, only))
+        const borders = segments.filter(({ goesOn }) => goesOn).map(({ startTime }) => Math.floor(startTime))
+        return editWithUndo(() => only?.rest ? splitSection(tiptapEditor, named, only) : assignPerson(tiptapEditor, key, named, only, renameInNotes, borders))
     }
 
     /** @returns {(() => boolean)|null} see namePerson() */
@@ -532,13 +578,14 @@ export function useTextEditor() {
         return tiptapEditor ? getContent() : segments.map(({ text }) => text).join('\n\n')
     }
 
-    /** Plain text of the document, including manual edits. */
-    function getContent() {
+    /** Plain text of the document, including manual edits. @param {string} overview without a document, see notesOnPaper.js */
+    function getContent(overview = '') {
         findCurrentTiptap()
         if (tiptapEditor?.getText) {
-            return tiptapEditor.getText({ blockSeparator: '\n\n' })
+            const late = tiptapEditor.state?.doc ? textWithOverviewAbove(tiptapEditor.state.doc) : null
+            return late ?? tiptapEditor.getText({ blockSeparator: '\n\n' })
         }
-        return writeText(collect())
+        return writeText({ ...collect(), overview })
     }
 
     /** True while the document holds nothing but the generated header. */
@@ -547,12 +594,12 @@ export function useTextEditor() {
         return segments.length === 0 && (!tiptapEditor?.getHTML || tiptapEditor.getHTML() === untouchedHtml)
     }
 
-    /** Whether someone changed what was said. Title and date do not count, and neither do names: see listCorrections(). */
+    /** Whether someone changed what was said. Title, date and overview do not count, and neither do names: see listCorrections(). */
     function isEdited() {
         findCurrentTiptap()
         if (!tiptapEditor?.state?.doc) return true // cannot tell
         const words = (texts) => texts.map(({ text }) => text).join(' ').split(/\s+/).filter(Boolean).join(' ')
-        const spoken = listSpoken(tiptapEditor.state.doc).filter(({ text }) => !isPart || text.trim())
+        const spoken = format === 'plain' ? listSpoken(tiptapEditor.state.doc).filter(({ text }) => !isPart || text.trim()) : listSaid(tiptapEditor.state.doc)
         // What stands above belongs to the user, and is not replaced
         return words(isPart ? spoken.slice(-countPart()) : spoken) !== words(groupSections(segments))
     }
@@ -582,14 +629,110 @@ export function useTextEditor() {
         headerHtml = headerHtml.replace(`<h1>${escapeHTML(headerTitleText)}</h1>`, () => `<h1>${escapeHTML(title)}</h1>`)
         headerTitleText = title
         const heading = tiptapEditor?.state?.doc.firstChild
-        if (heading?.type.name === 'heading') {
+        if (heading?.type.name === 'heading' && heading.textContent !== title) {
             const { tr } = tiptapEditor.state
             tiptapEditor.view.dispatch(tr.insertText(title, 1, 1 + heading.content.size))
         }
     }
 
-    async function save() {
-        await editor.value?.save?.()
+    /**
+     * Whether this user has the cursor in the text. Then the document must not be closed: what they type next would go nowhere.
+     * It does not matter whether the window is in front, they come back and type on. What others change does not count.
+     */
+    let cameFromText = false
+    function followFocus({ target }) {
+        if (editorContainer.value?.contains(target)) cameFromText = isText(target)
+        else if (target.closest?.('#content-vue')) cameFromText = false
+    }
+    // Not the frame around it, which gets the focus with a click beside the text
+    const isText = (element) => element.closest('.ProseMirror, .text-menubar') !== null
+    function isInUse() {
+        const active = document.activeElement
+        if (!active || active === document.body) return false
+        if (editorContainer.value?.contains(active)) return isText(active)
+        // Menus and dialogs of the editor open elsewhere on the page
+        return cameFromText && active.closest('.v-popper__popper, [role="dialog"], .modal-mask') !== null
+    }
+    document.addEventListener('focusin', followFocus)
+
+    /**
+     * As long as nothing was ever stored or sent, Text has the version -1, and up to 9.0.0 it asks with that: the server writes
+     * the file, its database refuses the version (500), and from then on nothing is stored any more (409). So wait for the first
+     * one. Without it only the last try asks: then the text stands in the file at least. From 9.0.3 on, Text sends the changes
+     * before it stores (`pushChanges`), and never asks with -1.
+     */
+    async function askToStore(own, isLastTry) {
+        const isNew = () => {
+            const { syncService, saveService } = findComponent() ?? {}
+            return syncService?.version < 0 && !saveService?.pushChanges
+        }
+        if (isNew()) await waitFor(() => own !== editor.value || !isNew(), VERSION_TIMEOUT_MS)
+        if (own === editor.value && (isLastTry || !isNew())) await own?.save?.()
+    }
+
+    let saving = null // the latest request to store something
+    async function save({ isLastTry = false } = {}) {
+        const own = saving = askToStore(editor.value, isLastTry)
+        try {
+            await own
+        } finally {
+            if (saving === own) saving = null
+        }
+    }
+
+    /** What Text shows its own debugging tool, in all versions from NC 34 on: its editor on our page. It is another one after a reload. */
+    function findComponent() {
+        try {
+            return [...window.OCA?.Text?.editorComponents ?? []].find(own => own?.editor && editorContainer.value && isOnPage(own.editor, editorContainer.value))
+        } catch {
+            return undefined // Nobody has promised it. Another version may have something else there, and closing has to work all the same.
+        }
+    }
+
+    /**
+     * Text keeps a copy of every document in the browser, with a mark (`dirty`) as long as something in it is not stored. If
+     * the file is replaced on the server, a copy with this mark is a conflict at the next opening: both texts beside each other,
+     * and a button that throws the new one away. Closing the editor stores the document, but leaves the mark (Text 8 and 9).
+     * A document can be stored and marked all the same: Text stores what it shows, and counts what it has sent.
+     *
+     * So this stores until the mark is gone. Never for longer than `ms`: then everything is as it was. Nor if Text cannot store
+     * anything: it shows a message for some of these refusals.
+     *
+     * @param {number} options.calmMs how long there has to be none. 0: the editor is closed right afterwards.
+     * @param {() => boolean} options.isWanted false: something else has begun
+     * @returns {Promise<boolean>} whether it is gone, true as well if there is nothing to know about it
+     */
+    let settling = null // only the latest one goes on, otherwise all of them store at once
+    async function settle({ ms, calmMs = 0, isWanted = () => true }) {
+        const own = editor.value
+        const turn = settling = {}
+        let refusals = 0
+        const end = Date.now() + ms
+        const wait = (work) => limited(work, Math.max(0, end - Date.now())).catch(() => {})
+        // The mark of an earlier time has to be read first
+        await wait(findComponent()?.whenSynced)
+        for (let calmSince = null; ;) {
+            // Whatever is still on its way must not arrive after the new text
+            if (saving) await wait(saving)
+            if (!own || own !== editor.value) return false
+            if (calmMs && (turn !== settling || !isWanted())) return false
+            const component = findComponent()
+            // Whoever may only read has nothing to store
+            if (!component || !isChangeable()) return true
+            if (component.dirty) {
+                // The file is another one already, and Text itself stores nothing then either
+                if (component.hasSyncCollision || component.hasOutdatedDocument || refusals >= MAX_REFUSALS) return false
+                calmSince = null
+                if (Date.now() < end) await wait(save().catch(() => { refusals++ }))
+                if (own !== editor.value) return false
+            }
+            if (!component.dirty && !saving) {
+                calmSince ??= Date.now()
+                if (Date.now() - calmSince >= calmMs) return true
+            }
+            if (Date.now() >= end) return !component.dirty
+            await new Promise(resolve => setTimeout(resolve, calmMs ? SETTLE_CALM_LOOK_MS : SETTLE_LOOK_MS))
+        }
     }
 
     function destroyEditor() {
@@ -616,6 +759,7 @@ export function useTextEditor() {
     }
 
     onBeforeUnmount(() => {
+        document.removeEventListener('focusin', followFocus)
         destroyEditor()
     })
 
@@ -626,7 +770,8 @@ export function useTextEditor() {
         collectedText,
         collectOnly,
         /** All that was said, for the file */
-        getMarkdown: () => writeMarkdown(collect()),
+        getMarkdown: (overview = '') => writeMarkdown({ ...collect(), overview }),
+        listCollected: () => collect().sections,
         getWords,
         begin,
         initEditor,
@@ -653,7 +798,9 @@ export function useTextEditor() {
         listCorrections,
         displayName,
         setTitle,
+        isInUse,
         save,
+        settle,
         destroyEditor,
     }
 }

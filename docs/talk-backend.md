@@ -30,6 +30,29 @@ Capacity of the caption app, measured on an Apple M1 Pro without a graphics card
 
 Keep the log level of the caption app at `INFO`. With `DEBUG` it writes what people say into its log.
 
+## Recommended for German: fewer mistakes in numbers
+
+In German, the caption app (`live_transcription` 3.0.0, as of 2026-12-28) sometimes leaves out words like "tausend", so "achttausend" becomes 8. One more setting of its speech model makes this rarer. Nextcloud does not offer it yet, so it has to be entered in the file `/ex_app/lib/asr_server.py` in the container of the app, in the function `build_recognizer()`:
+
+```python
+		decoding_method="greedy_search",
+		blank_penalty=1.0,  # add this line
+```
+
+Then restart the container. Every update of the app takes the line away again. To go back, remove it and restart.
+
+Measured with artificial voices and sound as in a call:
+
+| | as delivered | with `blank_penalty=1.0` |
+|---|---|---|
+| German numbers that are right | 80 % | 85 % |
+| Round thousands that are right | 14 of 32 | 28 of 32 |
+| English numbers that are right | 97 % | 97 % |
+
+It makes such mistakes rarer, it does not end them: in a test call afterwards, "etwa achttausend Euro" still became "etwa acht Euro". Do not enter more than 1: with 2 this sentence was right, but altogether fewer numbers were, and more of the other words were wrong.
+
+In short English sentences, a few more of the other words were wrong (4.5 instead of 3.0 %). If your meetings are mostly in English, leave it as it is. Other languages and real people were not measured. The larger variants of the model (560 and 1120 ms) did not help with numbers. Compare amounts and dates in the minutes in any case.
+
 ## Check it
 
 Start a call with two people, switch on the captions in Talk, and speak. If they appear, Scribe can use them. If they do not, look into the log of the backend for the message above.
@@ -55,7 +78,7 @@ The tab of Scribe only exists in the browser. Talk Desktop and the mobile apps b
 
 Moderators can write them down while the call goes on. Notes are for everything important that fits none of the others. What they accept stands at the top of the shared transcript. This works without any setup.
 
-- **Suggestions:** if an AI for texts is set up in Nextcloud, it can suggest decisions, tasks and notes. Each moderator has to switch this on. Then the text of the call goes to that AI, at most every five minutes and once more right after the call, so choose one that may read it. Suggestions nobody has decided on stay in the list after the call, as long as the browser tab is open. Scribe deletes every task afterwards. If the browser crashes before that, the server does it a day later. Measured with the local model `qwen3.5:9b`: about 20 seconds for each answer on an Apple M1 Pro.
+- **Suggestions:** if an AI for texts is set up in Nextcloud, it can suggest decisions, tasks and notes. Each moderator has to switch this on. Then the text of the call goes to that AI, at most every five minutes, at once if they press "Look for suggestions now", and once more right after the call, so choose one that may read it. Suggestions nobody has decided on stay in the list after the call, as long as the browser tab is open. Scribe deletes every task afterwards. If the browser crashes before that, the server does it a day later. Measured with the local model `qwen3.5:9b`: about 20 seconds for each answer on an Apple M1 Pro.
 - **Faster answers:** Nextcloud starts AI tasks about once a minute. A worker avoids the wait, see "Improve AI task pickup speed" in the [Nextcloud manual](https://docs.nextcloud.com/server/latest/admin_manual/ai/overview.html).
 - **Several people:** whoever starts the transcript can let all moderators, or everybody with an account, work on the overview. While that is allowed, open suggestions and the state of the entries are kept in the database of Nextcloud, for a day at most. Without it they stay in the browser. In public conversations, those who join also get the right to edit this one document. They keep it after the call. They lose it if the invitation is taken back, or if they leave the conversation, while the transcript is running.
 - **[Call Summary Bot](https://github.com/nextcloud/call_summary_bot):** if it is switched on in the conversation, Scribe posts the entries in its format, and the bot adds them to its summary after the call.

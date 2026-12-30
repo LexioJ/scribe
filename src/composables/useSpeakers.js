@@ -28,9 +28,11 @@ export function useSpeakers() {
 
     const find = (id) => speakers.value.find(speaker => speaker.id === id)
 
-    function reset() {
+    /** @param {{withUser?: boolean}} options false: the user does not speak here, so nobody gets their color before the others are used up */
+    function reset({ withUser = true } = {}) {
         speakers.value = []
-        colors = withPrimary(COLORS)
+        const [first, ...others] = withPrimary(COLORS)
+        colors = withUser ? [first, ...others] : [...others, first]
         selectedId.value = null
     }
 
@@ -77,5 +79,19 @@ export function useSpeakers() {
         return true
     }
 
-    return { speakers, selectedId, reset, add, rename, find }
+    /** @returns {{person: object, place: number}} for bringBack() */
+    function remove(id) {
+        const place = speakers.value.findIndex(speaker => speaker.id === id)
+        return { person: speakers.value.splice(place, 1)[0], place }
+    }
+
+    /** @returns {object} The person. With another ID if somebody else has got it meanwhile. */
+    function bringBack({ person, place }) {
+        const isTaken = Boolean(find(person.id))
+        if (isTaken) return add({ name: person.name, user: person.assignedUser, isExpected: person.isExpected })
+        speakers.value.splice(place, 0, person)
+        return find(person.id)
+    }
+
+    return { speakers, selectedId, reset, add, rename, remove, bringBack, find }
 }

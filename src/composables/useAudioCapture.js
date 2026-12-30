@@ -1,5 +1,7 @@
 import { ref, onUnmounted, computed } from 'vue'
 import { audio, warn, error } from '../utils/logger.js'
+import { keepRunning } from '../utils/keepRunning.js'
+import { microphonePermission } from '../utils/microphoneProblem.js'
 
 // PCM capture for non-WhisperLiveKit providers.
 //
@@ -16,6 +18,12 @@ import { audio, warn, error } from '../utils/logger.js'
 // assembly.
 const PCM_WORKLET_NAME = 'scribe-pcm-tap-processor'
 const PCM_BATCH_DURATION_S = 0.25
+/** Pieces of the recorder. They come without a timer, also while nobody sees the page. */
+const PIECE_MS = 100
+/** After so long without a picture of the screen, the pieces tell how loud it is */
+const PICTURE_MS = 50
+/** In a longer gap the page has hung, and the sound went on, or the computer was asleep, and it did not. See count(). */
+const LONGEST_GAP_MS = 3000
 
 const PCM_FORMAT_CONFIG = {
     transformers: { sampleRate: 16000, encode: (float32) => float32 },
@@ -171,8 +179,14 @@ async function getDisplayMedia(constraints) {
     throw new Error('Your browser does not support display media capture. Please use a modern browser.')
 }
 
-/** @param {{onMicSound?: (rms: number, peak: number) => void}} options told for every picture of the screen how loud the microphone is */
-export function useAudioCapture({ onMicSound = null } = {}) {
+/**
+ * @param {object} options
+ * @param {(rms: number|null, peak: number) => void} options.onMicSound told for every picture of the screen how loud the microphone
+ *   is, ten times a second while nobody sees the page, null: nobody knows, because the audio context stands still
+ * @param {(isForbidden: boolean) => void} options.onMicLost it was pulled out in the middle of a recording, or taken away in the browser
+ * @param {() => void} options.onNoSound see hasNoSound
+ */
+export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound = null } = {}) {
     const isRecording = ref(false)
     const isPaused = ref(false)
     const audioLevel = ref(0)
@@ -183,20 +197,23 @@ export function useAudioCapture({ onMicSound = null } = {}) {
     const audioChunks = ref([])
 
     const targetFormat = ref(null)
+    /** The audio context has stopped, and what is recorded or recognized comes through it */
+    const hasNoSound = ref(false)
+    let stopKeeping = () => {}
+    let clock = {} // of the audio context
 
     let mediaStream = null
     let mediaRecorder = null
     let analyser = null
     let audioContext = null
     let animationId = null
+    let measuredAt = -Infinity
     let timerInterval = null
-    let pausedTime = 0
+    let recordedMs = 0
+    let countedAt = 0
+    let soundAt = 0 // the time of the audio context then
     let audioChunksSent = 0
     let isPureRecording = false
-
-    // Track paused time for accurate wall-clock timing if needed in future
-    let totalPausedTime = 0
-    let pauseStartTime = null
 
     let microphoneStream = null
     let screenStream = null
@@ -240,11 +257,15 @@ export function useAudioCapture({ onMicSound = null } = {}) {
             }
 
             isRecording.value = true
+            stopKeeping = keepRunning(audioContext, (isStopped) => {
+                // The recorder of a plain microphone does not need it, only the level is missing
+                hasNoSound.value = isStopped && (currentAudioMode.value === 'both' || pcmTap !== null)
+                if (hasNoSound.value) onNoSound?.()
+            })
+            if (onMicLost && ['microphone', 'both'].includes(audioMode)) watchMic(microphoneStream ?? mediaStream)
 
             elapsedSeconds.value = 0
-            pausedTime = 0
-            totalPausedTime = 0
-            pauseStartTime = null
+            recordedMs = 0
             startTimer()
 
             if (audioContext.state === 'suspended') {
@@ -259,7 +280,7 @@ export function useAudioCapture({ onMicSound = null } = {}) {
             if (audioMode === 'microphone') listenToMic(audioContext, source)
 
             // Nobody looks at the level of a call
-            if (audioMode !== 'stream') updateLevel()
+            if (audioMode !== 'stream') followLevel()
 
             const own = recording = { onSound: onDataCallback, sendsPieces: format === 'whisperlivekit', firstPiece: null }
             if (onDataCallback && !own.sendsPieces) await tapSamples(format)
@@ -280,9 +301,10 @@ export function useAudioCapture({ onMicSound = null } = {}) {
                     // The last piece comes when everything else is cleaned up already.
                     if (own.sendsPieces) own.onSound?.(e.data)
                 }
+                if (own === recording) onPiece()
             }
 
-            mediaRecorder.start(100)
+            mediaRecorder.start(PIECE_MS)
 
         } catch (err) {
             cleanup()
@@ -303,7 +325,21 @@ export function useAudioCapture({ onMicSound = null } = {}) {
             if (isPaused.value) return
             const downsampled = downsampleFloat32(samples, nativeSampleRate, pcmConfig.sampleRate)
             onSound(pcmConfig.encode(downsampled))
+            // The recorder may have ended by itself
+            onPiece()
         })
+    }
+
+    /** Behind the sound: whatever goes wrong here must not keep it up */
+    function onPiece() {
+        if (!isRecording.value || isPaused.value) return
+        try {
+            count()
+            // A page nobody sees gets no pictures. Without this, a video call in another tab looked like silence.
+            if (currentAudioMode.value !== 'stream' && performance.now() - measuredAt > PICTURE_MS) updateLevel()
+        } catch (err) {
+            warn('Could not measure the sound', err)
+        }
     }
 
     /** Another engine takes over in the middle of a recording and needs the sound in its own form */
@@ -318,6 +354,20 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         else if (recording.firstPiece) recording.onSound(recording.firstPiece)
     }
 
+    /** Its recorder ends with it and keeps what it has. Nobody is told if we stop it ourselves. */
+    async function watchMic(stream) {
+        const isStill = () => isRecording.value && [microphoneStream, mediaStream].includes(stream)
+        const before = microphonePermission()
+        stream.getAudioTracks?.()[0]?.addEventListener?.('ended', async () => {
+            if (!isStill()) return
+            const [was, is] = await Promise.all([before, microphonePermission()])
+            if (!isStill()) return
+            // Nothing more comes, except the sound of a video call
+            if (stream === mediaStream) stopTimer()
+            onMicLost(is === 'denied' || (was === 'granted' && is === 'prompt'))
+        }, { once: true })
+    }
+
     /** The sound being captured, null when nothing is recorded */
     const getStream = () => isRecording.value ? mediaStream : null
 
@@ -328,18 +378,23 @@ export function useAudioCapture({ onMicSound = null } = {}) {
     }
 
     /**
-     * Ask for the shared tab. Browsers only allow this right after a click, so
+     * Ask for the shared tab or screen. Browsers only allow this right after a click, so
      * call it before anything slow (loading a model) and startCapture() later.
      */
     async function prepareDisplay() {
         const stream = await getDisplayMedia({
             video: { displaySurface: 'browser', width: 1, height: 1, frameRate: 1 },
-            audio: { echoCancellation: false, noiseSuppression: false }
+            audio: { echoCancellation: false, noiseSuppression: false },
+            // The sound of the whole computer, with a screen. Chrome offers it anyway, but wants pages to say so.
+            systemAudio: 'include',
+            // The same with a window, since Chrome 141. It is the default there, other browsers ignore it.
+            windowAudio: 'system',
         })
-        // The switch for the sound is easily overlooked. Say so at once, not after speech recognition has loaded.
-        if (stream.getAudioTracks().length === 0) {
+        if (!stream.getAudioTracks().length) {
+            // 'monitor', 'window' or 'browser': what helps is something else for each of them
+            const surface = stream.getVideoTracks()[0]?.getSettings?.().displaySurface ?? 'browser'
             stream.getTracks().forEach(track => track.stop())
-            throw new Error('Shared without sound')
+            throw Object.assign(new Error('Shared without sound'), { silentSurface: surface })
         }
         preparedDisplayStream = stream
     }
@@ -422,8 +477,17 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         micSound = { node, samples: new Float32Array(1024) }
     }
 
+    /** Its clock tells it even if the browser does not say that it has stopped */
+    function isMoving() {
+        const { state, currentTime: time } = audioContext
+        if (clock.time !== time || time === undefined) clock = { time, at: Date.now() }
+        return state === 'running' && Date.now() - clock.at < 1000
+    }
+
     function measureMic() {
         if (!micSound || !isRecording.value) return
+        // Otherwise it reads the last sound again and again
+        if (!isMoving()) return onMicSound(null, 0)
         try {
             micSound.node.getFloatTimeDomainData(micSound.samples)
             let sum = 0
@@ -480,7 +544,13 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         screenLevel.value = calculateLevelFromAnalyser(screenAnalyserNode, screenLevel.value)
     }
 
+    function followLevel() {
+        updateLevel()
+        if (isRecording.value) animationId = requestAnimationFrame(followLevel)
+    }
+
     function updateLevel() {
+        measuredAt = performance.now()
         measureMic()
         if (currentAudioMode.value === 'both') {
             updateMicLevel()
@@ -488,10 +558,6 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         } else if (currentAudioMode.value === 'microphone') {
             // For mic mode, use main analyser
             if (!analyser || !isRecording.value) {
-                if (animationId) {
-                    cancelAnimationFrame(animationId)
-                    animationId = null
-                }
                 micLevel.value = 0
                 screenLevel.value = 0
                 return
@@ -502,10 +568,6 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         } else if (currentAudioMode.value === 'tab') {
             // For tab mode, use main analyser
             if (!analyser || !isRecording.value) {
-                if (animationId) {
-                    cancelAnimationFrame(animationId)
-                    animationId = null
-                }
                 micLevel.value = 0
                 screenLevel.value = 0
                 return
@@ -523,22 +585,45 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         } else {
             audioLevel.value = screenLevel.value
         }
+    }
 
-        // Continue animation loop
-        if (isRecording.value) {
-            animationId = requestAnimationFrame(updateLevel)
+    /**
+     * By the time that has passed, never by the ticks: browsers slow the timers of a page nobody sees down, Chrome after five minutes
+     * to one a minute. The pieces of the recorder go on.
+     *
+     * After a long gap the audio context tells how much sound there was: it goes on while the page hangs, for example behind the
+     * question of the browser whether to leave, and stands still with the computer. The pieces do not tell it, all that has waited
+     * may come as one. If the context stands still anyway, nobody knows, and only a little counts.
+     */
+    function count() {
+        if (!timerInterval) return
+        const [now, sound] = [performance.now(), soundTime()]
+        const gap = now - countedAt
+        const heard = sound - soundAt
+        recordedMs += gap <= LONGEST_GAP_MS ? gap : heard > 0 ? Math.min(heard, gap) : LONGEST_GAP_MS
+        countedAt = now
+        soundAt = sound
+        elapsedSeconds.value = Math.floor(recordedMs / 1000)
+    }
+
+    function soundTime() {
+        try {
+            return (audioContext?.currentTime ?? 0) * 1000
+        } catch {
+            return soundAt // the clock and the end of a recording need nothing of it
         }
     }
 
     function startTimer() {
         if (timerInterval) clearInterval(timerInterval)
-        timerInterval = setInterval(() => {
-            elapsedSeconds.value++
-        }, 1000)
+        countedAt = performance.now()
+        soundAt = soundTime()
+        timerInterval = setInterval(count, 1000)
     }
 
     function stopTimer() {
         if (timerInterval) {
+            count()
             clearInterval(timerInterval)
             timerInterval = null
         }
@@ -569,9 +654,9 @@ export function useAudioCapture({ onMicSound = null } = {}) {
     })
 
     function pauseCapture() {
-        if (mediaRecorder && mediaRecorder.state === 'recording') {
-            pauseStartTime = Date.now()  // Track when pause started
-            mediaRecorder.pause()
+        // The recorder may have ended by itself, for example with the sharing of the tab. It is a pause all the same.
+        if (mediaRecorder && isRecording.value && !isPaused.value) {
+            if (mediaRecorder.state === 'recording') mediaRecorder.pause()
             isPaused.value = true
             stopTimer()
             if (animationId) {
@@ -585,17 +670,11 @@ export function useAudioCapture({ onMicSound = null } = {}) {
     }
 
     function resumeCapture() {
-        if (mediaRecorder && mediaRecorder.state === 'paused') {
-            // Account for paused duration
-            if (pauseStartTime !== null) {
-                totalPausedTime += Date.now() - pauseStartTime
-                pauseStartTime = null
-            }
-
-            mediaRecorder.resume()
+        if (mediaRecorder && isPaused.value) {
+            if (mediaRecorder.state === 'paused') mediaRecorder.resume()
             isPaused.value = false
             startTimer()
-            updateLevel()
+            followLevel()
         }
     }
 
@@ -615,9 +694,7 @@ export function useAudioCapture({ onMicSound = null } = {}) {
         micLevel.value = 0
         screenLevel.value = 0
         elapsedSeconds.value = 0
-        pausedTime = 0
-        totalPausedTime = 0
-        pauseStartTime = null
+        recordedMs = 0
         audioChunks.value = []
         isPureRecording = false
 
@@ -665,6 +742,9 @@ export function useAudioCapture({ onMicSound = null } = {}) {
             pcmTap = null
         }
 
+        stopKeeping()
+        hasNoSound.value = false
+        clock = {}
         audioContext?.close()
         mediaRecorder = null
         mediaStream = null
@@ -689,6 +769,7 @@ export function useAudioCapture({ onMicSound = null } = {}) {
     return {
         isRecording,
         isPaused,
+        hasNoSound,
         audioLevel,
         micLevel,
         screenLevel,

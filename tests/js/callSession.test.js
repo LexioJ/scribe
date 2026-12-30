@@ -12,6 +12,7 @@ vi.mock('../../src/composables/useAiTask.js', () => ({ runTextTask: (...args) =>
 import { createFakeNotesServer } from './fakeNotesServer.js'
 import { createFakeTiptap } from './fakeTiptap.js'
 import { useCallSession } from '../../src/composables/useCallSession.js'
+import { createSoundSource } from '../../src/talk/soundSource.js'
 import { findKeptNotes } from '../../src/talk/keptNotes.js'
 import { addNote, changeNote, readNotes, removeNote } from '../../src/utils/notesDocument.js'
 
@@ -34,6 +35,7 @@ let stored
 let waitingFor
 let loading // Whisper loads its model
 let broken
+let usesRealServer // WhisperLiveKit as it is, with whatever stands behind WebSocket
 let server
 let appointments // in the calendar of the user
 
@@ -52,6 +54,7 @@ beforeEach(() => {
     waitingFor = []
     loading = undefined
     broken = []
+    usesRealServer = false
     editorIsBroken = false
     isStorageFull = false
     stored = new Map()
@@ -88,8 +91,14 @@ beforeEach(() => {
         share: vi.fn(async () => { steps.push('share') }),
         remove: vi.fn(async () => { steps.push('remove') }),
         isShared: vi.fn(async () => true),
+        // What Text has stored
+        look: vi.fn(async () => ({ path: 'Scribe/x.md', etag: 'e', content: isStorageFull ? '' : tiptap.getText() })),
     }
     const createSource = (provider, options) => {
+        if (usesRealServer && provider === 'whisperlivekit') {
+            steps.push(`connect ${provider}`)
+            return createSoundSource({ provider, ...options })
+        }
         const source = {
             provider,
             ...options,
@@ -121,6 +130,13 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 
+/** Something that tries several times */
+async function inTime(work) {
+    let isDone = false
+    work.then(() => { isDone = true })
+    for (let i = 0; !isDone && i < 300; i++) await vi.advanceTimersByTimeAsync(500)
+    return work
+}
 const settle = () => vi.advanceTimersByTimeAsync(200)
 async function start(options = {}) {
     const started = session.start({ call, sources: ['talk-captions', 'transformers'], language: 'de', container: document.createElement('div'), ...options })
@@ -152,6 +168,68 @@ describe('a transcript of a call', () => {
         appointments = [{ summary: 'Jour fixe', start: Date.now() / 1000 - 300 }]
         await start()
         expect(files.create).toHaveBeenCalledWith(['Jour fixe, Dec 25, 2026', 'Jour fixe, Dec 25, 2026, 10.00 AM'])
+    })
+
+    it('that was cancelled while the language pack is loading does not hold up the next one', async () => {
+        loading = new Promise(resolve => setTimeout(resolve, 45_000))
+        const options = { call, language: 'de', container: document.createElement('div') }
+        session.start({ ...options, sources: ['webspeech'] })
+        await settle()
+        session.stop()
+        expect(session.state.value).toBe('idle')
+        loading = undefined
+        session.start({ ...options, sources: ['talk-captions'] })
+        await settle()
+        expect(session.state.value).toBe('recording')
+    })
+
+    describe('after a long wait', () => {
+        const begin = async (seconds) => {
+            loading = new Promise(resolve => setTimeout(resolve, seconds * 1000))
+            session.start({ call, sources: ['webspeech'], language: 'de', container: document.createElement('div') })
+            await settle()
+            sources[0].onStep('language-pack')
+            await vi.advanceTimersByTimeAsync(seconds * 1000 + 1000)
+        }
+        it('nobody is told anything and nothing listens before somebody presses the button', async () => {
+            await begin(60)
+            expect(session.step.value).toBe('confirm')
+            expect(files.create).not.toHaveBeenCalled()
+            expect(steps.filter(step => step !== 'check')).toEqual(['connect webspeech'])
+            session.startNow()
+            await settle()
+            expect(session.state.value).toBe('recording')
+            expect(steps).toContain('begin webspeech')
+        })
+        it('it ends with the call, or if somebody cancels', async () => {
+            await begin(60)
+            call.isActive = () => false
+            await vi.advanceTimersByTimeAsync(1100)
+            expect(session.state.value).toBe('idle')
+            call.isActive = () => true
+            await begin(60)
+            expect(session.step.value).toBe('confirm')
+            session.stop()
+            await settle()
+            expect(session.state.value).toBe('idle')
+            expect(files.create).not.toHaveBeenCalled()
+        })
+        it('after a short one it begins as always', async () => {
+            await begin(10)
+            await settle()
+            expect(session.state.value).toBe('recording')
+        })
+    })
+
+    it('no longer offers Whisper once the language pack is there and the document is being prepared', async () => {
+        loading = new Promise(resolve => setTimeout(resolve, 5000))
+        files.create = () => new Promise(() => {}) // a slow server
+        session.start({ call, sources: ['webspeech', 'transformers'], language: 'de', container: document.createElement('div') })
+        await settle()
+        sources[0].onStep('language-pack-other')
+        await vi.advanceTimersByTimeAsync(6000)
+        expect(session.state.value).toBe('connecting')
+        expect(session.step.value).toBeNull()
     })
 
     it('spells own words correctly', async () => {
@@ -280,6 +358,17 @@ describe('a transcript of a call', () => {
         expect(session.notes.latest('task')).toEqual({ kind: 'task', text: 'Ich bestelle ConnectX für das nächste Jahr', person: 'Anna Berger', at: expect.closeTo(8.6, 0) })
         live('s1', '')
         expect(session.notes.latest('task')).toMatchObject({ text: 'Und jetzt zum nächsten Punkt auf der Liste', person: '' })
+    })
+
+    it('takes off how far a server is behind: the sentence was said that much earlier, as its finished text will say', async () => {
+        await start({ sources: ['whisperlivekit'] })
+        await vi.advanceTimersByTimeAsync(15_800)
+        sources[0].delay = () => 4
+        sources[0].onLive({ session: 's1', text: 'Dann nehmen wir den Turnsaal am' })
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(session.notes.latest('decision').at).toBeCloseTo(10.5, 0)
+        expect(session.notes.readWords().at(-1)).toMatchObject({ start: expect.closeTo(10.5, 0), end: expect.closeTo(12, 0), isOver: true })
+        expect(session.notes.delay()).toBe(4)
     })
 
     it('does not propose half a sentence of Whisper, whose next words take seconds', async () => {
@@ -873,7 +962,7 @@ describe('after reloading the page', () => {
     it('is possible as soon as it is running', async () => {
         await start()
         const saved = JSON.parse([...stored.values()][0])
-        expect(saved).toMatchObject({ userId: 'anna', token: 'abc', callStartTime: 1000, file: { fileId: 7 } })
+        expect(saved).toMatchObject({ userId: 'anna', token: 'abc', callStartTime: 1000, file: { fileId: 7 }, language: 'de' })
     })
 
     it('starts anew if the document is gone', async () => {
@@ -1026,28 +1115,31 @@ describe('notes that are not in the chat yet', () => {
 
     it('are not stored completely if there is no room, and that is no secret either', async () => {
         isStorageFull = true
-        await finish()
+        await inTime(finish())
         expect(session.state.value).toBe('done')
         expect(session.hasSaveFailed.value).toBe(true)
         // Text still knows everything, and stores it the next time
         keepDocument()
-        await amend(NOTE, CHANGED)
+        await inTime(amend(NOTE, CHANGED))
         expect(session.hasSaveFailed.value).toBe(true)
         isStorageFull = false
-        await amend(CHANGED, NOTE)
+        await inTime(amend(CHANGED, NOTE))
         expect(session.hasSaveFailed.value).toBe(false)
         // Nothing was stored if the document did not even open
         isStorageFull = true
-        await amend(NOTE, CHANGED)
+        await inTime(amend(NOTE, CHANGED))
         editorIsBroken = true
-        await amend(CHANGED, NOTE)
+        await inTime(amend(CHANGED, NOTE))
         expect(session.hasSaveFailed.value).toBe(true)
         editorIsBroken = false
-        // The next transcript begins without the warning
+        // The next transcript does not take the place of the only version there is
         isStorageFull = true
-        await amend(NOTE, CHANGED)
-        await start()
-        expect(session.hasSaveFailed.value).toBe(false)
+        await inTime(amend(NOTE, CHANGED))
+        await inTime(start())
+        expect([session.state.value, session.hasSaveFailed.value]).toEqual(['done', true])
+        isStorageFull = false
+        await inTime(start())
+        expect([session.state.value, session.hasSaveFailed.value]).toEqual(['recording', false])
     })
 
     it('can be completed after the end with what somebody was still typing', async () => {
@@ -1479,6 +1571,36 @@ describe('others work on it as well', () => {
         expect(session.audience.value).toBe('none')
     })
 
+    it.each([['gets there, and only the answer is lost', 'loses'], ['does not even get there', 'isDown']])('whoever leaves while they accept a suggestion loses nothing, if it %s', async (what, fault) => {
+        await start({ audience: 'all' })
+        const suggestion = { ...decision, id: 'x1', text: 'Umzug im Mai' }
+        Object.assign(row(), { state: { ...row().state, suggestions: [suggestion] }, version: row().version + 1 })
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(session.notes.suggestions.value).toHaveLength(1)
+        server[fault] = fault === 'loses' ? method => method === 'put' : true
+        const accepted = session.notes.accept(session.notes.suggestions.value[0]).catch(() => {})
+        await vi.advanceTimersByTimeAsync(500)
+        session.notes.dispose()
+        await vi.advanceTimersByTimeAsync(60_000)
+        await accepted
+        const isOpen = row().state.suggestions.length === 1
+        expect(readNotes(tiptap).some(({ text }) => text === 'Umzug im Mai') || isOpen).toBe(true)
+        // What was written stays, whatever the server knows about it
+        expect(readNotes(tiptap).map(({ text }) => text)).toContain('Umzug im Mai')
+    })
+
+    it('nor does a helper who is not invited any more in that moment: the others have seen the line already', async () => {
+        server.open(5, { token: 'abc', state: { version: 1, suggestions: [{ ...decision, id: 'x1', text: 'Umzug im Mai' }], handled: [], sent: [], writing: [], changes: [] } })
+        session.join({ call, id: 5, container: document.createElement('div') })
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(session.notes.suggestions.value).toHaveLength(1)
+        server.rows.get(5).audience = 'none' // the server answers with 404
+        const accepted = session.notes.accept(session.notes.suggestions.value[0]).catch(() => {})
+        await vi.advanceTimersByTimeAsync(20_000)
+        await accepted
+        expect(readNotes(tiptap).map(({ text }) => text)).toContain('Umzug im Mai')
+    })
+
     it('ends as chosen last, however fast somebody changes it', async () => {
         await start({ audience: 'all' })
         server.delayMs = 50
@@ -1738,5 +1860,277 @@ describe('helping somebody who writes down the call', () => {
         await start()
         expect(session.state.value).toBe('recording')
         expect(session.isHelping.value).toBe(false)
+    })
+})
+
+describe('a document that Text has not stored, without a word about it', () => {
+    let file // what stands on the server
+    beforeEach(() => {
+        file = 'Budgetrunde'
+        files.look.mockImplementation(async () => ({ path: 'Scribe/x.md', content: file }))
+    })
+    const record = async () => {
+        await start()
+        say('s1', 'Das Budget beträgt 5000 Euro.', 1, 3)
+        await settle()
+    }
+
+    it('stays open after the call, until everything is there', async () => {
+        await record()
+        await inTime(session.stop())
+        expect([session.state.value, session.hasSaveFailed.value]).toEqual(['done', true])
+        expect(steps).not.toContain('close')
+        expect(session.getText()).toContain('5000 Euro')
+        const leaving = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(leaving)
+        expect(leaving.defaultPrevented).toBe(true)
+        expect(await inTime(session.saveAgain())).toBe(false)
+        file = tiptap.getText()
+        expect(await inTime(session.saveAgain())).toBe(true)
+        expect([session.hasSaveFailed.value, steps.at(-1)]).toEqual([false, 'close'])
+    })
+
+    it('… by itself', async () => {
+        await record()
+        await inTime(session.stop())
+        file = tiptap.getText()
+        await vi.advanceTimersByTimeAsync(16_000)
+        expect([session.hasSaveFailed.value, steps.at(-1)]).toEqual([false, 'close'])
+    })
+
+    it('counts as stored if Text has done it although it reports an error', async () => {
+        await record()
+        isStorageFull = true
+        files.look.mockImplementation(async () => ({ path: 'Scribe/x.md', content: tiptap.getText() }))
+        await inTime(session.stop())
+        expect(session.hasSaveFailed.value).toBe(false)
+    })
+
+    it('does not keep the end waiting if the server never answers', async () => {
+        await record()
+        files.look.mockImplementation(() => new Promise(() => {}))
+        await inTime(session.stop())
+        expect([session.state.value, session.hasSaveFailed.value]).toEqual(['done', true])
+    })
+
+    it('notices as well what was removed, but still stands in the file', async () => {
+        files.look.mockImplementation(async () => ({ path: 'Scribe/x.md', content: file ?? tiptap.getText() }))
+        file = null
+        await record()
+        await inTime(session.stop())
+        expect(session.hasSaveFailed.value).toBe(false)
+        const note = { kind: 'point', text: 'Der Parkplatz ist gesperrt', person: '', at: 3 }
+        const keep = tiptap
+        const { createEditor } = window.OCA.Text
+        window.OCA.Text.createEditor = async (options) => {
+            const editor = await createEditor(options)
+            options.el.firstChild.editor = tiptap = keep
+            return editor
+        }
+        addNote(tiptap, note)
+        file = tiptap.getText()
+        await inTime(session.amend(note, null))
+        expect(session.hasSaveFailed.value).toBe(true)
+    })
+
+    it('is no reason to keep it open if somebody leaves while it is being stored', async () => {
+        const { showError } = await import('@nextcloud/dialogs')
+        files.look.mockImplementation(async () => ({ path: 'Scribe/x.md', content: tiptap.getText() }))
+        await record()
+        await inTime(session.stop())
+        showError.mockClear()
+        files.look.mockImplementation(async () => { await new Promise(resolve => setTimeout(resolve, 2000)); return { path: 'Scribe/x.md', content: tiptap.getText() } })
+        steps.length = 0
+        session.amend(null, { kind: 'point', text: 'Paul fehlt', person: '', at: 3 })
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(steps).toEqual(['open 7', 'save'])
+        app.unmount()
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(steps.filter(step => step === 'close').length).toBe(1)
+        expect(showError).not.toHaveBeenCalled()
+        app = createApp({ render: () => null }) // for afterEach()
+        app.mount(document.createElement('div'))
+    })
+
+    it('is told to whoever goes to another conversation, because the page with it is gone then', async () => {
+        const { showError } = await import('@nextcloud/dialogs')
+        showError.mockClear()
+        await record()
+        await inTime(session.stop({ isLeaving: true }))
+        expect(showError).toHaveBeenCalledWith(expect.stringContaining('could not be saved completely'))
+        expect(steps).toContain('close')
+    })
+
+    describe('for somebody who helps, and has no path of the file', () => {
+        const help = async () => {
+            const joined = session.join({ call, id: 5, container: document.createElement('div') })
+            await settle()
+            await joined
+            expect(session.state.value).toBe('recording')
+        }
+        beforeEach(() => {
+            vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {} })
+            server.open(5, { token: 'abc', state: { suggestions: [], handled: [], sent: [] }, elapsed: 600 })
+        })
+        it('is noticed as well', async () => {
+            await help()
+            addNote(tiptap, { kind: 'point', text: 'Der Parkplatz ist gesperrt', person: '', at: 3 })
+            await inTime(session.stop())
+            expect(session.hasSaveFailed.value).toBe(true)
+        })
+        it('… also if the server does not even tell where it lies', async () => {
+            await help()
+            files.look.mockRejectedValue(new Error('Network Error'))
+            await inTime(session.stop())
+            expect(session.hasSaveFailed.value).toBe(true)
+        })
+        it('is no reason to worry if the file is not among theirs', async () => {
+            await help()
+            files.look.mockResolvedValue(null)
+            await inTime(session.stop())
+            expect(session.hasSaveFailed.value).toBe(false)
+        })
+    })
+})
+
+describe('whoever helps is not needed any more, while something of theirs is not stored', () => {
+    it('is told, or the document stays open', async () => {
+        const { showError } = await import('@nextcloud/dialogs')
+        showError.mockClear()
+        vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {} })
+        const row = server.open(5, { token: 'abc', state: { suggestions: [], handled: [], sent: [] }, elapsed: 600 })
+        const joined = session.join({ call, id: 5, container: document.createElement('div') })
+        await settle()
+        await joined
+        await settle()
+        files.look.mockRejectedValue(new Error('Network Error'))
+        addNote(tiptap, { kind: 'point', text: 'Der Parkplatz ist gesperrt', person: '', at: 3 })
+        row.audience = 'none' // the other one has taken the invitation back
+        await vi.advanceTimersByTimeAsync(200_000)
+        expect({ isTold: showError.mock.calls.length > 0 || session.hasSaveFailed.value, state: session.state.value }).toEqual({ isTold: true, state: expect.any(String) })
+    })
+    it('leaves no editor behind', async () => {
+        vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {} })
+        const row = server.open(5, { token: 'abc', state: { suggestions: [], handled: [], sent: [] }, elapsed: 600 })
+        const joined = session.join({ call, id: 5, container: document.createElement('div') })
+        await settle()
+        await joined
+        files.look.mockRejectedValue(new Error('Network Error'))
+        row.audience = 'none'
+        await vi.advanceTimersByTimeAsync(200_000)
+        expect([session.state.value, steps.includes('close')]).not.toEqual(['idle', false])
+    })
+})
+
+it('what is changed while the page looks into the file after the end is stored as well', async () => {
+    await start()
+    say('s1', 'Das Budget reicht.', 1, 3)
+    let content = ''
+    files.look.mockImplementation(async () => {
+        content = tiptap.getText()
+        await new Promise(resolve => setTimeout(resolve, 500))
+        return { path: 'Scribe/x.md', etag: 'e', content }
+    })
+    const stopped = session.stop()
+    await vi.advanceTimersByTimeAsync(300)
+    addNote(tiptap, { kind: 'point', text: 'Paul fehlt', person: '', at: 3 })
+    await inTime(stopped)
+    expect(content).toContain('Paul fehlt')
+    expect([session.hasSaveFailed.value, steps.at(-1)]).toEqual([false, 'close'])
+})
+
+describe('WhisperLiveKit that never answers', () => {
+    const sockets = []
+    let opensAfter
+    beforeEach(() => {
+        sockets.length = 0
+        opensAfter = Infinity
+        usesRealServer = true
+        vi.stubGlobal('WebSocket', class extends EventTarget {
+            constructor() {
+                super()
+                this.readyState = 0
+                this.sent = []
+                sockets.push(this)
+                setTimeout(() => this.end(), 75_000) // the browser gives up
+                if (opensAfter < Infinity) setTimeout(() => { if (!this.readyState) { this.readyState = 1; this.onopen?.() } }, opensAfter)
+            }
+
+            send(data) { this.sent.push(data) }
+            close() { setTimeout(() => this.end()) }
+            end() { if (this.readyState !== 3) { this.readyState = 3; this.onclose?.() } }
+        })
+    })
+    const container = () => document.createElement('div')
+    /** … because the captions fail: after ten seconds they are asked once more, and refuse */
+    async function loseCaptions(sources) {
+        await start({ sources })
+        refused = ['talk-captions']
+        await talk('s1', 10)
+        expect(steps.at(-1)).toBe('connect whisperlivekit')
+    }
+
+    it('gives way to the next source after ten seconds', async () => {
+        await loseCaptions(['talk-captions', 'whisperlivekit', 'transformers'])
+        await talk('s1', 9)
+        expect(steps.at(-1)).toBe('connect whisperlivekit')
+        await talk('s1', 2)
+        expect(steps.slice(-2)).toEqual(['connect transformers', 'begin transformers'])
+        expect(session.provider.value).toBe('transformers')
+        say('s1', 'Weiter geht es.', 21, 23)
+        expect(lines()).toEqual(['@Anna Berger (00:00:21 - 00:00:23)', 'Weiter geht es.'])
+    })
+
+    it('does no harm if it answers when the next one is working', async () => {
+        await loseCaptions(['talk-captions', 'whisperlivekit', 'transformers'])
+        await talk('s1', 11)
+        say('s1', 'Weiter geht es.', 21, 23)
+        sockets[0].onopen?.()
+        sockets[0].onmessage?.({ data: JSON.stringify({ status: 'active_transcription', lines: [{ speaker: 1, text: ' Zu spät.' }] }) })
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(session.provider.value).toBe('transformers')
+        expect(lines()).toHaveLength(2)
+        expect(sockets).toHaveLength(1)
+        expect(sockets[0]).toMatchObject({ readyState: 3, sent: [] })
+        expect(files.create).toHaveBeenCalledOnce()
+    })
+
+    it('does not keep the captions away for long once they are back', async () => {
+        await loseCaptions(['talk-captions', 'whisperlivekit'])
+        refused = []
+        // Ten seconds for the server, and ten of speech until all are tried again
+        await talk('s1', 22)
+        expect(session.provider.value).toBe('talk-captions')
+        say('s1', 'Wir sind wieder da.', 33, 35)
+        expect(lines()).toEqual(['@Anna Berger (00:00:33 - 00:00:35)', 'Wir sind wieder da.'])
+    })
+
+    it('does not hold up the end', async () => {
+        await loseCaptions(['talk-captions', 'whisperlivekit', 'transformers'])
+        await talk('s1', 3)
+        await inTime(session.stop())
+        expect(session.state.value).toBe('done')
+        await vi.advanceTimersByTimeAsync(100_000)
+        expect(steps).not.toContain('connect transformers')
+        expect(sockets).toHaveLength(1)
+        expect(sockets[0].readyState).toBe(3)
+    })
+
+    it('does not hold up the beginning', async () => {
+        session.start({ call, sources: ['whisperlivekit', 'transformers'], language: 'de', container: container() })
+        await vi.advanceTimersByTimeAsync(11_000)
+        expect(session.state.value).toBe('recording')
+        expect(session.provider.value).toBe('transformers')
+    })
+
+    it('begins nothing after somebody has cancelled', async () => {
+        session.start({ call, sources: ['whisperlivekit', 'transformers'], language: 'de', container: container() })
+        await vi.advanceTimersByTimeAsync(3000)
+        session.stop()
+        await vi.advanceTimersByTimeAsync(100_000)
+        expect(session.state.value).toBe('idle')
+        expect(steps).not.toContain('connect transformers')
+        expect(files.create).not.toHaveBeenCalled()
+        expect(sockets[0].readyState).toBe(3)
     })
 })

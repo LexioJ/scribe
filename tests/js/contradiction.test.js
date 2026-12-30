@@ -107,3 +107,32 @@ describe('… but nobody is warned without reason', () => {
         expect(check(line, kind, ...passages)).toBeNull()
     })
 })
+
+describe('English dates', () => {
+    const correct = (line, words) => correctLine(line, check(line, 'decision', ['Anna Huber', words]), said(['Anna Huber', words]), PEOPLE)
+    it.each([
+        ['The fete is moved to June 17.', 'okay then we\'ll move the fete to the tenth of july', 'The fete is moved to July 10.'],
+        ['The fete is moved to June 17th.', 'We\'ll move the fete to July 10th.', 'The fete is moved to July 10th.'],
+        ['The fete is moved to 17 June.', 'We\'ll move the fete to July the tenth.', 'The fete is moved to 10 July.'],
+        ['The fete is on Feb 10.', 'We\'ll have the fete on March 10.', 'The fete is on March 10.'],
+    ])('%s', (line, words, expected) => expect(correct(line, words)).toBe(expected))
+    it('"no it stays up" refuses nothing', () => {
+        expect(check('The scaffold stays up until 2 April.', 'decision', ['Anna Huber', 'no it stays up we keep the scaffold till the second of april'])).toBeNull()
+        expect(check('A new printer will be bought.', 'decision', ['Anna Huber', 'We keep the old one. No new printer.'])).toEqual({ type: 'no' })
+    })
+})
+
+describe('"Put in …" changes one date and nothing else', () => {
+    const correct = (line, words) => correctLine(line, check(line, 'decision', ['Anna Huber', words]), said(['Anna Huber', words]), PEOPLE)
+    it.each([
+        ['On Mar 9 we move, with 22.6 feet.', 'On Feb 24 we move, with 22.6 feet.', 'On February 24 we move, with 22.6 feet.'],
+        ['Der Umzug mit 0664 123 45 67 ist am 9. Februar.', 'Der Umzug mit 0664 123 45 67 ist am 24. März.', 'Der Umzug mit 0664 123 45 67 ist am 24. März.'],
+        ['Umzug am 9. Februar 14 Uhr', 'Umzug am 24. März 14 Uhr', 'Umzug am 24. März 14 Uhr'],
+        // The 15 was said, but not as a day
+        ['We move on June 15 with $15.16.', 'We move on March 27 with $15.16.', 'We move on March 27 with $15.16.'],
+        // Nobody knows which one is the day, or which month is meant
+        ['Move 17th of March 11 to 25 people', 'Move 22nd of February 11 to 25 people', null],
+        ['Der Umzug ist im Februar, die Rechnung kommt im Februar.', 'Der Umzug ist im März.', null],
+        ['Der Umzug ist im Februar, die Rechnung kommt im April.', 'Der Umzug ist im März.', null],
+    ])('%s', (line, words, expected) => expect(correct(line, words)).toBe(expected))
+})

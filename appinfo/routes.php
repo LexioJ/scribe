@@ -44,8 +44,14 @@ return [
         ['name' => 'recording#finish', 'url' => '/api/recordings/{id}/finish', 'verb' => 'POST'],
         ['name' => 'recording#apply', 'url' => '/api/recordings/{id}/apply', 'verb' => 'POST'],
         ['name' => 'recording#delete', 'url' => '/api/recordings/{id}', 'verb' => 'DELETE'],
+        // AI for texts
+        ['name' => 'ai_task#create', 'url' => '/api/ai-tasks', 'verb' => 'POST'],
+        ['name' => 'admin#updateText', 'url' => '/admin/text', 'verb' => 'PUT'],
+        ['name' => 'admin#checkText', 'url' => '/admin/text/check', 'verb' => 'POST'],
+
         ['name' => 'admin#updateSpeech', 'url' => '/admin/speech', 'verb' => 'PUT'],
         ['name' => 'admin#checkSpeech', 'url' => '/admin/speech/check', 'verb' => 'POST'],
+        ['name' => 'admin#nextcloudState', 'url' => '/admin/nextcloud-state', 'verb' => 'GET'],
 
         // Model Management API
         ['name' => 'model#status', 'url' => '/api/models/status', 'verb' => 'GET'],

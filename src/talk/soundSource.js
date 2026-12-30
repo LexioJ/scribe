@@ -5,7 +5,10 @@ import { Provider } from '../utils/engineChoice.js'
 import { warn } from '../utils/logger.js'
 import { dropRepeatedStart } from '../utils/sections.js'
 import { createServerText } from '../utils/serverText.js'
-import { checkWebSpeechAvailability, installWebSpeechLanguage, mapToBcp47 } from '../utils/webSpeech.js'
+import { NoEngine } from '../utils/engineProblem.js'
+import { prepareRecognizer } from '../utils/languagePack.js'
+import { findModel } from '../utils/modelCache.js'
+import { mapToBcp47 } from '../utils/webSpeech.js'
 import { spread, spreadBefore } from '../utils/whisperWords.js'
 import { mixSound } from './callSound.js'
 import { assignWords, createSentences } from './sentences.js'
@@ -19,6 +22,8 @@ const FINISH_TIMEOUT_MS = 30_000
 const WORD_DELAY_S = 0.3
 // Whisper gets a new window every 7 seconds, and needs time for it
 const WHISPER_WAIT_MS = 15_000
+// Times of Whisper differ by less. Whoever says the same word twice says it later.
+const AGAIN_S = 1
 // The others end a text themselves, this is only a safety net
 const WAIT_MS = 6000
 const LOOK_MS = 250
@@ -65,9 +70,13 @@ function createWordClock() {
  * @param {() => number} options.now seconds since the transcript began
  * @param {(sentence: {session: string|null, text: string, start: number, end: number}) => void} options.onSentence
  * @param {(live: {session: string|null, text: string}) => void} options.onLive
+ * @param {(step: 'language-pack'|'language-pack-other') => void} options.onStep what somebody has to wait for. 'other': Whisper is
+ *   ready, and skip() goes on with it
+ * @param {() => boolean} options.canWait false while the transcript is running
+ * @param {() => boolean} options.hasWhisper whether it comes next
  */
 export function createSoundSource({
-    provider, call, language, wsUrl, capture, speaking, now, onSentence, onLive,
+    provider, call, language, wsUrl, capture, speaking, now, onSentence, onLive, onStep = () => {}, canWait = () => true, hasWhisper = () => true,
     mix = mixSound, createEngine = createDefaultEngine,
 }) {
     let engine = null
@@ -76,6 +85,8 @@ export function createSoundSource({
     let serverText = null
     let startedAt = 0 // Whisper in the browser counts from its first sound
     let isOver = false
+    /** Seconds the server is behind. The others tell nothing about it. */
+    const delay = () => engine?.transcriptionLag?.value ?? 0
 
     // Recognized but not written yet: complete words of an open sentence, and what may still change
     let waitingText = ''
@@ -92,7 +103,7 @@ export function createSoundSource({
 
     let shownFor = null
     function showLive() {
-        const at = now() - WORD_DELAY_S
+        const at = now() - delay() - WORD_DELAY_S
         const session = speaking.main(at - 1, at)
         // One text for the whole call: it moves on to the next speaker
         if (session !== shownFor) onLive({ session: shownFor, text: '' })
@@ -103,11 +114,15 @@ export function createSoundSource({
     /** Whisper in the browser: a window at a time */
     function listenToWhisper() {
         let before = ''
+        let heardUntil = 0
         return {
             onSegment({ text, start, end, words }) {
-                // Without times, words from the overlap of two windows are in both
-                const timed = words ?? spread(split(dropRepeatedStart(before, text)), start, end)
+                // Without times, words from the overlap of two windows are in both, and the window behind has them once more
+                const isAgain = !words || words[0]?.start < heardUntil - AGAIN_S
+                const rest = split(isAgain ? dropRepeatedStart(before, text) : text)
+                const timed = words ? words.slice(split(text).length - rest.length) : spread(rest, start, end)
                 before = text
+                heardUntil = words?.at(-1)?.end ?? end
                 sentences.add(timed.map(word => ({ text: word.text, start: word.start + startedAt, end: word.end + startedAt })))
             },
         }
@@ -128,7 +143,6 @@ export function createSoundSource({
 
     /** WhisperLiveKit: everything said so far, many times a second */
     function listenToServer() {
-        const delay = () => engine?.transcriptionLag.value ?? 0
         let written = null // the latest sentence
         const write = (sentence) => {
             written = sentence
@@ -191,13 +205,27 @@ export function createSoundSource({
         sentences.flush()
     }
 
+    let stopWaiting = () => {}
+    const skip = () => stopWaiting('skipped')
+
     /** Loading the model can take a minute. No sound is touched yet. */
     async function connect() {
         if (provider === Provider.WEBSPEECH) {
             // It listens as soon as it is connected, so only see to it that it can
-            const locale = mapToBcp47(language)
-            if (await checkWebSpeechAvailability(locale) !== 'available') await installWebSpeechLanguage(locale)
-            if (await checkWebSpeechAvailability(locale) !== 'available') throw new Error(`The browser has no language pack for ${locale}`)
+            const hasOther = hasWhisper() && findModel().then(model => model === 'ready')
+            let isWaiting = false
+            const problem = await prepareRecognizer(mapToBcp47(language), {
+                onLoading() {
+                    isWaiting = true
+                    onStep('language-pack')
+                    Promise.resolve(hasOther).then((is) => { if (is && isWaiting) onStep('language-pack-other') })
+                },
+                canWait: canWait(),
+                hasOther,
+                until: new Promise((resolve) => { stopWaiting = resolve }),
+            })
+            isWaiting = false
+            if (problem) throw new NoEngine(problem)
             return
         }
         engine = createEngine(provider, { language, wsUrl })
@@ -242,11 +270,13 @@ export function createSoundSource({
 
     function stop() {
         isOver = true
+        stopWaiting('cancelled')
         letGo()
     }
 
     /** @returns {Promise<boolean>} false if it does not start again */
     async function retry() {
+        engine?.writeHeld?.()
         settle()
         letGo()
         try {
@@ -268,9 +298,10 @@ export function createSoundSource({
         const timeout = new Promise(resolve => { timer = setTimeout(resolve, FINISH_TIMEOUT_MS) })
         await Promise.race([engine?.finish(), timeout]).catch(err => warn('The last words may be missing', err))
         clearTimeout(timer)
+        engine?.writeHeld?.()
         settle()
         stop()
     }
 
-    return { connect, begin, retry, finish, stop }
+    return { connect, begin, retry, finish, stop, skip, delay }
 }

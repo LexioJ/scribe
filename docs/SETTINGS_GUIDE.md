@@ -9,17 +9,22 @@ Every change is saved immediately, except for the server address, which has its 
 | Section | What it does |
 |---|---|
 | Ready for recordings? | Checks HTTPS, the Text app, the Whisper model and your own server, and offers the fix where Scribe can do it itself |
-| Preferred speech recognition | What users get unless they choose otherwise: built into the browser, Whisper in the browser, or your own server |
-| Your own server | Address of a WhisperLiveKit server, e.g. `wss://whisper.example.org/asr`. Browsers block `ws://` if Nextcloud uses HTTPS. Nextcloud and the browsers of the users both have to reach it. **Start the server with `--log-level WARNING`:** WhisperLiveKit (0.2.29) otherwise writes everything people say into its log |
+| Preferred speech recognition | What users get unless they choose otherwise: built into the browser, Whisper in the browser, or your own server. As long as nothing is chosen, the browser's own comes first |
+| Your own server | Address of a WhisperLiveKit server, e.g. `wss://whisper.example.org/asr`. Live sound goes to exactly this server, so it should be your own. Browsers block `ws://` if Nextcloud uses HTTPS. Nextcloud and the browsers of the users both have to reach it. **Start the server with `--log-level WARNING`:** WhisperLiveKit (0.2.29) otherwise writes everything people say into its log |
 | Calls in Talk | Shows what is set up for transcripts of calls. Nothing to set here, see [Transcripts of Talk calls](talk-backend.md) |
 | Templates for minutes | Word documents (`.docx`) with placeholders, see below |
 | More accurate text after the recording | Optional speech service, see [speech-server.md](speech-server.md) |
+| AI for texts | Which AI drafts minutes, suggests decisions and tasks during a call or a meeting, and tidies up dictations, see below |
 | Words of your organization | Right spelling of names and technical terms for everyone |
 | Name of this Nextcloud in texts | What users call this Nextcloud |
 | Speaking times | Whether the timeline above a transcript shows how long each person spoke |
 | Consent | Whether users confirm everyone's consent before meetings, captions and transcripts of calls |
 
 The Whisper model (80 MB) is downloaded once from huggingface.co to your Nextcloud. Browsers get it from there.
+
+**Background jobs have to run**, best by [cron](https://docs.nextcloud.com/server/latest/admin_manual/configuration_server/background_jobs_configuration.html), as Nextcloud recommends. They write the more accurate text, ask the AI, and delete what is only kept for a while, such as sound after 7 days. Without them, texts come late or not at all, and nothing is cleaned up.
+
+If your web server or a proxy sends a `Permissions-Policy` or `Feature-Policy` header of its own, it has to allow `microphone` and `display-capture` for your Nextcloud. Otherwise browsers refuse to record.
 
 If the preferred speech recognition is not available, Scribe tries the browser's own, then Whisper, then the server.
 
@@ -30,16 +35,35 @@ Take your letterhead in Word and write placeholders where the text should go. A 
 | Placeholder | Filled by |
 |---|---|
 | `{{Title}}`, `{{Date}}`, `{{Time}}` (start – end), `{{Start}}`, `{{End}}`, `{{Duration}}`, `{{Participants}}`, `{{Transcript}}` | the transcript |
-| `{{Summary}}` | the AI set up in Nextcloud |
-| `{{Decisions}}`, `{{Tasks}}`, `{{Open points}}` | the overview of a call in Talk, if people wrote something down there, otherwise the AI |
-| `{{Notes}}` | the overview of a call in Talk, never the AI. Empty for other recordings, users can write something there |
+| `{{Summary}}` | the AI you have chosen, see below |
+| `{{Decisions}}`, `{{Tasks}}`, `{{Open points}}` | the overview of the meeting or call, if people wrote something down there, otherwise the AI |
+| `{{Notes}}` | the overview of the meeting or call, never the AI. If nothing stands there, users can write something |
 | `{{Next meeting: When does the group meet again?}}` | the AI, following your instruction |
 
 German names work too: Titel, Datum, Uhrzeit, Beginn, Ende, Dauer, Teilnehmende, Transkript, Zusammenfassung, Beschlüsse, Aufgaben, Offene Punkte, Notizen.
 
-If a template has no section for something from the overview of a call, for example for the notes, users see that before they create the document.
+If a template has no section for something from the overview, for example for the notes, users see that before they create the document.
 
 The example templates are in German for users with a German interface and in English for everyone else. They are only offered until you add your own.
+
+### AI for texts
+
+| Choice | What it means |
+|---|---|
+| Off | No text goes to an AI, and users do not see any button for it |
+| AI of this Nextcloud | The default. Uses the task "Free text to text prompt" of another app |
+| Own server or service | Only for Scribe. Any server with the OpenAI interface: address, model and, if needed, a key. **What was said goes to this address**, whether it is in your organization or not |
+
+For the AI of Nextcloud with "OpenAI and LocalAI integration" (other apps may offer the same task):
+
+1. *Administration settings → Assistant* (its name on Nextcloud 35, Scribe links to it), part of that app: add a service and choose a model under **Text generation**. No other ability is needed.
+2. On the same page, "Free text to text prompt" has to be switched on. If there are several services, choose the one for it.
+
+An own server is asked by Nextcloud, not by the browser, so only Nextcloud has to reach it. The key is stored encrypted and never sent to a browser. For [Ollama](https://ollama.com), for example, enter `http://<server>:11434/v1` and the name of the model. “OpenAI interface” is only the name of a common standard, nothing goes to the company OpenAI unless you enter its address. *Save and test* says what is wrong: the key, the model, the address, the certificate, or that nobody answers. Scribe sets no limit for the length of an answer there. Models that think do so as much as the server lets them.
+
+Both ways, Nextcloud answers in the background and starts such tasks about once a minute. It is faster with [workers](https://docs.nextcloud.com/server/latest/admin_manual/ai/overview.html#improve-ai-task-pickup-speed). Workers that keep running only notice a new address, key or model after a restart: until then texts still go to the old server. Scribe deletes request and answer as soon as they were used.
+
+### Which model?
 
 The quality depends on the AI model. In December 2026 we measured 14 open models that organizations can run themselves, with invented meetings, most of them in German. These wrote the best drafts:
 
@@ -51,7 +75,7 @@ The quality depends on the AI model. In December 2026 we measured 14 open models
 | Gemma 4 26B | 18 GB | A little weaker, but much faster |
 | Qwen 4 35B | 37 GB | For a server with 48 GB. Good drafts without thinking, but lower the temperature: `{"reasoning_effort": "none", "temperature": 0.3}`, see below. With its defaults, every tenth German answer had a Chinese word in it, this way none of 39. Scribe marks such words |
 
-Smaller ones, such as Qwen 3.5 9B or gpt-oss 20B, invent more and need clearly more corrections. Very small ones (about 2 billion parameters) miss decisions and invent dates.
+Smaller ones, such as Qwen 3.5 9B or gpt-oss 20B, invent more and need clearly more corrections. Very small ones (about 2 billion parameters) miss decisions and invent dates. For long meetings a larger model is worth it: in one test with a panel discussion of two hours, in which nobody was given a task, Qwen 3.5 9B wrote down 25 tasks and Mistral 5 Nano none.
 
 The app *OpenAI and LocalAI integration* allows 1000 tokens for each answer by default. That is not enough: many current models "think" before they answer, which mostly took them 1500 to 5000 tokens in our tests, and with the default nothing arrived at all. The AI "did not deliver a result" then. Others need up to 1500 tokens for a long conversation, otherwise the end is missing. So in the settings of that app, raise **Max output tokens per request** to 16000. If the model runs in Ollama, also give it room for 32000 tokens (`OLLAMA_CONTEXT_LENGTH`). On graphics cards with less than 24 GB it has 4000 by default, and a request of Scribe alone can take more than that.
 
@@ -64,21 +88,48 @@ Without thinking, answers come much faster. Depending on the model, they were ju
 | Section | What it does |
 |---|---|
 | Transcripts | Language suggested for new recordings, and the folder for transcripts |
-| Own words | Right spelling of names and technical terms, and what Scribe writes instead |
-| Where speech is recognized | Automatic, only on this device, or only on the organization's server. With "Only on this device" there is no more accurate text after a recording either. Only a recording that users import themselves goes to the speech service. Also applies to calls in Talk, whose captions count as the organization's server |
-| Speech recognition in this browser | What is in use, loading a language pack, loading Whisper in advance |
+| Where speech is recognized while you record | Automatic, only on this device, or only on the organization's server, if there is one. With "Only on this device" there is no more accurate text after a recording either. Only a recording that users import themselves goes to the speech service. Also applies to calls in Talk, whose captions count as the organization's server. There, the setting of whoever starts the transcript counts for everyone. The transcript itself is always in the files of the user |
+| … and below it | Whether this browser is ready, or how large the download is that the next recording starts. **Load now** does that beforehand. The 80 MB (Whisper) for meetings in another tab have a button of their own. Under *More about this* they can be removed from the browser |
+| Own words | Names and abbreviations that Scribe often gets wrong, see below |
+
+### The speech recognition built into the browser
+
+It runs on the device only, and the browser loads what it needs once:
+
+| Browser, on a computer | Download |
+|---|---|
+| Chrome | 100 to 150 MB for each language, from Google, without a question |
+| Firefox from version 160 on | 140 MB for English, about 785 MB for all other languages it knows, from Mozilla. Firefox asks first, choose "Continue". Except for English, it is often better than Whisper. Not in the long-term version (ESR). It can be switched off under **Settings > AI controls** |
+| Brave | Up to 700 MB, only for English, from Brave. Brave asks first. Not in private windows. It can be switched on and off under **Settings > Privacy and security > On-device speech recognition**, also if somebody has told Brave not to ask again. In all other languages, recordings use Whisper |
+
+With **Load now** this can be done before the first recording. The browser goes on while you work elsewhere, and the page shows when it is ready. Until then, recordings use Whisper or your organization's server, if one of them is there.
+
+### Own words
+
+What a word does depends on whether Scribe knows how it is spelled wrongly:
+
+| | While recording, in the browser, on your own server and in calls | In the more accurate text |
+|---|---|---|
+| Only the right spelling | Nothing. Only the capitals of words such as "ConnectX" or "GDPR" are corrected | With an own server or service, the word is more likely to be right, because the list is sent along. With the speech recognition of Nextcloud: as while recording |
+| With a wrong spelling | Scribe always replaces it, as a whole word | The same |
+
+So it is best to wait until a word stands wrong in a text, and not to guess. *Correct a word* above a finished transcript enters both at once. The words of your organization work in the same way.
+
+### Your microphone
+
+**On a Mac**, set the microphone mode to "Standard" and not to "Voice Isolation": it is in the menu bar while you record. Such filters are made for calls and can cost words. On Windows, the same goes for "Voice focus" in the Studio Effects, if your computer has them.
 
 ## Stored values
 
-App settings (`occ config:app:get scribe <key>`): `provider` (`webspeech`, `transformers`, `whisperlivekit`), `whisperlivekit_endpoint`, `require_consent` (`true`, `false`).
+App settings (`occ config:app:get scribe <key>`): `provider` (`webspeech`, `transformers`, `whisperlivekit`; not set: the browser's own first, then Whisper, then the server), `whisperlivekit_endpoint`, `require_consent` (`true`, `false`), `speech_source` and `text_source` (`off`, `nextcloud`, `server`).
 
 User settings (`occ user:setting <user> scribe <key>`): `language`, `default_folder`, `transcription_mode` (`auto`, `offline`, `server`).
 
 ## Removing Scribe
 
-Disabling and removing are the same for Scribe until its files are deleted. Both end recordings that still wait for their more accurate text and delete the sound; whoever waits is notified once Scribe is back. Transcripts and minutes belong to the users and stay in their files. An update through the app store ends nothing.
+Disabling and removing are the same for Scribe until its files are deleted. Both end recordings that still wait for their more accurate text and delete the sound, and delete what the AI has not answered yet; whoever waits is notified once Scribe is back. Transcripts and minutes belong to the users and stay in their files. An update through the app store ends nothing.
 
-Settings, the key of the speech server (encrypted), own words, templates and three tables stay, because Scribe may come back. The key alone goes with `occ config:app:delete scribe speech_key`. If Scribe is not to come back, remove the rest after `occ app:remove scribe`:
+Settings, the keys of your own servers (encrypted), own words, templates and three tables stay, because Scribe may come back. The keys alone go with `occ config:app:delete scribe speech_key` and `… text_key`. If Scribe is not to come back, remove the rest after `occ app:remove scribe`:
 
 ```sql
 DROP TABLE oc_scribe_recordings, oc_scribe_call_notes, oc_scribe_call_documents;

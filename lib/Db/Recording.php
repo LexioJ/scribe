@@ -8,7 +8,7 @@ use OCP\DB\Types;
 /**
  * Sound kept for a short time to write a more accurate transcript.
  *
- * recording → waiting → running → ready → (deleted)
+ * recording → waiting → running → ready → applying → (deleted)
  *                 ↖ retry ↙  ↘ failed
  *
  * @method string getUserId()
@@ -33,6 +33,8 @@ class Recording extends Entity {
     public const RUNNING = 'running';
     /** The new text exists, but the transcript is still open somewhere */
     public const READY = 'ready';
+    /** Somebody is putting it into the transcript right now */
+    public const APPLYING = 'applying';
     public const FAILED = 'failed';
 
     protected string $userId = '';

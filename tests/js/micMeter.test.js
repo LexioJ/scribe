@@ -60,3 +60,14 @@ describe('how well the microphone hears somebody', () => {
         expect([toShare(-100), toShare(-60), toShare(-30), toShare(0)]).toEqual([0, 0, 0.5, 1])
     })
 })
+
+it('says nothing any more without fresh sound, and begins anew afterwards', () => {
+    const { loudness, verdict, hear } = useMicMeter(ref(true))
+    const speak = (from) => { for (let i = 0; i < 100; i++) hear(10 ** ((i % 10 < 7 ? -24 : -65) / 20), 0.2, from + i * 50) }
+    speak(0)
+    expect(verdict.value).toBe('good')
+    hear(null, 0, 5000)
+    expect([loudness.value, verdict.value]).toEqual([0, null])
+    speak(6000)
+    expect(verdict.value).toBe('good')
+})

@@ -12,6 +12,8 @@ vi.mock('@nextcloud/axios', () => ({ default: { get: async () => {
     return { data: { ocs: { data: people } } }
 } } }))
 const ai = vi.hoisted(() => ({ run: null }))
+const server = vi.hoisted(() => ({}))
+vi.mock('../../src/composables/useTranscriptFiles.js', () => ({ useTranscriptFiles: () => ({ look: async () => ({ path: 'Scribe/x.md', content: server.read() }) }) }))
 vi.mock('../../src/composables/useAiTask.js', () => ({ runTextTask: (...args) => ai.run(...args) }))
 vi.mock('@nextcloud/vue', async () => {
     const { h } = await import('vue')
@@ -58,6 +60,7 @@ beforeEach(() => {
     loadMs = 100
     slow.names = 0
     isStorageFull = false
+    server.read = () => isStorageFull ? '' : documentNow.getText()
     spoken = ''
     send = vi.fn(async () => ({ ok: true }))
     vi.stubGlobal('fetch', send)
@@ -158,10 +161,9 @@ it('can be corrected and removed, and then go into the chat like that', async ()
     open()
     press('Change: zwei Angebote einholen')
     await pass(100)
-    root.querySelector('.person-field__button').click()
+    root.querySelector('.person-field input').click()
     await pass(0)
-    expect(root.querySelector('.person-form ul').textContent).toContain('Ben Wolf')
-    root.querySelector('.person-field__button').click()
+    expect(root.querySelector('.person-field [role=listbox]').textContent).toContain('Ben Wolf')
     const field = root.querySelector('textarea')
     field.value = 'drei Angebote einholen'
     field.dispatchEvent(new Event('input'))
@@ -278,7 +280,7 @@ it('tell if a correction could not be stored', async () => {
         root.querySelector('textarea').value = words
         root.querySelector('textarea').dispatchEvent(new Event('input'))
         root.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
-        await pass(3000)
+        await pass(6000)
         inDocument = readNotes(documentNow)
     }
     isStorageFull = true

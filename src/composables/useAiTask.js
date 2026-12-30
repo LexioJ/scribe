@@ -1,14 +1,18 @@
 import { getRequestToken } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
-import { generateOcsUrl } from '@nextcloud/router'
+import { generateOcsUrl, generateUrl } from '@nextcloud/router'
 import { warn } from '../utils/logger.js'
+import { isUpdating } from '../utils/updates.js'
 
 const POLL_MS = 3000
+/** An update of Nextcloud, or a short maintenance */
+const PATIENCE_MS = 120_000
 const FINAL = ['STATUS_SUCCESSFUL', 'STATUS_FAILED', 'STATUS_CANCELLED']
 const url = (path) => generateOcsUrl(`/taskprocessing/${path}`)
 
 /**
- * Let the AI that is set up in Nextcloud answer a text prompt.
+ * Let the AI answer a text prompt. Which one it is, the administrators have chosen, see TextService. The only way to it:
+ * whatever asks an AI goes through here, so that every task is deleted.
  *
  * Nextcloud runs such tasks in the background, about once a minute, so this
  * can take a while.
@@ -19,15 +23,15 @@ const url = (path) => generateOcsUrl(`/taskprocessing/${path}`)
  */
 export async function runTextTask(input, { signal }) {
     // Without the signal: the server may have the task already, and only its answer tells which one has to be deleted
-    const { data } = await axios.post(url('schedule'), { input: { input }, type: 'core:text2text', appId: 'scribe' })
-    let { task } = data.ocs.data
+    const { data } = await patiently(() => axios.post(generateUrl('/apps/scribe/api/ai-tasks'), { input }), signal)
+    let task = { id: data.id }
     // Nobody waits for the answer once the page is closed
     const leave = () => remove(task)
     window.addEventListener('pagehide', leave)
     try {
         while (!FINAL.includes(task.status)) {
             await wait(POLL_MS, signal)
-            task = (await axios.get(url(`task/${task.id}`), { signal })).data.ocs.data.task
+            task = (await patiently(() => axios.get(url(`task/${task.id}`), { signal }), signal)).data.ocs.data.task
         }
     } finally {
         window.removeEventListener('pagehide', leave)
@@ -36,6 +40,18 @@ export async function runTextTask(input, { signal }) {
     const output = task.output?.output?.trim()
     if (task.status !== 'STATUS_SUCCESSFUL' || !output) throw new Error(`AI task ended with ${task.status}`)
     return output
+}
+
+/** While Nextcloud is being updated, it has done nothing. So the same request can be sent again. */
+async function patiently(ask, signal) {
+    for (const end = Date.now() + PATIENCE_MS; ;) {
+        try {
+            return await ask()
+        } catch (err) {
+            if (!isUpdating(err) || Date.now() > end) throw err
+        }
+        await wait(POLL_MS, signal)
+    }
 }
 
 /**

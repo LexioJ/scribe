@@ -26,6 +26,10 @@ describe('names for mixed sound', () => {
         expect(short(assignWords(words('Eins ist da. Zwei ist da.'), () => 'anna'))).toEqual(['anna: Eins ist da. Zwei ist da.'])
     })
 
+    it('puts a number together that two windows have cut', () => {
+        expect(short(assignWords(words('Das kostet 48 .000 Euro per E -Mail. Um 9 .30 Uhr.'), () => 'anna'))).toEqual(['anna: Das kostet 48.000 Euro per E-Mail. Um 9.30 Uhr.'])
+    })
+
     it('does not take a date for the end of a sentence', () => {
         const pieces = assignWords(words('Start ist am 1. März nächsten Jahres.'), floor([0, 'anna'], [4, 'ben']))
         expect(short(pieces)).toEqual(['anna: Start ist am 1. März nächsten Jahres.'])

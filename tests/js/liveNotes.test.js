@@ -58,7 +58,8 @@ describe('without an AI', () => {
         say('@Miriam Kaya', 740, 'Uns fehlen zwei Angebote. Die hole ich bis Mittwoch ein.')
         say('Jonas Wolf', 750, 'Gut.')
         expect(live.latest('task')).toEqual({ kind: 'task', text: 'Die hole ich bis Mittwoch ein.', person: 'Miriam Kaya', at: 740 })
-        expect(live.latest('decision')).toEqual({ kind: 'decision', text: 'Die hole ich bis Mittwoch ein.', person: '', at: 740 })
+        // Nothing sounds as if it was decided
+        expect(live.latest('decision')).toEqual({ kind: 'decision', text: '', person: '', at: 740 })
     })
 
     it('takes what somebody has just said, although its text is not finished yet', async () => {
@@ -74,7 +75,7 @@ describe('without an AI', () => {
         expect(live.latest('task')).toEqual({ kind: 'task', text: 'Die hole ich bis Mittwoch ein', person: 'Miriam Kaya', at: 750 })
         expect(live.readWords().at(-1)).toEqual(running[2])
         running = [running[0]]
-        expect(live.latest('task')).toMatchObject({ text: 'Uns fehlen zwei Angebote.', at: 740 })
+        expect(live.latest('task')).toMatchObject({ text: '', at: 740 })
         // Somebody presses the button in the middle of a sentence
         running = [{ name: 'Anna', text: 'Dann holen wir zuerst die', start: 752, end: 754, isOver: false }]
         expect(live.latest('task').text).toBe('Dann holen wir zuerst die')
@@ -114,10 +115,12 @@ describe('without an AI', () => {
         say('@Miriam Kaya', 740, 'Uns fehlen zwei Angebote.')
         running = [{ name: 'Jonas Wolf', text: 'Und wer kümmert sich um', start: 750, end: 752, isOver: false }]
         expect(live.isSettled()).toBe(true)
-        expect(live.latest('task').text).toBe('Uns fehlen zwei Angebote.')
+        expect(live.latest('point').text).toBe('Uns fehlen zwei Angebote.')
+        expect(live.latest('task').text).toBe('')
         await pass(1000)
         live.tick()
-        expect(live.latest('task').text).toBe('Uns fehlen zwei Angebote.')
+        expect(live.latest('point').text).toBe('Uns fehlen zwei Angebote.')
+        expect(live.latest('task').text).toBe('')
         await pass(2000)
         live.tick()
         expect(live.isSettled()).toBe(false)
@@ -135,7 +138,7 @@ describe('without an AI', () => {
         running = [{ name: 'Miriam Kaya', text: 'und wer macht die Fotos', start: 753, end: 756, isOver: true }]
         expect(live.latest('question')).toMatchObject({ text: 'Wer macht die Fotos?', at: 753 })
         running = [{ name: 'Miriam Kaya', text: 'das ist so weit fertig', start: 900, end: 903, isOver: true }]
-        expect(live.latest('question').text).toBe('das ist so weit fertig')
+        expect(live.latest('question').text).toBe('')
     })
 
     it('takes what sounds like a task or a decision, although somebody else speaks already', async () => {
@@ -1070,6 +1073,23 @@ describe('several people work on it', () => {
         live.refresh()
         await reply('### 1 Decisions\nStart im März [00:00:00]\n### 3 Key points\nBudget reicht [00:00:00]')
         expect(live.suggestions.value).toEqual([])
+    })
+
+    it('brings back what was dismissed by mistake, for everybody and in its place', async () => {
+        const all = texts(ben.suggestions)
+        const [first, second] = ben.suggestions.value
+        await together(() => ben.dismiss(first))
+        expect(texts(live.suggestions)).toEqual(all.slice(1))
+        await together(() => ben.undismiss(first))
+        expect([texts(live.suggestions), texts(ben.suggestions)]).toEqual([all, all])
+        // Several at once
+        await together(() => live.dismiss(...live.suggestions.value))
+        await together(() => live.undismiss(first, second))
+        expect(texts(ben.suggestions)).toEqual(all)
+        // Not if somebody has accepted it meanwhile
+        await together(() => live.accept(live.suggestions.value[0]))
+        await together(() => ben.undismiss(first))
+        expect(texts(ben.suggestions)).toEqual(all.slice(1))
     })
 
     it('writes down a suggestion once, however many people accept it', async () => {

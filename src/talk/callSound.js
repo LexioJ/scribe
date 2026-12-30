@@ -1,3 +1,5 @@
+import { keepRunning } from '../utils/keepRunning.js'
+
 /**
  * Everybody in the call as one sound. People come and go, so look again every
  * second.
@@ -24,6 +26,7 @@ export function mixSound(getTracks) {
         }
     }
 
+    const stopKeeping = keepRunning(context)
     context.resume()
     update(getTracks())
     const timer = setInterval(() => update(getTracks()), 1000)
@@ -32,6 +35,7 @@ export function mixSound(getTracks) {
         stream: mix.stream,
         stop() {
             clearInterval(timer)
+            stopKeeping()
             update([])
             context.close()
         },

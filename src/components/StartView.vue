@@ -4,7 +4,13 @@
         <p class="start__privacy">
             {{ improves
                 ? t('scribe', 'For the live text, your voice stays on this device or on your organization\'s server. Afterwards, the speech service chosen by your administration writes a more accurate text.')
-                : t('scribe', 'Your voice stays on this device or on your organization\'s server.') }}
+                : t('scribe', 'While you record, your voice stays on this device or on your organization\'s server.') }}
+        </p>
+
+        <!-- There from the beginning, so nothing moves when the pack has come -->
+        <p v-if="isPackAwaited" class="start__pack" role="status">
+            <InfoIcon :size="20" />
+            {{ packText(pack?.state) }}
         </p>
 
         <div class="start__cards">
@@ -49,8 +55,30 @@
                 </select>
             </label>
         </div>
-        <p v-if="choice.source !== 'microphone'" class="start__hint">
-            {{ t('scribe', 'Your browser will ask what to share. Choose the tab and turn on "Share tab audio".') }}
+        <!-- Both lie in the same place, so nothing moves when it turns out that it does not work -->
+        <div v-if="choice.source !== 'microphone'" class="start__sharing">
+            <p class="start__hint" :class="{ 'start__hint--away': obstacle }">
+                {{ t('scribe', 'Your browser will ask what to share. Choose the tab and turn on "Share with tab audio".') }}
+                <template v-if="computer">
+                    {{ isGoogleChrome() ? t('scribe', 'Is the meeting in an app on your computer? Then choose "Entire Screen" and turn on "Share with system audio". Scribe then hears everything your computer plays, also other programs.') : t('scribe', 'Is the meeting in an app on your computer? Then share the whole screen together with the sound of the computer, if your browser offers that. Scribe then hears everything your computer plays, also other programs.') }}
+                    <template v-if="computer === 'macOS'">{{ t('scribe', 'The first time, macOS may ask for a permission.') }}</template>
+                </template>
+                <template v-else>{{ t('scribe', 'Is the meeting in an app on your computer, for example Teams? Then open it in the browser, or choose the microphone and let it listen to the loudspeakers.') }}</template>
+            </p>
+            <!-- Always there: a screen reader only reads what changes in it -->
+            <div class="start__obstacle" :class="{ 'start__hint--away': !obstacle }" role="status">
+                <div v-if="obstacle" ref="obstacleHint" class="start__reason" role="group" :aria-label="obstacleText" tabindex="-1">
+                    <InfoIcon :size="20" />
+                    <span>
+                        {{ obstacleText }}
+                        <a v-if="obstacleLink" :href="obstacleLink.url">{{ obstacleLink.label }}</a>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <p v-if="!canShareTab" class="start__hint">
+            {{ t('scribe', 'This browser cannot share the sound of a video call. Chrome can, or let the microphone listen to the loudspeakers.') }}
         </p>
 
         <p v-if="canImport" class="start__import">
@@ -64,14 +92,21 @@
 </template>
 
 <script setup>
-import { computed, reactive, watch } from 'vue'
+import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
+import { generateUrl } from '@nextcloud/router'
 import { NcButton } from '@nextcloud/vue'
 import AccountGroupIcon from 'vue-material-design-icons/AccountGroupOutline.vue'
 import CaptionIcon from 'vue-material-design-icons/ClosedCaptionOutline.vue'
 import UploadIcon from 'vue-material-design-icons/FileUploadOutline.vue'
+import InfoIcon from 'vue-material-design-icons/InformationOutline.vue'
 import MicrophoneIcon from 'vue-material-design-icons/MicrophoneOutline.vue'
 import { Purpose, purposeLabel } from '../utils/purposes.js'
+import { canShareSound, computerSoundOn, isGoogleChrome } from '../utils/computerSound.js'
+import { findObstacle, refusesServer } from '../utils/engineObstacle.js'
+import { isAdmin, packText } from '../utils/engineProblem.js'
+import { focusOn } from '../utils/focus.js'
+import { pack } from '../utils/languagePack.js'
 import { LANGUAGE_CODES, languageName } from '../utils/languages.js'
 import { readStartChoice, rememberStartChoice, soundToKeep } from '../utils/startChoice.js'
 
@@ -83,7 +118,11 @@ defineProps({
 })
 const emit = defineEmits(['start', 'import'])
 
-const canShareTab = typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+const canShareTab = canShareSound()
+
+/** Where the browser can share the sound of the whole computer */
+const computer = ref(null)
+computerSoundOn().then((system) => { computer.value = system })
 
 const cards = computed(() => [
     {
@@ -103,7 +142,7 @@ const cards = computed(() => [
         purpose: Purpose.CAPTIONS,
         icon: CaptionIcon,
         name: purposeLabel(Purpose.CAPTIONS),
-        text: t('scribe', 'Large text for people who are hard of hearing. Only what you keep is saved.'),
+        text: t('scribe', 'Large text for people who are hard of hearing. Only text you keep is saved.'),
     },
 ])
 
@@ -115,9 +154,64 @@ const choice = reactive(readStartChoice())
 if (!canShareTab) choice.source = 'microphone'
 watch(choice, () => rememberStartChoice(choice))
 
-function start(purpose) {
+/** Somebody did not want to wait for the language pack, and the browser goes on loading it */
+const isPackAwaited = pack.value?.isAwaited === true
+
+/**
+ * Why nothing can recognize the sound of a tab, and whether the microphone works. Asked right away and not only when somebody
+ * chooses a tab, so that it is known by then.
+ */
+const problems = shallowRef({ tab: null, microphone: null })
+let latest = 0
+async function lookForObstacles() {
+    const own = ++latest
+    const [tab, microphone] = await Promise.all(['tab', 'microphone'].map(source => findObstacle({ source, language: choice.language })))
+    if (own === latest) problems.value = { tab, microphone }
+}
+if (canShareTab) watch(() => choice.language, lookForObstacles, { immediate: true })
+/** A recording without any text needs no speech recognition. But a dictation and reading along always have one, whatever is chosen. */
+const needsText = ref(false)
+watch(choice, () => { needsText.value = false })
+const obstacle = computed(() => choice.source !== 'microphone' && (choice.keep !== 'audio' || needsText.value) ? problems.value.tab : null)
+
+const obstacleText = computed(() => {
+    const reason = obstacle.value === 'no-server' ? t('scribe', 'You only allow a server for speech recognition, but there is none.')
+        : refusesServer() ? t('scribe', 'For a tab or a video call, this device needs the speech recognition Whisper, or you allow the server.')
+        : isAdmin() ? t('scribe', 'A tab or a video call needs the speech recognition Whisper, and you have not loaded it yet.')
+        : t('scribe', 'A tab or a video call needs the speech recognition Whisper, and your administration has to load it first.')
+    if (problems.value.microphone) return reason
+    return `${reason} ${choice.source === 'both' ? t('scribe', 'Until then, Scribe only hears your microphone.') : t('scribe', 'Until then, choose the microphone.')}`
+})
+const obstacleLink = computed(() => {
+    if (obstacle.value === 'no-server' || refusesServer()) return { url: generateUrl('/settings/user/scribe'), label: t('scribe', 'Open your settings') }
+    return isAdmin() ? { url: generateUrl('/settings/admin/scribe'), label: t('scribe', 'Open the administration settings') } : null
+})
+
+const obstacleHint = ref(null)
+let isLooking = false
+async function start(purpose) {
+    if (isLooking) return
     const keep = soundToKeep(purpose, choice.keep)
-    emit('start', { purpose, ...choice, keep })
+    const options = { purpose, ...choice, keep }
+    if (choice.source !== 'microphone' && keep !== 'audio' && problems.value.tab) {
+        const wasSaid = !!obstacle.value
+        // Somebody may have loaded Whisper meanwhile
+        isLooking = true
+        await lookForObstacles().finally(() => { isLooking = false })
+        if (problems.value.tab) {
+            // The browser would ask what to share, in front of all others in the meeting, and then nothing would work
+            const goesOn = options.source === 'both' && !problems.value.microphone
+            if (!goesOn || !wasSaid) {
+                needsText.value = true
+                await nextTick()
+                focusOn(obstacleHint.value)
+                // In a small window it stands further down. With the mouse, focusOn() does not scroll, and the click would seem to do nothing.
+                return obstacleHint.value?.scrollIntoView?.({ block: 'nearest' })
+            }
+            Object.assign(options, { source: 'microphone', lacksCall: true })
+        }
+    }
+    emit('start', options)
 }
 </script>
 
@@ -136,6 +230,34 @@ function start(purpose) {
 .start__privacy,
 .start__hint {
     color: var(--color-text-maxcontrast);
+}
+.start__pack {
+    display: flex;
+    align-items: start;
+    gap: 8px;
+    min-height: 3em;
+}
+.start__sharing {
+    display: grid;
+    margin-top: 12px; /* room for the frame of the focus */
+}
+.start__sharing > * {
+    grid-area: 1 / 1;
+}
+.start__hint--away {
+    visibility: hidden;
+}
+.start__reason {
+    display: flex;
+    gap: 8px;
+    border-radius: var(--border-radius-element, 8px);
+}
+.start__reason:focus-visible {
+    outline: 2px solid var(--color-main-text);
+    outline-offset: 4px;
+}
+.start__reason a {
+    text-decoration: underline;
 }
 .start__cards {
     display: grid;
@@ -157,7 +279,7 @@ function start(purpose) {
     border: 2px solid var(--color-border-maxcontrast);
     border-radius: var(--border-radius-container, 12px);
 }
-.card:hover {
+.start .start__cards .card:is(:hover, :focus, :active) {
     border-color: var(--color-primary-element);
     background: var(--color-primary-element-light);
     color: var(--color-primary-element-light-text);
@@ -189,7 +311,9 @@ function start(purpose) {
     background: var(--color-primary-element);
     border-color: var(--color-primary-element);
 }
-.card--main:hover {
+/* Nextcloud gives every button other colors while it has the focus. While it is pressed, with a rule so strong that all three
+   cards turned white, or black in dark mode: therefore the long names. */
+.start .start__cards .card--main:is(:hover, :focus, :active) {
     color: var(--color-primary-element-text);
     background: var(--color-primary-element-hover);
 }

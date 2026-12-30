@@ -9,6 +9,10 @@
 				<p>{{ t('scribe', 'The recording is being transferred. Please keep this page open.') }}</p>
 			</div>
 			<template v-else>
+				<!-- At the top, and from the first moment: below, it would be out of sight in a small window, while the button is not -->
+				<NcNoteCard v-if="isException" :id="`${id}-exception`" type="info" class="import__exception">
+					{{ t('scribe', 'This is an exception to your setting “{setting}”: the recording goes to the speech recognition chosen by your administration.', { setting: t('scribe', 'Only on this device') }, undefined, { escape: false, sanitize: false }) }}
+				</NcNoteCard>
 				<fieldset>
 					<legend>{{ t('scribe', 'Which recording?') }}</legend>
 					<p v-if="source" class="import__name">
@@ -44,20 +48,21 @@
 				</label>
 				<NcNoteCard v-if="problem" type="error">{{ problem }}</NcNoteCard>
 				<p class="import__privacy">
-					{{ t('scribe', 'The speech recognition chosen by your administration processes a copy, which is deleted afterwards. Your recording stays as it is.') }}
+					{{ t('scribe', 'Scribe sends a copy to the speech recognition chosen by your administration and then deletes its own. Your recording stays as it is.') }}
 				</p>
 			</template>
 		</div>
 		<template #actions>
 			<NcButton v-if="isWorking" @click="close">{{ t('scribe', 'Cancel') }}</NcButton>
-			<NcButton v-else variant="primary" :disabled="!source" @click="start">{{ t('scribe', 'Turn into text') }}</NcButton>
+			<NcButton v-else variant="primary" :disabled="!source" :aria-describedby="isException ? `${id}-exception` : undefined" @click="start">{{ t('scribe', 'Turn into text') }}</NcButton>
 		</template>
 	</NcDialog>
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref, useId } from 'vue'
 import { getFilePickerBuilder } from '@nextcloud/dialogs'
+import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcCheckboxRadioSwitch, NcDialog, NcNoteCard, NcProgressBar } from '@nextcloud/vue'
 import FolderIcon from 'vue-material-design-icons/FolderOutline.vue'
@@ -73,6 +78,9 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'done'])
 
+const id = useId()
+/** Whoever wants speech recognized only on this device has to know that this recording goes to a server, see improvesLive() */
+const isException = loadState('scribe', 'config', {}).transcriptionMode === 'offline'
 const input = ref(null)
 const source = ref(null)
 const kind = ref('meeting')
@@ -150,6 +158,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', warnBeforeLeavi
 	display: grid;
 	gap: 16px;
 	padding: 0 4px 12px;
+}
+.import .import__exception {
+	margin: 0;
 }
 .import fieldset {
 	margin: 0;

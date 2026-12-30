@@ -11,6 +11,30 @@ export const kindTitle = (kind) => ({
     point: t('scribe', 'Notes'),
 }[kind])
 
+/**
+ * The same headings as they stand in documents. Whoever reads one may have another language than whoever wrote it, and t()
+ * only knows the first one. The first of each is written today, the others by earlier versions, so none may be removed.
+ */
+export const WRITTEN = {
+    en: { overview: ['Overview'], decision: ['Decisions'], task: ['Tasks'], question: ['Open questions'], point: ['Notes', 'Key points'] },
+    de: { overview: ['Überblick'], decision: ['Beschlüsse'], task: ['Aufgaben'], question: ['Offene Fragen'], point: ['Notizen', 'Kernpunkte'] },
+}
+
+/** @param {'overview'|'decision'|'task'|'question'|'point'} id @returns {boolean} whether this is its heading, in any language */
+export const isHeadingOf = (id, text) => Object.values(WRITTEN).some(titles => titles[id].includes(text.trim()))
+/** @returns {string|undefined} the kind of notes below this heading */
+export const kindOfHeading = (text) => KINDS.find(kind => isHeadingOf(kind, text))
+
+/**
+ * A heading for a document, in the language of those that stand there already. Without any, in that of the user.
+ *
+ * @param {string[]} others headings of the overview
+ */
+export function headingFor(id, others = []) {
+    const titles = Object.values(WRITTEN).find(all => others.some(text => Object.values(all).flat().includes(text.trim())))
+    return titles?.[id][0] ?? (id === 'overview' ? t('scribe', 'Overview') : kindTitle(id))
+}
+
 /** Name of a single note, for its input field and the buttons */
 export const kindName = (kind) => ({
     decision: t('scribe', 'Decision'),

@@ -24,22 +24,32 @@ const FIRST_ID = 7
 const idOf = name => stored.get(name).id ??= FIRST_ID + [...stored.keys()].indexOf(name)
 let refuses = () => false
 let app, session, text, handlers
+let isOccupied = () => false
 const pass = ms => vi.advanceTimersByTimeAsync(ms)
 const nameOf = url => decodeURIComponent(url.split('/').pop())
 const fail = status => Object.assign(new Error(`${status}`), { response: { status } })
 
 /** What Text does: 'works', 'refused' (says "loaded" without an editor), 'never' answers, 'offline' stores nothing, 'fails' says so */
+let nextcloud = 35
 function installText(kind) {
-    text = { kind, tiptap: null, saves: 0 }
+    text = { kind, tiptap: null, hidden: null, saves: 0 }
     window.OCA = { Text: { createEditor: async ({ el, onLoaded }) => {
-        if (text.kind === 'never') return { destroy() {} }
+        const isOld = nextcloud < 35
+        // Up to 34 there is an editor from the beginning, but not on the page. TipTap throws if it has no view at all.
+        const hidden = text.hidden = isOld ? createFakeTiptap() : null
+        if (nextcloud === 34) hidden.view.dom = document.createElement('div')
+        if (nextcloud === 33) Object.defineProperty(hidden.view, 'dom', { configurable: true, get() { throw new Error('The editor view is not available') } })
+        const old = isOld ? { vm: { $children: [{ editor: hidden, $children: [] }] }, onLoaded: (tell) => { if (text.kind !== 'never') setTimeout(tell) } } : {}
+        if (text.kind === 'never') return { ...old, destroy() {} }
         if (text.kind !== 'refused') {
-            text.tiptap = createFakeTiptap()
+            text.tiptap = hidden ?? createFakeTiptap()
             el.innerHTML = '<div class="ProseMirror"></div>'
-            el.firstChild.editor = text.tiptap
+            if (isOld) Object.defineProperty(hidden.view, 'dom', { configurable: true, value: el.firstChild })
+            else el.firstChild.editor = text.tiptap
         }
-        setTimeout(onLoaded)
+        if (!isOld) setTimeout(onLoaded)
         return {
+            ...old,
             save: async () => {
                 text.saves++
                 if (text.kind === 'fails') throw new Error('Request failed with status code 500')
@@ -53,7 +63,7 @@ function installText(kind) {
 
 function mount(options = {}) {
     const files = useTranscriptFiles({ userId: 'anna', folder: 'Scribe' })
-    app = createApp({ setup() { session = useSession({ user: { uid: 'anna', displayName: 'Anna' }, files, ...options }); return () => null } })
+    app = createApp({ setup() { session = useSession({ user: { uid: 'anna', displayName: 'Anna' }, files, isOccupied: what => isOccupied(what), ...options }); return () => null } })
     app.mount(document.createElement('div'))
 }
 async function start(options = {}) {
@@ -78,7 +88,7 @@ beforeEach(() => {
     vi.useFakeTimers({ now: new Date('2026-12-28T10:00:00') })
     stored.clear()
     refuses = () => false
-    server.upload = { stop: vi.fn(), finish: vi.fn(async () => true), cancel: vi.fn(), pause() {}, resume() {} }
+    server.upload = { stop: vi.fn(), finish: vi.fn(async () => true), cancel: vi.fn(), hasEndedEarly: () => false, pause() {}, resume() {} }
     server.dav = async ({ method, url, headers }) => {
         const file = stored.get(nameOf(url))
         if (method === 'MKCOL') return {}
@@ -111,7 +121,7 @@ beforeEach(() => {
     fake.segments = []
     fake.engine = {
         connect: vi.fn(async (own) => { handlers = own }), finish: vi.fn(async () => true), disconnect() {}, pause() {}, resume() {}, sendAudio() {},
-        activeProvider: ref('webspeech'), connectionState: ref('connected'), connectStep: ref('ready'), transcriptionLag: ref(0),
+        activeProvider: ref('webspeech'), connectionState: ref('connected'), hasStopped: ref(false), connectStep: ref('ready'), transcriptionLag: ref(0),
         getProviderInfo: () => ({ supportsDiarization: false }),
     }
     fake.capture = {
@@ -125,7 +135,15 @@ afterEach(() => {
     delete window.OCA
 })
 
-describe('a document that does not open', () => {
+// 33 stands for a Text whose editor has no view until it is shown
+describe.each([35, 34, 33])('a document that does not open (Nextcloud %i)', (version) => {
+    beforeEach(() => { nextcloud = version })
+    afterEach(() => {
+        // Whatever is written there, nobody would ever see
+        if (text.kind === 'refused' && text.hidden) expect(text.hidden.getText().trim()).toBe('')
+        nextcloud = 35
+    })
+
     it.each([['refused', 11_000], ['never', 46_000]])('does not cost a word: Text %s', async (kind, ms) => {
         installText(kind)
         mount()
@@ -256,7 +274,10 @@ describe('a document that does not open', () => {
     })
 })
 
-describe('a document that Text has opened', () => {
+describe.each([35, 34])('a document that Text has opened (Nextcloud %i)', (version) => {
+    beforeEach(() => { nextcloud = version })
+    afterEach(() => { nextcloud = 35 })
+
     it('is only looked at', async () => {
         installText('works')
         mount()
@@ -870,7 +891,8 @@ describe('while somebody waits, something else happens', () => {
             slowly(...waits)
             const both = [session.rename('Budget'), session.rename('Budget 2027')]
             await pass(20_000)
-            expect([await Promise.all(both), [...stored.keys()], titleOf('Budget 2027.md'), session.title.value]).toEqual([[true, true], ['Budget 2027.md'], 'Budget 2027', 'Budget 2027'])
+            // Only the last one counts
+            expect([await Promise.all(both), [...stored.keys()], titleOf('Budget 2027.md'), session.title.value]).toEqual([[false, true], ['Budget 2027.md'], 'Budget 2027', 'Budget 2027'])
         })
         it('another title, and "New"', async () => {
             slowly(1000, 1000, 1000)
@@ -924,6 +946,242 @@ describe('while somebody waits, something else happens', () => {
             expect([await renamed, await closed]).toEqual(['told', true])
         })
     })
+    describe('a new title, and from there into the text to type on', () => {
+        let place, opens, lost, moves
+        const focused = () => document.activeElement
+        const attached = []
+        const inPage = (tag) => { const element = document.body.appendChild(document.createElement(tag)); attached.push(element); return element }
+        /** One key after the other, wherever the focus is */
+        async function type(words, ms = 110) {
+            for (const letter of words) {
+                if (focused().closest('.ProseMirror')) text.tiptap.view.dispatch(text.tiptap.state.tr.insertText(letter, text.tiptap.state.selection.from))
+                else lost += letter
+                await pass(ms)
+            }
+        }
+        const goThere = () => { place.firstChild.focus(); text.tiptap.commands.setTextSelection(text.tiptap.state.doc.content.size - 3) }
+        const goAway = () => { const button = inPage('button'); button.focus() }
+        /** What the page asks before it is left, see warnBeforeLeaving() in App.vue */
+        const asks = () => session.isBusy.value || session.isTextUnsaved.value || session.soundsUnderWay.value > 0 || session.isTitleComing.value
+        const heading = () => text.tiptap.getText().split('\n')[0]
+        beforeEach(async () => {
+            lost = ''
+            await openExisting()
+            const own = window.OCA.Text.createEditor
+            opens = 0
+            window.OCA.Text.createEditor = async (options) => {
+                const editor = await own(options)
+                opens++
+                place = options.el
+                document.body.append(place)
+                place.firstChild.tabIndex = 0
+                return editor
+            }
+            await settle(session.close())
+            session.open({ fileId: 7, title: 'Alt', path: 'Scribe/Alt.md' }, element())
+            await pass(200)
+            moveFiles()
+            const dav = server.dav
+            moves = []
+            server.dav = (options) => { if (options.method === 'MOVE') moves.push(nameOf(options.headers.Destination)); return dav(options) }
+        })
+        afterEach(() => { place.remove(); attached.splice(0).forEach(element => element.remove()) })
+
+        it('40 words: all there, and the document was not closed once', async () => {
+            const renamed = session.rename('Budget')
+            goThere()
+            const words = Array.from({ length: 40 }, (_, i) => ` w${i}`).join('')
+            await type(words)
+            await pass(60_000) // thinking, or in another program
+            await type(' Ende')
+            expect([opens, lost, [...stored.keys()], session.title.value, heading()]).toEqual([1, '', ['Alt.md'], 'Budget', 'Budget'])
+            expect(text.tiptap.getText()).toContain(`${words} Ende`)
+            expect([session.isWaitingForUser.value, asks()]).toEqual([true, true])
+            goAway()
+            await pass(5000)
+            expect([await renamed, moves, session.isWaitingForUser.value, asks()]).toEqual([true, ['Budget.md'], false, false])
+            expect(stored.get('Budget.md').content).toContain(`${words} Ende`)
+        })
+        it.each([['a click on an empty place', () => focused().blur()], ['a button', goAway], ['the frame of Text around the text', () => { place.tabIndex = -1; place.focus() }]])('then %s: the file gets its title', async (name, leave) => {
+            session.rename('Budget')
+            goThere()
+            await type(' eins')
+            await pass(5000)
+            expect(moves).toEqual([])
+            leave()
+            await pass(5000)
+            expect([[...stored.keys()], stored.get('Budget.md').content.includes(' eins')]).toEqual([['Budget.md'], true])
+        })
+        it('a menu of the editor belongs to the text, although it stands elsewhere on the page', async () => {
+            const content = inPage('div')
+            content.id = 'content-vue'
+            const popper = inPage('div')
+            popper.className = 'v-popper__popper'
+            const entry = popper.appendChild(document.createElement('button'))
+            session.rename('Budget')
+            goThere()
+            entry.focus()
+            await pass(5000)
+            expect(moves).toEqual([])
+            content.appendChild(document.createElement('button')).focus()
+            entry.focus() // now it is one of ours
+            await pass(5000)
+            expect(moves).toEqual(['Budget.md'])
+        })
+        it('somebody comes back into the text while it is being stored: it is not closed under them', async () => {
+            session.rename('Budget')
+            slowly(1000)
+            await pass(300)
+            goThere()
+            await type(' eins zwei')
+            await pass(3000)
+            expect([opens, lost, moves]).toEqual([1, '', []])
+            goAway()
+            await pass(5000)
+            expect([moves, stored.get('Budget.md').content.includes('eins zwei')]).toEqual([['Budget.md'], true])
+        })
+        it('what others change does not keep it waiting', async () => {
+            session.rename('Budget')
+            const typing = setInterval(() => text.tiptap.type('', 'und '), 100)
+            await pass(5000)
+            clearInterval(typing)
+            expect(moves).toEqual(['Budget.md'])
+        })
+        it('several titles: only the last one counts, and no file "(2)"', async () => {
+            const all = ['Budget', 'Budget 2', 'Budget 2027'].map((title) => { const renamed = session.rename(title); goThere(); return renamed })
+            await type(' eins')
+            goAway()
+            await pass(10_000)
+            expect([await Promise.all(all), moves, session.title.value, heading()]).toEqual([[false, false, true], ['Budget 2027.md'], 'Budget 2027', 'Budget 2027'])
+        })
+        it('the old title again: the file stays as it is', async () => {
+            session.rename('Budget')
+            goThere()
+            await type(' eins')
+            session.rename('Alt')
+            goAway()
+            await pass(5000)
+            expect([moves, opens, heading(), asks()]).toEqual([[], 1, 'Alt', false])
+        })
+        it('a newer title while the file gets the one before', async () => {
+            const first = session.rename('Budget')
+            for (let i = 0; i < 100 && !moves.length; i++) await pass(20)
+            const second = session.rename('Budget 2027')
+            await pass(20_000)
+            await Promise.all([first, second])
+            expect([moves, [...stored.keys()], session.title.value, heading()]).toEqual([['Budget.md', 'Budget 2027.md'], ['Budget 2027.md'], 'Budget 2027', 'Budget 2027'])
+        })
+        it('"New" and another transcript bring the title, although the cursor is still in the text', async () => {
+            session.rename('Budget')
+            goThere()
+            await type(' eins')
+            const closed = session.close()
+            await pass(5000)
+            expect([await closed, [...stored.keys()], stored.get('Budget.md').content.includes(' eins')]).toEqual([true, ['Budget.md'], true])
+        })
+        it.each(['refused', 'never'])('the document does not come back (Text %s): nothing that was typed is missing', async (kind) => {
+            vi.spyOn(console, 'error').mockImplementation(() => {})
+            session.rename('Budget').catch(() => {})
+            goThere()
+            await type(' zwei drei')
+            window.OCA.Text.createEditor = async ({ onLoaded }) => { if (kind === 'refused') setTimeout(onLoaded); return { destroy() {} } }
+            await pass(60_000)
+            goAway()
+            await pass(120_000)
+            expect(lost).toBe('')
+            expect(stored.get('Budget.md').content).toContain(' zwei drei')
+        })
+        it('the server refuses the title: the old one is back, and everything typed is there', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {})
+            server.dav = async () => { throw fail(403) }
+            const renamed = session.rename('Budget').catch(err => err.message)
+            goThere()
+            await type(' zwei')
+            goAway()
+            await pass(5000)
+            expect([await renamed, session.title.value, heading(), asks()]).toEqual(['403', 'Alt', 'Alt', false])
+            expect(text.tiptap.getText()).toContain(' zwei')
+        })
+        it('… and as long as a new title has not reached its file, the page asks', async () => {
+            session.rename('Budget')
+            goThere()
+            for (let i = 0; i < 60; i++) {
+                await type(' ja')
+                await pass(2000)
+            }
+            expect([stored.has('Budget.md'), asks()]).toEqual([false, true])
+        })
+        it('waits as well while something is open that needs the document', async () => {
+            isOccupied = what => what === 'title'
+            session.rename('Budget')
+            await pass(5000)
+            expect(moves).toEqual([])
+            isOccupied = () => false
+            await pass(3000)
+            expect(moves).toEqual(['Budget.md'])
+        })
+
+        describe('the more accurate text comes', () => {
+            const change = vi.fn(async () => ({ data: { isReplaced: true } }))
+            beforeEach(() => change.mockClear())
+            it('while the cursor stands in the text: it waits, and says so', async () => {
+                goThere()
+                const replaced = session.replaceText(change)
+                await type(' eins zwei')
+                await pass(60_000)
+                expect([change.mock.calls.length, opens, lost, session.isTextComing.value && session.isWaitingForUser.value]).toEqual([0, 1, '', true])
+                goAway()
+                await pass(5000)
+                await replaced
+                expect([change.mock.calls.length, session.isTextComing.value, stored.get('Alt.md').content.includes(' eins zwei')]).toEqual([1, false, true])
+            })
+            it('together with a title: both wait, and both come', async () => {
+                session.rename('Budget')
+                goThere()
+                const replaced = session.replaceText(change)
+                await type(' eins')
+                expect([session.isTitleComing.value, session.isTextComing.value, session.isWaitingForUser.value]).toEqual([true, true, true])
+                goAway()
+                await pass(10_000)
+                await replaced
+                expect([moves, change.mock.calls.length]).toEqual([['Budget.md'], 1])
+            })
+            it('and a title waits for the dialog of the minutes: the text comes, because that dialog waits for it', async () => {
+                // See isOccupied() in App.vue. "You can enter names as soon as the more accurate text is ready."
+                isOccupied = what => what === 'title'
+                session.rename('Budget')
+                await pass(1000)
+                session.replaceText(change).catch(() => {})
+                await pass(60_000)
+                const hasCome = change.mock.calls.length
+                isOccupied = () => false
+                await pass(10_000)
+                expect(hasCome).toBe(1)
+            })
+            it('and somebody opens another transcript, with a title and the text both waiting: neither holds it up', async () => {
+                session.rename('Budget')
+                goThere()
+                session.replaceText(change).catch(() => {})
+                await type(' eins')
+                expect(await settle(session.close(), 20_000)).toBe(true)
+                expect([moves, stored.get('Budget.md').content.includes(' eins')]).toEqual([['Budget.md'], true])
+            })
+            it('but nobody wants it any more, or something else is open: the document stays as it is', async () => {
+                goThere()
+                let isWanted = true
+                const dismissed = session.replaceText(change, () => isWanted).catch(err => err.message)
+                await pass(1000)
+                isWanted = false
+                await pass(1000)
+                expect([await dismissed, change.mock.calls.length, opens]).toEqual(['Nobody wants it any more', 0, 1])
+                const late = session.replaceText(change).catch(err => err.message)
+                await pass(1000)
+                expect(await settle(session.close())).toBe(true)
+                expect([await late, change.mock.calls.length]).toEqual(['Something else is shown', 0])
+            })
+        })
+    })
+
     it('"New", but then the dictation goes on: it is not ended', async () => {
         installText('works')
         mount()
@@ -1006,5 +1264,323 @@ describe('while somebody waits, something else happens', () => {
         fake.capture.stopCapture = () => new Blob(['sound'])
         await stop(120_000)
         expect([session.isTextUnsaved.value, session.getText().includes('Guten Morgen.'), session.audioFile.value.name.endsWith('.webm')]).toEqual([true, true, true])
+    })
+})
+
+describe.each([35, 34])('the overview of a document that does not open (Nextcloud %i)', (version) => {
+    beforeEach(() => { nextcloud = version })
+    afterEach(() => { nextcloud = 35 })
+
+    it('can be written during the recording, and stands in the file', async () => {
+        installText('refused')
+        mount()
+        await start()
+        await pass(11_000)
+        expect([session.hasNotes.value, session.isReadonly.value]).toEqual([true, false])
+        await say('Guten Morgen.', 12)
+        expect(session.notes.canWrite()).toBe(true)
+        await session.notes.add({ kind: 'task', person: 'Anna', text: 'Anrufen', at: 12 })
+        session.renameSpeaker(session.speakers.value[0].id, 'Eva')
+        expect(session.notes.notes.value).toEqual([{ kind: 'task', person: 'Eva', text: 'Anrufen', at: 12 }])
+        await stop()
+        expect(Object.values(contents())[0]).toContain('---\n\n## Overview\n\n**Tasks**\n\n- [ ] Eva: Anrufen *(00:00:12)*\n\n**Eva** *(00:00:12')
+        expect(session.getText()).toContain('Overview\n\nTasks\n\nEva: Anrufen (00:00:12)\n\nEva (00:00:12')
+        expect([session.hasNotes.value, session.isReadonly.value, session.notes.notes.value.length]).toEqual([true, true, 1])
+    })
+
+    it('is a reason to keep the file, also if nobody has said anything', async () => {
+        installText('refused')
+        mount()
+        await start()
+        await pass(11_000)
+        await session.notes.add({ kind: 'point', person: '', text: 'Paul fehlt', at: 3 })
+        await stop()
+        expect(Object.values(contents())[0]).toContain('- Paul fehlt *(00:00:03)*')
+    })
+
+    it('does not come back in the next recording', async () => {
+        installText('refused')
+        mount()
+        await start()
+        await pass(11_000)
+        await session.notes.add({ kind: 'point', person: '', text: 'Paul fehlt', at: 3 })
+        await stop()
+        await start()
+        await pass(11_000)
+        expect(session.notes.notes.value).toEqual([])
+    })
+})
+
+it('an entry written down after the end is not called saved either if it is not', async () => {
+    installText('works')
+    mount()
+    await start()
+    await say('Guten Morgen.', 1)
+    await stop()
+    await pass(2000)
+    text.kind = 'fails'
+    await session.notes.add({ kind: 'point', person: '', text: 'Paul fehlt', at: null })
+    await pass(5000)
+    expect(session.isTextUnsaved.value).toBe(true)
+    text.kind = 'works'
+    session.saveAgain()
+    await pass(100)
+    expect(session.isTextUnsaved.value).toBe(false)
+})
+
+it('the overview can be used although the server makes no file, and goes into the one that comes later', async () => {
+    installText('works')
+    mount()
+    const put = server.put
+    let isFull = true
+    server.put = async (url, content, options) => {
+        if (!isFull) return put(url, content, options)
+        await new Promise(resolve => setTimeout(resolve, 4000))
+        throw fail(507)
+    }
+    await start()
+    await say('Guten Morgen.', 1)
+    await pass(20_000)
+    expect([session.file.value, session.hasNotes.value, session.isReadonly.value, session.notes.canWrite()]).toEqual([null, true, false, true])
+    const whose = session.notesOf.value
+    await session.notes.add({ kind: 'decision', person: '', text: 'Der Stadtpark', at: 2 })
+    await stop(120_000)
+    expect([session.isTextUnsaved.value, session.file.value, session.notes.notes.value.length]).toEqual([true, null, 1])
+    expect(session.getText()).toContain('Der Stadtpark (00:00:02)')
+    isFull = false
+    await pass(5 * 60_000)
+    expect([session.isTextUnsaved.value, stored.size]).toEqual([false, 1])
+    expect(Object.values(contents())[0]).toContain('- Der Stadtpark *(00:00:02)*')
+    // Still the same ones: a form that is open stays
+    expect(session.notesOf.value).toBe(whose)
+})
+
+it('two entries while the first one is still on its way: the second one is looked at as well', async () => {
+    installText('works')
+    mount()
+    await start()
+    await say('Guten Morgen.', 1)
+    await stop()
+    await pass(2000)
+    const get = server.get
+    server.get = async (...args) => { const answer = await get(...args); await new Promise(resolve => setTimeout(resolve, 3000)); return answer }
+    session.notes.add({ kind: 'point', person: '', text: 'Paul fehlt', at: null })
+    await pass(1000)
+    text.kind = 'offline'
+    session.notes.add({ kind: 'point', person: '', text: 'Eva kommt später', at: null })
+    await pass(4000)
+    await pass(20_000)
+    expect(session.isTextUnsaved.value).toBe(true)
+})
+
+async function begin(work, ms = 30_000) { const done = work.catch(err => err); await pass(ms); return done }
+
+describe('called saved, or closed, too early', () => {
+    const element = () => document.createElement('div')
+    it('the better text takes the place of an empty file: decisions that are not stored yet are not called saved', async () => {
+        installText('refused')
+        mount({ improves: true })
+        await start()
+        await pass(11_000)
+        await say('Guten Morgen.', 12)
+        await session.notes.add({ kind: 'decision', person: '', text: 'Wir nehmen Gruber', at: 12 })
+        refuses = (method, url, content) => method === 'PUT' && content !== ''
+        await stop()
+        expect(session.isTextUnsaved.value).toBe(true)
+        refuses = () => false
+        const [name] = stored.keys()
+        // As ReworkService: the file is unchanged since finish(), so its body is replaced
+        await begin(session.replaceText(async () => {
+            const file = stored.get(name)
+            if (file.content !== '') return { data: { isReplaced: false } }
+            stored.set(name, { ...file, content: '**Anna** *(00:00:12 - 00:00:13)*\n\nGuten Morgen.\n', etag: file.etag + 1 })
+            return { data: { isReplaced: true } }
+        }))
+        await pass(60_000)
+        const isSomewhere = Object.values(contents()).some(content => content.includes('Wir nehmen Gruber'))
+        expect({ isSomewhere, saysSaved: !session.isTextUnsaved.value }).not.toEqual({ isSomewhere: false, saysSaved: true })
+    })
+
+    describe('going on with a dictation that is not stored', () => {
+        const unsaved = async () => {
+            installText('offline')
+            mount()
+            await start({ purpose: 'dictation' })
+            await say('Der erste Absatz ist wichtig.', 1)
+            await stop()
+            expect(session.isTextUnsaved.value).toBe(true)
+        }
+        it('… and nothing is said', async () => {
+            await unsaved()
+            await begin(session.start({ purpose: 'dictation', goesOn: true, source: 'microphone', keep: 'text', language: 'de', container: element() }), 500)
+            await stop()
+            expect(Object.values(contents())[0]).not.toContain('Absatz')
+            expect(session.isTextUnsaved.value).toBe(true)
+        })
+        it('… and the microphone is refused', async () => {
+            await unsaved()
+            fake.capture.startCapture = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }) }
+            await begin(session.start({ purpose: 'dictation', goesOn: true, source: 'microphone', keep: 'text', language: 'de', container: element() }), 500)
+            expect(session.state.value).toBe('failed')
+            await session.giveUp()
+            expect(session.state.value).toBe('done')
+            await pass(20_000)
+            expect(Object.values(contents())[0]).not.toContain('Absatz')
+            expect(session.isTextUnsaved.value).toBe(true)
+        })
+    })
+
+    describe('typed while the page looks whether everything is stored', () => {
+        const open = async () => {
+            installText('works')
+            stored.set('Alt.md', { content: '', etag: 1 })
+            mount()
+            await begin(session.open({ fileId: 7, title: 'Alt', path: 'Scribe/Alt.md' }, element()), 2000)
+            const get = server.get
+            // Half a second, as on an ordinary server
+            server.get = async (url) => { const answer = await get(url); await new Promise(resolve => setTimeout(resolve, 500)); return answer }
+        }
+        it.each([
+            ['a new title', () => session.rename('Budget')],
+            ['closing', () => session.close()],
+            ['the better text', () => session.replaceText(async () => ({ data: { isReplaced: false } }))],
+        ])('%s', async (what, act) => {
+            await open()
+            text.tiptap.type('', 'Eins ')
+            const work = act().catch(err => err)
+            await pass(200)
+            text.tiptap.type('', 'Zwei ')
+            await pass(5000)
+            await work
+            expect(stored.get('Alt.md').content).toContain('Zwei')
+        })
+        it('the better text waits as long as somebody goes on typing, and nothing counts as unsaved for that', async () => {
+            await open()
+            const change = vi.fn(async () => ({ data: { isReplaced: true } }))
+            const { tiptap } = text
+            tiptap.type('', 'Eins ')
+            const typing = setInterval(() => tiptap.type('', 'und '), 100)
+            const result = await begin(session.replaceText(change), 5000)
+            clearInterval(typing)
+            expect([result.message, change.mock.calls.length, session.isTextUnsaved.value, session.isTextAway.value]).toEqual(['Somebody is typing', 0, false, false])
+            expect(session.getText()).toContain('Eins')
+        })
+    })
+
+    it('the server never answers when it puts in the better text: after a new title, "New" still leads on', async () => {
+        installText('works')
+        stored.set('Alt.md', { content: '', etag: 1 })
+        mount()
+        await begin(session.open({ fileId: 7, title: 'Alt', path: 'Scribe/Alt.md' }, element()), 2000)
+        session.replaceText(() => new Promise(() => {})).catch(() => {})
+        await pass(1000)
+        session.rename('Budget').catch(() => {})
+        let isClosed = false
+        session.close().then(() => { isClosed = true })
+        await pass(10 * 60_000)
+        expect(isClosed).toBe(true)
+    })
+})
+
+describe('the title has the time of the start, rounded down to the quarter of an hour', () => {
+    const DAY = '28. Dez. 2026'
+    const names = () => [...stored.keys()]
+    const move = async (options) => {
+        const [from, to] = [nameOf(options.url), nameOf(options.headers?.Destination ?? '')]
+        if (stored.has(to)) throw fail(412)
+        stored.set(to, { ...stored.get(from), id: idOf(from) })
+        stored.delete(from)
+        return {}
+    }
+    /** One recording from its start to its end; "New" afterwards */
+    async function record(hour, minute, options = {}) {
+        vi.setSystemTime(new Date(2026, 11, 28, hour, minute, 20))
+        fake.segments = []
+        await start(options)
+        await say('Guten Morgen.', 1)
+        await stop()
+    }
+    const recordNext = async (...args) => { await session.close({ isSure: true }); await record(...args) }
+    beforeEach(() => {
+        document.documentElement.lang = 'de'
+        installText('works')
+        const dav = server.dav
+        server.dav = options => options.method === 'MOVE' ? move(options) : dav(options)
+        mount()
+    })
+    afterEach(() => { document.documentElement.lang = '' })
+
+    it.each([['meeting', 'Meeting'], ['dictation', 'Dictation'], ['captions', 'Conversation']])('%s: the line below it keeps the exact one', async (purpose, name) => {
+        await record(9, 9, { purpose, keepCaptions: true })
+        expect(names()).toEqual([`${name}, ${DAY}, 9.00.md`])
+        expect(session.title.value).toBe(`${name}, ${DAY}, 9.00`)
+        const [heading, , line] = Object.values(contents())[0].split('\n')
+        expect(heading).toContain(`${name}, ${DAY}, 9.00`)
+        expect(Object.values(contents())[0]).toMatch(/Scribe - 28\.12\.2026, 09:09:2\d/)
+        expect(line).not.toContain('09:00')
+    })
+    it('several in the same quarter: the minute, and a number only for the third', async () => {
+        await record(9, 2)
+        await recordNext(9, 7)
+        await recordNext(9, 7)
+        await recordNext(9, 16)
+        expect(names()).toEqual(['9.00', '9.07', '9.07 (2)', '9.15'].map(time => `Meeting, ${DAY}, ${time}.md`))
+        expect(session.title.value).toBe(`Meeting, ${DAY}, 9.15`)
+    })
+    it('counts from when it really begins, not from the click', async () => {
+        vi.setSystemTime(new Date(2026, 11, 28, 9, 14, 0))
+        const connect = fake.engine.connect
+        fake.engine.connect = async (own) => { await new Promise(resolve => setTimeout(resolve, 120_000)); return connect(own) }
+        const { isStarted } = await start()
+        await pass(125_000)
+        await isStarted
+        expect(names()).toEqual([`Meeting, ${DAY}, 9.15.md`])
+    })
+    it('what was read along and is kept at the end has the time of its beginning', async () => {
+        vi.setSystemTime(new Date(2026, 11, 28, 9, 9, 0))
+        await start({ purpose: 'captions' })
+        await say('Guten Morgen.', 1)
+        await pass(50 * 60_000)
+        const kept = session.keepCaptions()
+        await pass(2000)
+        await kept
+        expect(names()).toEqual([`Conversation, ${DAY}, 9.00.md`])
+    })
+    it('the sound has the same name as the text, also alone', async () => {
+        fake.capture.stopCapture = () => new Blob(['sound'])
+        await record(9, 2, { keep: 'text-audio' })
+        await recordNext(9, 7, { keep: 'text-audio' })
+        expect(names().sort()).toEqual(['9.00.md', '9.00.webm', '9.07.md', '9.07.webm'].map(end => `Meeting, ${DAY}, ${end}`))
+        await recordNext(10, 41, { keep: 'audio' })
+        await recordNext(10, 44, { keep: 'audio' })
+        expect(names().slice(4)).toEqual(['10.30.webm', '10.44.webm'].map(end => `Meeting, ${DAY}, ${end}`))
+    })
+    it('the file cannot be created at first: the text takes the minute as well before a number', async () => {
+        await record(9, 2)
+        await session.close({ isSure: true })
+        const put = server.put
+        server.put = async (url, content, ...rest) => { if (content === '') { await new Promise(resolve => setTimeout(resolve, 8000)); throw fail(500) } return put(url, content, ...rest) }
+        await record(9, 7)
+        expect(names()).toEqual(['9.00', '9.07'].map(time => `Meeting, ${DAY}, ${time}.md`))
+    })
+    it('a title given by hand stays, and so does that of a dictation that goes on', async () => {
+        await record(9, 2, { purpose: 'dictation' })
+        const renamed = session.rename('Umzug')
+        await pass(5000)
+        await renamed
+        vi.setSystemTime(new Date(2026, 11, 28, 10, 41, 0))
+        await start({ purpose: 'dictation', goesOn: true })
+        await say('Noch etwas.', 1)
+        await stop()
+        expect([session.title.value, names()]).toEqual(['Umzug', ['Umzug.md']])
+        await recordNext(9, 7, { purpose: 'dictation' })
+        expect(session.title.value).toBe(`Dictation, ${DAY}, 9.00`) // free again
+    })
+    it('the more accurate text leaves it as it is', async () => {
+        await record(14, 37)
+        const replaced = session.replaceText(async () => ({ data: { isReplaced: true } }))
+        await pass(5000)
+        await replaced
+        expect([session.title.value, names()]).toEqual([`Meeting, ${DAY}, 14.30`, [`Meeting, ${DAY}, 14.30.md`]])
     })
 })

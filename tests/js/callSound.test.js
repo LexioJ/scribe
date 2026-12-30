@@ -39,3 +39,19 @@ it('mixes everybody and follows who comes and goes', () => {
     vi.advanceTimersByTime(5000)
     expect(connected.size).toBe(0)
 })
+
+it('is started again if the browser stops it, but not after the end', () => {
+    let changed
+    const addEventListener = (name, look) => { changed = look }
+    vi.stubGlobal('AudioContext', class extends AudioContext { addEventListener = addEventListener; removeEventListener = () => { changed = () => {} } })
+    const sound = mixSound(() => [])
+    context.resume.mockClear()
+    context.state = 'suspended'
+    changed()
+    expect(context.resume).toHaveBeenCalledOnce()
+    sound.stop()
+    context.resume.mockClear()
+    changed()
+    vi.advanceTimersByTime(10_000)
+    expect(context.resume).not.toHaveBeenCalled()
+})

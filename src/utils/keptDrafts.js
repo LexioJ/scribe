@@ -6,7 +6,7 @@ const drafts = new Map()
 
 /**
  * @param {number} fileId of the transcript
- * @param {string} text of the transcript the draft was made from
+ * @param {string} text of the transcript the draft was made from, or only what was said there: whatever makes the draft worthless when it changes
  * @param {object} draft
  */
 export const keepDraft = (fileId, text, draft) => drafts.set(fileId, { text, draft })

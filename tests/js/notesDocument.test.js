@@ -3,8 +3,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 
 import { createFakeTiptap } from './fakeTiptap.js'
-import { addNote, changeNote, listPassages, readNotes, removeNote } from '../../src/utils/notesDocument.js'
-import { appendSection, continueSection } from '../../src/utils/transcriptDocument.js'
+import { addNote, changeNote, hasOverview, listPassages, listSaid, readNotes, removeNote, renamePerson } from '../../src/utils/notesDocument.js'
+import { readTranscript } from '../../src/utils/minutes.js'
+import { appendSection, assignPerson, continueSection, listSections, splitSection, textWithOverviewAbove } from '../../src/utils/transcriptDocument.js'
 
 let editor
 const decision = { kind: 'decision', text: 'Die Einführung startet am 1. März.', person: '', at: 751 }
@@ -78,8 +79,8 @@ describe('notes in the document', () => {
         const change = (note, changed) => {
             editor.transactions.length = 0
             expect(changeNote(editor, note, changed)).toBe(true)
-            // In one step: nobody ever sees it twice, or not at all
-            expect(editor.transactions).toHaveLength(1)
+            // One for each place, see changeNote(). First the new line: it is never missing.
+            expect(editor.transactions).toHaveLength(2)
         }
 
         it('and then stand under the other heading, sorted by time', () => {
@@ -182,5 +183,215 @@ describe('other people edit the document', () => {
         editor.commands.setContent('<h1>Budgetrunde</h1><p><strong>Anna</strong> <em>(00:00:01 - 00:00:05)</em></p><p>Guten Morgen.</p>')
         addNote(editor, task)
         expect(lines()).toEqual(['# Budgetrunde', '## Overview', '**Tasks**', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_', '**Anna** _(00:00:01 - 00:00:05)_', 'Guten Morgen.', ''])
+    })
+})
+
+describe('the overview of a dictation is one of its own', () => {
+    const open = (html) => {
+        const own = createFakeTiptap()
+        own.commands.setContent(`<h1>Garten</h1><p><em>Scribe - 28.12.2026, 10:02:00</em></p><hr>${html}`)
+        return own
+    }
+    const list = '<ul><li><p>Rosen pflanzen</p></li></ul>'
+    const tasks = '<ul data-type="taskList"><li><p>Rosen pflanzen</p></li></ul>'
+    it.each([
+        ['text below it', '<h2>Overview</h2><p>We planted many roses.</p><h2>Budget</h2><p>It is small.</p>'],
+        ['a list and tasks without a name', `<h2>Overview</h2>${list}<p>Still to do:</p>${tasks}`],
+        ['headings that are called like our lists', `<h2>Overview</h2><h3>Decisions</h3>${list}<h3>Tasks</h3>${tasks}`],
+        ['… on the same level', `<h2>Overview</h2><p>All is well.</p><h2>Tasks</h2>${tasks}`],
+        ['only these', `<h2>Decisions</h2>${list}<h2>Tasks</h2>${tasks}`],
+        ['a plain line in front of the list', `<h2>Overview</h2><p>Tasks</p>${tasks}`],
+    ])('%s', (name, html) => { expect(hasOverview(open(html))).toBe(false) })
+
+    it('that of Scribe is known by a single entry, with and without a time', () => {
+        for (const at of [12, null]) for (const kind of ['decision', 'task', 'question', 'point']) {
+            const own = open('')
+            addNote(own, { kind, text: 'Rosen pflanzen', person: '', at })
+            expect(hasOverview(own)).toBe(true)
+        }
+    })
+})
+
+describe('somebody with another language has begun the overview', () => {
+    const open = (overview = 'Überblick', decisions = 'Beschlüsse', notes = 'Notizen') => {
+        editor.commands.setContent(`<h1>x</h1><p>Scribe - 28.12.2026, 10:00:00</p><hr><h2>${overview}</h2><p><strong>${decisions}</strong></p><ul><li><p>Wir nehmen Gruber (00:01:00)</p></li></ul><p><strong>${notes}</strong></p><ul><li><p>Der Saal ist frei (00:01:05)</p></li></ul>`)
+        appendSection(editor, spoken, 'Anna')
+    }
+    it.each([['of today'], ['of an earlier version', 'Kernpunkte'], ['in English', 'Notes', 'Overview', 'Decisions'], ['in English, of an earlier version', 'Key points', 'Overview', 'Decisions']])('its headings are recognized: %s', (name, notes, overview, decisions) => {
+        open(overview, decisions, notes)
+        expect(readNotes(editor).map(({ kind, text }) => `${kind}: ${text}`)).toEqual(['decision: Wir nehmen Gruber', 'point: Der Saal ist frei'])
+        expect(hasOverview(editor)).toBe(true)
+        expect(listSaid(editor.state.doc).map(({ text }) => text).filter(Boolean)).toEqual([spoken.text])
+    })
+    it('a new line goes into the same list, and a new list gets a heading in the same language', () => {
+        open()
+        addNote(editor, { kind: 'decision', text: 'Beginn um 14 Uhr', person: '', at: 65 })
+        addNote(editor, task)
+        expect(lines().filter(line => /^(?:##|\*\*)/.test(line)).slice(0, 4)).toEqual(['## Überblick', '**Beschlüsse**', '**Aufgaben**', '**Notizen**'])
+        expect(readNotes(editor)).toHaveLength(4)
+    })
+    it('the last line takes its heading along', () => {
+        open()
+        for (const note of readNotes(editor)) removeNote(editor, note)
+        expect(editor.getText()).not.toMatch(/Überblick|Beschlüsse|Notizen/)
+    })
+    it('a heading of their own says nothing about the language', () => {
+        editor.commands.setContent('<h1>x</h1><hr><h2>Tagesordnung</h2>')
+        addNote(editor, decision)
+        expect(lines()).toContain('**Decisions**')
+    })
+})
+
+describe('people mentioned in a line', () => {
+    /** As Text does it when somebody types "@" and chooses a person */
+    const mention = (words, label) => {
+        let place = -1
+        editor.state.doc.descendants((node, pos) => { if (node.isText && place < 0 && node.text.includes(words)) place = pos + node.text.indexOf(words) })
+        editor.view.dispatch(editor.state.tr.replaceWith(place, place + words.length, editor.state.schema.nodes.mention.create({ id: label.toLowerCase(), label })))
+    }
+    const listMentioned = () => { const found = []; editor.state.doc.descendants((node) => { if (node.type.name === 'mention') found.push(node.attrs.label) }); return found }
+    beforeEach(() => {
+        addNote(editor, { kind: 'task', text: 'Eva nach dem Saal fragen, dann Person 2 und Person 21 Bescheid geben', person: 'Person 2', at: 60 })
+        mention('Eva', 'Eva')
+    })
+
+    it('are read with their names', () => {
+        expect(readNotes(editor)[0]).toMatchObject({ person: 'Person 2', text: '@Eva nach dem Saal fragen, dann Person 2 und Person 21 Bescheid geben' })
+    })
+    it('stay when a voice gets its name', () => {
+        renamePerson(editor, 'Person 2', 'Paul')
+        expect(lines()).toContainEqual(expect.stringContaining('[ ] Paul: '))
+        expect(editor.getText()).toContain('Paul: @Eva nach dem Saal fragen, dann Paul und Person 21 Bescheid geben (00:01:00)')
+        expect(listMentioned()).toEqual(['Eva'])
+    })
+    it('… and so do bold words', () => {
+        editor.commands.setContent('<h1>x</h1><hr><h2>Overview</h2><p><strong>Tasks</strong></p><ul data-type="taskList"><li><p>Person 2: <strong>heute</strong> anrufen</p></li></ul>')
+        renamePerson(editor, 'Person 2', 'Paul')
+        expect(lines()).toContainEqual(expect.stringContaining('Paul: **heute** anrufen'))
+    })
+    it('stay when the line is changed or gets another kind, as long as they are named in it', () => {
+        const [note] = readNotes(editor)
+        const changed = { ...note, text: 'Morgen @Eva fragen' }
+        expect(changeNote(editor, note, changed)).toBe(true)
+        expect([editor.getText().includes('Person 2: Morgen @Eva fragen (00:01:00)'), listMentioned()]).toEqual([true, ['Eva']])
+        expect(changeNote(editor, changed, { ...changed, kind: 'question', person: '' })).toBe(true)
+        expect(listMentioned()).toEqual(['Eva'])
+        const [question] = readNotes(editor)
+        changeNote(editor, question, { ...question, text: 'Wer fragt?' })
+        expect(listMentioned()).toEqual([])
+    })
+    it('can be the one who does it', () => {
+        editor.commands.setContent('<h1>x</h1><hr>')
+        addNote(editor, { kind: 'task', text: 'Saal buchen', person: 'Eva', at: 60 })
+        mention('Eva', 'Eva')
+        const [note] = readNotes(editor)
+        expect(note).toEqual({ kind: 'task', text: 'Saal buchen', person: 'Eva', at: 60 })
+        changeNote(editor, note, { ...note, text: 'Saal reservieren' })
+        expect([editor.getText().includes('@Eva: Saal reservieren (00:01:00)'), listMentioned()]).toEqual([true, ['Eva']])
+    })
+})
+
+/**
+ * Whoever helps writes down the first entry before the first section has reached them, and Yjs puts the entry below it. With two
+ * documents and the real Yjs: late.sh in the test folder.
+ */
+describe('an overview that has landed below a section', () => {
+    const HEADER = '<h1>Budgetrunde</h1><p><em>Scribe - 25.12.2026, 10:02:00</em></p><hr>'
+    const section = (name, from, text) => `<p><strong>${name}</strong> <em>(00:00:${from} - 00:00:${Number(from) + 5})</em></p><p>${text}</p>`
+    const [first, second] = [section('Anna', '10', 'Guten Morgen.'), section('Ben', '20', 'Ich rufe an.')]
+    const list = (title, ...entries) => `<p><strong>${title}</strong></p><ul>${entries.map(entry => `<li><p>${entry}</p></li>`).join('')}</ul>`
+    const decided = list('Beschlüsse', 'Der Ahorn wird gepflanzt <em>(00:00:09)</em>', 'Selbst getippt')
+    const LATE = `<h2>Überblick</h2>${decided}`
+    const open = (html) => { editor.commands.setContent(HEADER + html); return editor }
+    const texts = () => readNotes(editor).map(({ kind, text }) => `${kind}: ${text}`)
+    const own = () => listSections(editor).map(({ text }) => text)
+
+    it.each([
+        ['between two sections', first + LATE + second],
+        ['at the end', first + second + LATE],
+        ['above, as it should be', LATE + first + second],
+        ['below another one, as in a real call', LATE.replace(decided, list('Aufgaben', 'Gießen <em>(00:00:00)</em>')) + first + LATE + second],
+        ['without its heading, because that was known to both', `<h2>Überblick</h2>${list('Aufgaben', 'Gießen')}${first}${decided}${second}`],
+        ['without any heading, because somebody has removed the only other entry', first + decided + second],
+        ['above without a heading, for the same reason', decided + first + second],
+    ])('is read, and nobody has said it: %s', (name, html) => {
+        open(html)
+        expect(texts()).toEqual(expect.arrayContaining(['decision: Der Ahorn wird gepflanzt', 'decision: Selbst getippt']))
+        expect(own()).toEqual(['Guten Morgen.', 'Ich rufe an.'])
+        expect(listPassages(editor).map(({ text }) => text)).toEqual(['Guten Morgen.', 'Ich rufe an.'])
+        expect(listSaid(editor.state.doc).map(({ text }) => text).filter(Boolean)).toEqual(['Guten Morgen.', 'Ich rufe an.'])
+        const { notes, body, participants } = readTranscript(textWithOverviewAbove(editor.state.doc) ?? editor.state.doc.children.flatMap(({ type, children, plainText }) => /List/.test(type.name) ? children.map(item => item.plainText) : [plainText]).join('\n\n'))
+        if (html.includes('Überblick')) expect(notes.decision).toEqual(['Der Ahorn wird gepflanzt', 'Selbst getippt'])
+        expect(Object.values(notes).flat()).not.toContain('Überblick')
+        expect(body).toBe('Anna (00:00:10 - 00:00:15)\nGuten Morgen.\nBen (00:00:20 - 00:00:25)\nIch rufe an.')
+        expect(participants).toEqual(['Anna', 'Ben'])
+    })
+
+    it.each([
+        ['a heading with text', '<h2>Überblick</h2><p>Alles gut.</p>'],
+        ['a heading with a list', '<h2>Notizen</h2><ul><li><p>Milch</p></li></ul>'],
+        ['a heading of another level', '<h3>Overview</h3><p>Alles gut.</p>'],
+        ['a list in the middle of what was said', `${list('Notizen', 'Milch')}<p>Und weiter.</p>`],
+        ['the word alone', '<p>Notizen</p><ul><li><p>Milch</p></li></ul>'],
+        ['a list without any overview', list('Notizen', 'Milch')],
+    ])('what people write themselves stays what it is: %s', (name, html) => {
+        open(first + html + second)
+        expect(readNotes(editor)).toEqual([])
+        expect(own()[0]).not.toBe('Guten Morgen.')
+        expect(textWithOverviewAbove(editor.state.doc)).toBeNull()
+        const before = editor.getHTML()
+        addNote(editor, decision)
+        expect(editor.getHTML()).toContain(before.slice(before.indexOf('<p><strong>Anna')))
+    })
+
+    it('stays where it is, and new entries go above the first section, where nothing can cross', () => {
+        open(first + LATE + second)
+        addNote(editor, { kind: 'decision', text: 'Neu', person: '', at: 30 })
+        expect(editor.getHTML()).toBe(`${HEADER}<h2>Überblick</h2>${list('Beschlüsse', 'Neu <em>(00:00:30)</em>')}${first}${LATE}${second}<p></p>`)
+        // By time, among those above
+        expect(texts()).toEqual(['decision: Der Ahorn wird gepflanzt', 'decision: Neu', 'decision: Selbst getippt'])
+    })
+
+    it('can be changed, moved to another kind and removed, and leaves no heading behind', () => {
+        open(first + LATE + second)
+        const [maple, typed] = readNotes(editor)
+        changeNote(editor, maple, { ...maple, text: 'Die Eiche wird gepflanzt' })
+        expect(editor.getHTML()).toBe(`${HEADER}${first}${LATE.replace('Der Ahorn', 'Die Eiche')}${second}<p></p>`)
+        expect(removeNote(editor, typed)).toBe(true)
+        editor.transactions.length = 0
+        changeNote(editor, readNotes(editor)[0], { ...maple, kind: 'task', text: 'Eiche pflanzen' })
+        expect(editor.getHTML()).toBe(`${HEADER}<h2>Überblick</h2>${list('Aufgaben', 'Eiche pflanzen <em>(00:00:09)</em>')}${first}${second}<p></p>`)
+        removeNote(editor, readNotes(editor)[0])
+        expect(editor.getHTML()).toBe(`${HEADER}${first}${second}<p></p>`)
+    })
+
+    it('does not get what is still being said, also if somebody has corrected the section above it', () => {
+        const said = { speaker: 'A', text: 'Guten Morgen.', startTime: 10, endTime: 15 }
+        open(first.replace('Guten Morgen.', 'Schönen Tag') + LATE)
+        continueSection(editor, said, { ...said, text: 'Guten Morgen. Wir beginnen.', endTime: 18 }, 'Wir beginnen.', true)
+        expect(own()).toEqual(['Schönen Tag Wir beginnen.'])
+        expect(texts()).toHaveLength(2)
+    })
+
+    it('stays whole when the sections around it get a name, are joined or cut', () => {
+        open(first + LATE + second)
+        assignPerson(editor, 'name:Ben', { name: 'Anna', userId: null })
+        expect(texts()).toHaveLength(2)
+        open(first.replace('Guten Morgen.', 'Guten Morgen. Hallo Anna.') + LATE + second)
+        splitSection(editor, { name: 'Cem', userId: null }, { start: 10, end: 15, rest: 'Hallo Anna.' })
+        expect(own()).toEqual(['Guten Morgen.', 'Hallo Anna.', 'Ich rufe an.'])
+        expect(texts()).toHaveLength(2)
+    })
+
+    it('follows a new name', () => {
+        open(first + `<h2>Überblick</h2>${list('Aufgaben', 'Person 2: anrufen <em>(00:00:09)</em>')}` + second)
+        renamePerson(editor, 'Person 2', 'Ben')
+        expect(readNotes(editor)[0].person).toBe('Ben')
+        expect(hasOverview(editor)).toBe(true)
+        // Also if a kind without a heading stands above the overview
+        const task = list('Aufgaben', 'Person 2: anrufen <em>(00:00:09)</em>')
+        open(`${task}<h2>Überblick</h2>${task}${first}${task}${second}`)
+        renamePerson(editor, 'Person 2', 'Benjamin Berger')
+        expect(readNotes(editor).map(({ person, text }) => `${person}: ${text}`)).toEqual(Array(3).fill('Benjamin Berger: anrufen'))
     })
 })

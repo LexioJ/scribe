@@ -13,6 +13,7 @@ vi.mock('@nextcloud/vue', async () => {
     const element = (tag, defaults) => defineComponent({ props: ['href'], setup: (props, { slots, attrs }) => () => h(props.href ? 'a' : tag, { ...defaults, ...attrs, href: props.href }, Object.values(slots).map(slot => slot())) })
     return { NcAvatar: element('i'), NcButton: element('button', { type: 'button' }), NcLoadingIcon: element('i'), NcNoteCard: element('div'), NcPopover: { props: ['shown'], emits: ['update:shown'], render() { return h('div', [h('div', { onClick: () => this.$emit('update:shown', !this.shown) }, this.$slots.trigger()), this.shown ? this.$slots.default() : null]) } } }
 })
+vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn(), showSuccess: vi.fn() }))
 vi.mock('../../src/composables/useCallSession.js', () => ({ useCallSession: () => env.session }))
 vi.mock('../../src/composables/useTranscriptFiles.js', () => ({ useTranscriptFiles: () => ({}) }))
 vi.mock('../../src/talk/callSources.js', () => ({ findSources: async () => env.sources, isEncrypted: () => env.isEncrypted }))
@@ -63,7 +64,7 @@ beforeEach(() => {
     env.record = null
     env.isEncrypted = false
     state = reactive({
-        state: 'idle', problem: null, file: null, provider: null, switchedFrom: null, isSilent: false, isBusy: false, hasSaveFailed: false, time: '00:00', live: null,
+        state: 'idle', problem: null, step: null, file: null, provider: null, switchedFrom: null, isSilent: false, isBusy: false, hasSaveFailed: false, time: '00:00', live: null,
         audience: 'none', hasAudienceFailed: false, isHelping: false, startedAt: 1000, seconds: 62,
     })
     const stored = new Map()
@@ -72,6 +73,7 @@ beforeEach(() => {
     sent = shallowRef([])
     env.session = {
         ...toRefs(state),
+        saveAgain: vi.fn(async () => true), getText: () => 'Alles',
         start: vi.fn(),
         join: vi.fn(),
         stop: vi.fn(),
@@ -90,7 +92,7 @@ beforeEach(() => {
                 sent.value = [...before, ...open]
                 return { notes: open, giveBack: () => { sent.value = before } }
             }),
-            chatState: note => sent.value.includes(note) ? 'sent' : null, latest: kind => ({ kind, text: '', person: '', at: 0 }), readPassages: () => [], readWords: () => [], isSettled: () => true, hasRest: shallowRef(false), skipRest: vi.fn(), isLate: shallowRef(false), others: shallowRef([]), lost: shallowRef(null), canWrite: () => true, tellWriting: vi.fn(), recent: () => [], settledAs: () => null, dismiss: vi.fn(async () => {}),
+            chatState: note => sent.value.includes(note) ? 'sent' : null, latest: kind => ({ kind, text: '', person: '', at: 0 }), readPassages: () => [], readWords: () => [], isSettled: () => true, delay: () => 0, hasRest: shallowRef(false), skipRest: vi.fn(), isLate: shallowRef(false), others: shallowRef([]), lost: shallowRef(null), canWrite: () => true, tellWriting: vi.fn(), recent: () => [], settledAs: () => null, dismiss: vi.fn(async () => {}),
         },
     }
     axios.get = vi.fn(async () => ({ data: { hasAi: true, summaryBot: null } }))
@@ -168,24 +170,223 @@ describe('before a transcript', () => {
     it('explains why there is nothing to start with', async () => {
         env.sources = []
         await open()
-        expect(text()).toContain('There is no server for speech recognition')
+        expect(text()).toContain('This browser cannot write down calls in this language yet. Your administration can load Whisper in the settings of Scribe.')
+        expect(page.tab.querySelector('#scribe-talk-language')).toBeTruthy() // another one may work
         expect(button('Start transcript')).toBeUndefined()
     })
 
-    it('offers to continue after reloading the page', async () => {
-        env.record = { file: { fileId: 7 }, startedAt: 5 }
+    it('or that the user allows nothing but a server', async () => {
+        env.sources = []
+        env.config.transcriptionMode = 'server'
         await open()
-        button('Continue transcript').click()
-        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record }))
+        expect(text()).toContain('There is no server for speech recognition')
+        expect(text()).not.toContain('Whisper')
     })
 
-    it.each([['talk', 'Talk does not answer'], ['role', 'Only moderators'], ['engine', 'does not answer'], ['share', 'could not be shared'], ['document', 'could not be opened'], ['document', 'whether your storage is full']])(
+    it('says that the browser is loading its language pack, and lets people cancel', async () => {
+        Object.assign(state, { state: 'connecting', isBusy: true, provider: 'webspeech', step: 'language-pack' })
+        Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { brands: [{ brand: 'Google Chrome', version: '159' }] } })
+        await open()
+        expect(text()).toContain('Downloading the language pack, 100 to 150 MB. With a slow connection this can take half an hour.')
+        expect(button('Cancel')).toBeTruthy()
+        expect(button('Start right away with Whisper')).toBeFalsy()
+        app.unmount()
+        state.step = 'language-pack-other'
+        await open()
+        delete navigator.userAgentData
+        expect(text()).toContain('Downloading the language pack')
+        expect(button('Start right away with Whisper')).toBeTruthy()
+        // It comes a moment later, so it stands behind the button that is there already
+        expect(button('Cancel').compareDocumentPosition(button('Start right away with Whisper'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    })
+
+    it.each([
+        ['Brave', { brands: [{ brand: 'Brave', version: '159' }] }, 'Brave Chrome/159.0', /Your browser may ask whether it may load its speech recognition\. This happens only once\./],
+        ['Firefox', undefined, 'Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0', /Firefox is asking whether it may set up speech recognition/],
+    ])('says in %s that the browser asks first, not that it is loading already', async (name, userAgentData, agent, words) => {
+        vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+        Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: userAgentData })
+        for (const step of ['language-pack', 'language-pack-other']) {
+            Object.assign(state, { state: 'connecting', isBusy: true, provider: 'webspeech', step })
+            await open()
+            expect(text()).toMatch(words)
+            expect(text()).not.toMatch(/\d MB|Downloading/)
+            app.unmount()
+        }
+        delete navigator.userAgentData
+        vi.restoreAllMocks()
+        await open()
+    })
+
+    it('asks for a click after a long wait', async () => {
+        Object.assign(state, { state: 'connecting', isBusy: true, provider: 'webspeech', step: 'confirm' })
+        await open()
+        expect(text()).toContain('Speech recognition is ready')
+        expect(button('Start transcript')).toBeTruthy()
+        expect(button('Cancel')).toBeTruthy()
+        // The red dot says that it is writing along
+        expect(page.tab.querySelector('.talk__dot')).toBeNull()
+        expect(page.tab.querySelector('.talk__status .check-icon')).toBeTruthy()
+    })
+
+    it.each([['talk', 'Talk does not answer'], ['role', 'Only moderators'], ['engine', 'does not answer'], ['no-pack', 'The language pack of the browser could not be loaded. Check your connection, try again, and allow it if your browser asks. Your administration can load Whisper'], ['share', 'could not be shared'], ['document', 'could not be opened'], ['document', 'whether your storage is full']])(
         'explains a problem (%s) and can start again', async (problem, expected) => {
             Object.assign(state, { state: 'failed', problem })
             await open()
             expect(text()).toContain(expected)
             expect(button('Start transcript')).toBeTruthy()
         })
+})
+
+describe('back in the same call, after hanging up, a lost connection or a reload', () => {
+    const buttons = () => [...page.tab.querySelectorAll('button')].filter(({ className }) => className !== 'talk__skip').map(({ textContent }) => textContent.trim())
+    beforeEach(() => { env.record = { file: { fileId: 7 }, startedAt: 5, language: 'en' } })
+
+    it('one click at the very top goes on: in a test it took 40 seconds to find the button below the explanations, and all that was said is missing', async () => {
+        await open()
+        expect(text()).toMatch(/^Scribe is not writing along right now ?Continue transcript/)
+        expect(text()).toContain('in the same document, with the same settings as before. Whatever is said until you continue will be missing.')
+        expect(text()).not.toContain('Transcribe this call')
+        expect(buttons()).toEqual(['Continue transcript', 'Change settings'])
+        button('Continue transcript').click()
+        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record, language: 'en', audience: 'none' }))
+    })
+
+    it('does not go on by itself: whoever hangs up may have ended it on purpose', async () => {
+        await open()
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(env.session.start).not.toHaveBeenCalled()
+    })
+
+    it('also with the same people working on it', async () => {
+        localStorage.setItem('scribe-audience', JSON.stringify({ abc: 'moderators' }))
+        await open()
+        button('Continue transcript').click()
+        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ audience: 'moderators' }))
+    })
+
+    it('the settings can still be changed', async () => {
+        await open()
+        button('Change settings').click()
+        await nextTick()
+        const languages = page.tab.querySelector('#scribe-talk-language')
+        expect(languages.value).toBe('en')
+        languages.value = 'fr'
+        languages.dispatchEvent(new Event('change'))
+        await vi.advanceTimersByTimeAsync(0)
+        button('Continue transcript').click()
+        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record, language: 'fr' }))
+    })
+
+    it('takes the language of the conversation for a transcript from before the update', async () => {
+        delete env.record.language
+        await open({ ...ROOM, liveTranscriptionLanguageId: 'fr' })
+        button('Continue transcript').click()
+        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ language: 'fr' }))
+    })
+
+    it('says what matters before the click: consent, encryption', async () => {
+        env.config.requireConsent = true
+        env.isEncrypted = true
+        await open()
+        expect(text()).toContain('Does everyone agree?')
+        expect(text()).toContain('This call is end-to-end encrypted, the transcript is not')
+    })
+
+    it('does not show the long form for a moment, while Scribe looks for speech recognition', async () => {
+        env.sources = new Promise(() => {})
+        await open()
+        expect(text()).toMatch(/^Scribe is not writing along right now/)
+        expect(button('Continue transcript').disabled).toBe(true)
+        button('Continue transcript').click()
+        expect(env.session.start).not.toHaveBeenCalled()
+    })
+
+    it('says why it does not work, and can be tried again', async () => {
+        Object.assign(state, { state: 'failed', problem: 'engine' })
+        await open()
+        expect(text()).toContain('Speech recognition does not answer. Please try again.')
+        expect(buttons()[0]).toBe('Continue transcript')
+        env.sources = []
+        app.unmount()
+        await open()
+        expect(text()).toContain('This browser cannot write down calls in this language yet')
+        expect(button('Continue transcript')).toBeUndefined()
+    })
+
+    describe('with another tab of Talk open', () => {
+        const hint = () => page.bar.querySelector('button')
+        async function look() {
+            page.isVisible = false
+            await vi.advanceTimersByTimeAsync(1000)
+        }
+
+        it('goes on with one click above the call, and shows it', async () => {
+            await open()
+            await look()
+            expect(hint().textContent).toContain('Continue transcript')
+            hint().click()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(page.openTab).toHaveBeenCalledOnce()
+            expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record, language: 'en' }))
+        })
+
+        it('leads to the tab if the others have to be asked, or if there is nothing to go on with', async () => {
+            env.config.requireConsent = true
+            await open()
+            await look()
+            hint().click()
+            await vi.advanceTimersByTimeAsync(0)
+            app.unmount()
+            env.config.requireConsent = false
+            env.sources = []
+            await open()
+            await look()
+            hint().click()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(page.openTab).toHaveBeenCalled()
+            expect(env.session.start).not.toHaveBeenCalled()
+        })
+
+        it('waits for the server first: somebody else may write by now, and two transcripts help nobody', async () => {
+            let answer
+            axios.get = vi.fn(() => new Promise(resolve => { answer = resolve }))
+            await open()
+            await look()
+            hint().click()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(page.openTab).toHaveBeenCalledOnce()
+            expect(env.session.start).not.toHaveBeenCalled()
+            answer({ data: { hasAi: false, summaryBot: null, transcript: { id: 4, by: 'Ben Kaya', canJoin: false } } })
+            await vi.advanceTimersByTimeAsync(1000)
+            expect(text()).toContain('Ben Kaya is already writing down this call.')
+            expect(env.session.start).not.toHaveBeenCalled()
+        })
+
+        it('only starts the first transcript in the tab, where it says what will happen', async () => {
+            env.record = null
+            await open()
+            await look()
+            expect(hint().textContent).toContain('Start transcript')
+            hint().click()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(env.session.start).not.toHaveBeenCalled()
+        })
+
+        it('does not lose the place of whoever has no mouse', async () => {
+            await open()
+            page.tab.tabIndex = 0
+            document.body.append(page.tab, page.bar)
+            await look()
+            hint().focus()
+            env.session.start = vi.fn(() => Object.assign(state, { state: 'connecting', isBusy: true }))
+            hint().click()
+            await vi.advanceTimersByTimeAsync(1000)
+            expect(document.activeElement).toBe(page.tab)
+            page.tab.remove()
+            page.bar.remove()
+        })
+    })
 })
 
 describe('the keyboard focus', () => {
@@ -198,6 +399,39 @@ describe('the keyboard focus', () => {
         await nextTick()
         await nextTick()
         expect(document.activeElement).toBe(page.tab)
+        page.tab.remove()
+    })
+
+    /** Whoever is on nothing presses the buttons of Talk with the next keys */
+    it.each([
+        ['somebody goes on with Whisper, or it goes on by itself', 'language-pack-other', 'Start right away with Whisper', null, null],
+        ['the language pack is there after all', 'language-pack-other', 'Start right away with Whisper', 'confirm', 'Start transcript'],
+        ['somebody starts after a long wait', 'confirm', 'Start transcript', null, null],
+        ['something else changes', 'language-pack', 'Cancel', 'language-pack-other', 'Cancel'],
+    ])('stays in the tab while speech recognition gets ready: %s', async (what, step, label, next, expected) => {
+        Object.assign(state, { state: 'connecting', isBusy: true, provider: 'webspeech', step })
+        await open()
+        page.tab.tabIndex = 0
+        document.body.append(page.tab)
+        button(label).focus()
+        state.step = next
+        await nextTick()
+        await nextTick()
+        expect(document.activeElement).toBe(expected ? button(expected) : page.tab)
+        page.tab.remove()
+    })
+
+    it('is not fetched into the tab while speech recognition gets ready', async () => {
+        Object.assign(state, { state: 'connecting', isBusy: true, provider: 'webspeech', step: 'language-pack-other' })
+        await open()
+        page.tab.tabIndex = 0
+        document.body.append(page.tab)
+        for (const step of ['confirm', null]) {
+            state.step = step
+            await nextTick()
+            await nextTick()
+            expect(document.activeElement).toBe(document.body)
+        }
         page.tab.remove()
     })
 
@@ -376,10 +610,9 @@ describe('the overview', () => {
         const [david, gerda] = ['David Lang', 'Gerda'].map(name => ({ key: `guests/${name}`, name, user: null }))
         const offered = async () => {
             await press('Task')
-            page.tab.querySelector('.person-field__button').click()
+            page.tab.querySelector('.person-field input').click()
             await nextTick()
-            const names = [...page.tab.querySelectorAll('.person-form ul')][0].textContent
-            await press('Cancel') // the choice
+            const names = page.tab.querySelector('[role=listbox] [role=group]').textContent
             await press('Cancel')
             return ['Gerda', 'David Lang'].filter(name => names.includes(name))
         }
@@ -546,12 +779,10 @@ describe('the overview', () => {
         await nextTick()
         page.tab.querySelector('[aria-label="Change: zwei Angebote einholen"]').click()
         await vi.advanceTimersByTimeAsync(0)
-        page.tab.querySelector('.person-field__button').click()
+        page.tab.querySelector('.person-field input').click()
         await vi.advanceTimersByTimeAsync(0)
         // Two people called Ben: both are there
-        expect([...page.tab.querySelectorAll('.person-form section:first-child li button > span:last-child')].map(name => name.textContent.trim())).toEqual(['Miriam Kaya', 'Gerda', 'Ben', 'Ben'])
-        page.tab.querySelector('.person-field__button').click()
-        await nextTick()
+        expect([...page.tab.querySelector('[role=listbox] [role=group]').querySelectorAll('.person-field__name')].map(name => name.textContent.trim())).toEqual(['Miriam Kaya', 'Gerda', 'Ben', 'Ben'])
         page.tab.querySelector('textarea').value = 'drei Angebote einholen'
         page.tab.querySelector('textarea').dispatchEvent(new Event('input'))
         page.tab.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
@@ -772,8 +1003,20 @@ describe('after a transcript', () => {
         expect(page.tab.querySelector('[role="alert"]')).toBeNull()
         state.hasSaveFailed = true
         await nextTick()
-        expect(page.tab.querySelector('[role="alert"]').textContent).toContain('The transcript could not be saved completely.')
+        const alert = page.tab.querySelector('[role="alert"]')
+        expect(alert.textContent).toContain('The transcript could not be saved completely.')
         expect(result()).toBeTruthy()
+        env.session.saveAgain = vi.fn(async () => { state.hasSaveFailed = false; return true })
+        state.hasSaveFailed = false
+        await nextTick()
+        state.hasSaveFailed = true
+        await nextTick()
+        const again = [...page.tab.querySelectorAll('[role="alert"] button')].find(({ textContent }) => textContent.trim() === 'Try again')
+        again.click()
+        await nextTick()
+        await nextTick()
+        expect(env.session.saveAgain).toHaveBeenCalledOnce()
+        expect(page.tab.querySelector('[role="alert"]')).toBeNull()
     })
 
     it('says so if the text had not caught up at the end', async () => {
@@ -789,20 +1032,40 @@ describe('after a transcript', () => {
         expect(text()).toContain('Nothing was said')
     })
 
-    it('can go on in the same call, with the same explanations as before', async () => {
-        env.config.requireConsent = true
+    it('can go on in the same call, with one click', async () => {
         Object.assign(state, { state: 'done', file: { fileId: 7, title: 'Budgetrunde' } })
         env.record = { file: { fileId: 7 }, startedAt: 5 }
         await open()
         expect(env.session.handOver).not.toHaveBeenCalled()
         button('Continue transcript').click()
+        expect(env.session.handOver).toHaveBeenCalledOnce() // KeptNotes looks after the notes now
+        expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record }))
+        expect(env.session.handOver.mock.invocationCallOrder[0]).toBeLessThan(env.session.start.mock.invocationCallOrder[0])
+        expect(text()).toContain('The transcript is finished') // It stays on top until the new one is under way, so nothing flickers
+    })
+
+    it('… or with a second one, if the others have to be asked', async () => {
+        env.config.requireConsent = true
+        Object.assign(state, { state: 'done', file: { fileId: 7, title: 'Budgetrunde' } })
+        env.record = { file: { fileId: 7 }, startedAt: 5 }
+        await open()
+        button('Continue transcript').click()
         await nextTick()
         expect(env.session.start).not.toHaveBeenCalled()
-        expect(env.session.handOver).toHaveBeenCalledOnce() // KeptNotes looks after the notes now
+        expect(env.session.handOver).toHaveBeenCalledOnce()
         expect(text()).toContain('Ask them briefly: “Scribe is writing along here. Does everyone agree?”')
         expect(progress.at(-1)).toEqual(['idle', 7]) // it goes back into the list below
         button('Continue transcript').click()
         expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record }))
+    })
+
+    it('starts a new one with the form if nothing can go on', async () => {
+        state.state = 'done'
+        await open()
+        button('Start transcript').click()
+        await nextTick()
+        expect(env.session.start).not.toHaveBeenCalled()
+        expect(text()).toContain('Transcribe this call')
     })
 })
 
@@ -996,8 +1259,6 @@ describe('working on it together', () => {
             await second(3)
             expect(env.session.join).not.toHaveBeenCalled()
             button('Continue transcript').click()
-            await nextTick()
-            button('Continue transcript').click()
             expect(env.session.start).toHaveBeenCalledWith(expect.objectContaining({ record: env.record }))
         })
 
@@ -1189,4 +1450,21 @@ describe('working on it together', () => {
         await nextTick()
         expect(text()).toContain('This did not work just now. Nothing was changed.')
     })
+})
+
+it('whoever only looks at the full text sees that the AI reads along, and can switch it off there', async () => {
+    env.session.notes.setAi = vi.fn((is) => { env.session.notes.aiState.value = is ? 'waiting' : 'off' })
+    env.session.notes.aiState.value = 'waiting'
+    await open()
+    Object.assign(state, { state: 'recording', isBusy: true, file: { fileId: 7, title: 'Budgetrunde' } })
+    for (let i = 0; i < 5; i++) await nextTick()
+    const sign = () => page.tab.querySelector('.ai-sign')
+    expect(page.tab.querySelector('.talk__source')).toBeTruthy()
+    expect(sign().textContent).toContain('AI is reading along')
+    sign().click()
+    await nextTick()
+    page.tab.querySelector('.ai-sign__more button').click()
+    await nextTick()
+    expect(env.session.notes.setAi).toHaveBeenCalledWith(false)
+    expect(sign()).toBeNull()
 })

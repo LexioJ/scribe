@@ -78,8 +78,20 @@ describe('readTranscript', () => {
     })
     it('reads a dictation and other texts', () => {
         expect(readTranscript('Brief\n\nScribe - 24.12.2026\n\nSehr geehrte Damen').body).toBe('Sehr geehrte Damen')
-        expect(readTranscript('Nur Text')).toEqual({ date: '', start: '', end: '', participants: [], seconds: 0, body: 'Nur Text', notes: {} })
+        expect(readTranscript('Nur Text')).toEqual({ date: '', start: '', end: '', remark: '', participants: [], seconds: 0, body: 'Nur Text', notes: {} })
     })
+    it('takes the notes apart, whatever language they were written down in', () => {
+        const read = (...lines) => readTranscript(['x', 'Scribe - 24.12.2026, 08:30', ...lines].join('\n\n'))
+        expect(read('Überblick', 'Beschlüsse', 'Start im März (00:12:31)', 'Notizen', 'Saal frei', 'Anna (00:00:01 - 00:00:15)', 'Hallo.'))
+            .toMatchObject({ notes: { decision: ['Start im März'], point: ['Saal frei'] }, body: 'Anna (00:00:01 - 00:00:15)\nHallo.' })
+        // Nobody has said anything
+        expect(read('Überblick', 'Aufgaben', 'Ben: Saal buchen')).toMatchObject({ notes: { task: ['Ben: Saal buchen'] }, body: '' })
+    })
+    it('takes two overviews for one: two people have written the first entry at the same moment', () => {
+        const { notes } = readTranscript(['Budgetrunde', 'Scribe - 24.12.2026, 08:30', 'Overview', 'Notes', 'The oak is old (00:00:02)', 'Overview', 'Decisions', 'The oak stays (00:00:03)', 'Anna (00:00:04 - 00:00:09)', 'Good morning.'].join('\n\n'))
+        expect(notes).toEqual({ point: ['The oak is old'], decision: ['The oak stays'] })
+    })
+
     it('takes the notes above it apart, without their times', () => {
         const spoken = ['@Anna Huber (00:00:01 - 00:00:15)', 'Decisions', 'Hallo. (00:00:01)']
         const { notes, body } = readTranscript([
@@ -193,6 +205,10 @@ describe('parseAnswer', () => {
         expect(task('Anna: Bilder schicken bis Mittwoch (by Mittwoch)')).toBe('Anna: Bilder schicken bis Mittwoch')
         const english = ['Anna: send it (by Friday)', 'Ben: ask the council by January 31', 'Ben: finish it by tomorrow', 'Anna: Text by Mitterer übersetzen']
         for (const line of english) expect(task(line)).toBe(line)
+    })
+    it('a section that was asked for with its name in the other language is still the one of the template', () => {
+        const german = [{ name: 'Beschlüsse', instruction: 'x', note: 'decision' }]
+        expect(parseAnswer('### 1 Decisions\n### Decisions\nWe move in March', german)).toEqual(['We move in March'])
     })
     it('accepts an answer without heading for a single section', () => {
         expect(parseAnswer('Alles gut.', [sections[0]])).toEqual(['Alles gut.'])

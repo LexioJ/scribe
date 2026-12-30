@@ -27,9 +27,10 @@ class ProviderService {
         private IConfig $config,
     ) {}
 
-    public function getProvider(): string {
-        $provider = $this->config->getAppValue(Application::APP_ID, 'provider', self::PROVIDER_TRANSFORMERS);
-        return in_array($provider, self::VALID_PROVIDERS, true) ? $provider : self::PROVIDER_TRANSFORMERS;
+    /** @return string|null null as long as nobody has chosen. Only the browser knows then what works, see engineChoice.js */
+    public function getProvider(): ?string {
+        $provider = $this->config->getAppValue(Application::APP_ID, 'provider', '');
+        return in_array($provider, self::VALID_PROVIDERS, true) ? $provider : null;
     }
 
     /**

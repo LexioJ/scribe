@@ -84,6 +84,19 @@ it('shows a new name above everything the person has said so far', () => {
     expect(tiptap.getText()).toContain('Anna Berger (00:00:05 - 00:00:06)')
 })
 
+describe('an entry that somebody else has written before the first section reached them', () => {
+    it('stands below that section, but nobody has said it, and in the text for the minutes it stands above', () => {
+        say(anna, 'Guten Morgen.', 0, 4)
+        const html = tiptap.getHTML().replace(/<p><\/p>$/, '')
+        tiptap.commands.setContent(`${html}<h2>Überblick</h2><p><strong>Beschlüsse</strong></p><ul><li><p>Der Ahorn bleibt <em>(00:00:02)</em></p></li></ul>`)
+        say(anna, 'Wir beginnen.', 4, 8)
+        say(ben, 'Gern.', 20, 22)
+        expect(editor.getSections().map(({ text }) => text)).toEqual(['Guten Morgen. Wir beginnen.', 'Gern.'])
+        expect(editor.isEdited()).toBe(false)
+        expect(editor.getContent().split('\n\n').slice(2)).toEqual(['Überblick', 'Beschlüsse', 'Der Ahorn bleibt (00:00:02)', 'Anna (00:00:00 - 00:00:08)', 'Guten Morgen. Wir beginnen.', 'Ben (00:00:20 - 00:00:22)', 'Gern.', ''])
+    })
+})
+
 describe('the Text app', () => {
     it('may still be loading', async () => {
         const text = window.OCA.Text

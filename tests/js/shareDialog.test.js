@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/router', () => ({ generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key]), generateOcsUrl: path => `/ocs${path}` }))
-vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => fallback }))
+const state = vi.hoisted(() => ({ capabilities: null }))
+vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => app === 'core' ? state[key] ?? fallback : fallback }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'gerda', displayName: 'Gerda Lehner' }) }))
 const http = vi.hoisted(() => ({ get: null, post: null, delete: null }))
 vi.mock('@nextcloud/axios', () => ({ default: http }))
@@ -161,4 +162,44 @@ it('says so if it is not allowed', async () => {
 
 it('everything else is in Files', () => {
     expect(root.querySelector('a').getAttribute('href')).toBe('/apps/files/files/7?dir=%2FScribe&opendetails=true')
+})
+
+describe('nobody found', () => {
+    const said = () => flat(root.querySelector('.person-form [role=status]'))
+    const type = async (name) => {
+        const input = root.querySelector('.person-form input')
+        input.value = name
+        input.dispatchEvent(new Event('input'))
+        await new Promise(resolve => setTimeout(resolve, 300))
+        await settle()
+    }
+
+    it('says so: four of five people waited in front of an empty space', async () => {
+        expect(said()).toBe('')
+        await type('Miriam')
+        expect(offered()).toEqual([])
+        expect(said()).toContain('Nobody found for “Miriam”.')
+        await type('Kar')
+        expect([offered(), said()]).toEqual([['Karim Haddad'], ''])
+    })
+
+    it.each([[true, true], [false, false], [undefined, false]])('offers a link for people without an account only if links are allowed (%s)', async (enabled, isOffered) => {
+        app.unmount()
+        state.capabilities = { files_sharing: { public: { enabled } } }
+        app = createApp({ render: () => h(ShareDialog, { file: { path: 'Scribe/Umzug.md', fileId: 7 }, title: 'Umzug', people: [] }) })
+        app.mount(root)
+        await settle()
+        await type('Miriam')
+        expect(said().includes('Whoever has no account can read it with a link.')).toBe(isOffered)
+    })
+
+    it('says something else if the search has failed', async () => {
+        const works = http.get
+        http.get = vi.fn(async () => { throw new Error('offline') })
+        await type('Miriam')
+        expect(said()).toBe('The search did not work. Please try again.')
+        http.get = works
+        await type('Karim')
+        expect(said()).toBe('')
+    })
 })

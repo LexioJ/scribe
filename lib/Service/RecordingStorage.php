@@ -8,6 +8,7 @@ use OCP\Files\IRootFolder;
 use OCP\Files\NotFoundException;
 use OCP\Files\SimpleFS\ISimpleFolder;
 use OCP\IConfig;
+use Psr\Log\LoggerInterface;
 
 /**
  * Sound and results between recording and finished transcript. They live in the
@@ -15,6 +16,7 @@ use OCP\IConfig;
  */
 class RecordingStorage {
     private const FOLDER = 'recordings';
+    private const TESTS = 'tests';
     private const AUDIO = 'recording.webm';
     private const RESULT = 'result.md';
 
@@ -22,6 +24,7 @@ class RecordingStorage {
         private IAppData $appData,
         private IRootFolder $rootFolder,
         private IConfig $config,
+        private LoggerInterface $logger,
     ) {}
 
     public function addChunk(int $id, int $number, string $data): void {
@@ -79,17 +82,41 @@ class RecordingStorage {
     /** The sound as a regular file, as AI apps expect it */
     public function audio(int $id): File {
         $this->folder($id)->getFile(self::AUDIO);
-        $file = $this->rootFolder->get(implode('/', [
-            'appdata_' . $this->config->getSystemValueString('instanceid'),
-            'scribe',
-            self::FOLDER,
-            (string)$id,
-            self::AUDIO,
-        ]));
+        return $this->regularFile(self::FOLDER, (string)$id, self::AUDIO);
+    }
+
+    private function path(string ...$path): string {
+        return implode('/', ['appdata_' . $this->config->getSystemValueString('instanceid'), 'scribe', ...$path]);
+    }
+
+    private function regularFile(string ...$path): File {
+        $file = $this->rootFolder->get($this->path(...$path));
         if (!$file instanceof File) {
             throw new NotFoundException();
         }
         return $file;
+    }
+
+    /**
+     * AI apps only take regular files.
+     *
+     * @template T
+     * @param callable(File): T $use
+     * @return T
+     */
+    public function withTestSound(string $sound, callable $use): mixed {
+        $name = uniqid('check-') . '.wav';
+        try {
+            $folder = $this->appData->getFolder(self::TESTS);
+        } catch (NotFoundException) {
+            $folder = $this->appData->newFolder(self::TESTS);
+        }
+        $file = $folder->newFile($name, $sound);
+        try {
+            return $use($this->regularFile(self::TESTS, $name));
+        } finally {
+            $file->delete();
+        }
     }
 
     /** Keep the finished text and drop the sound */
@@ -105,9 +132,16 @@ class RecordingStorage {
 
     public function delete(int $id): void {
         try {
-            $this->folder($id)->delete();
+            $folder = $this->folder($id);
+            // Nextcloud says nothing if the disk refuses it, and remembers folders that are gone. Only the storage knows.
+            $node = $this->rootFolder->get($this->path(self::FOLDER, (string)$id));
         } catch (NotFoundException) {
-            // Nothing was stored
+            return; // Nothing was stored, or somebody has deleted it meanwhile
+        }
+        [$storage, $place] = [$node->getStorage(), $node->getInternalPath()];
+        $folder->delete();
+        if ($storage->file_exists($place)) {
+            $this->logger->error("[Scribe] Could not delete the sound of recording $id from the app storage. Does the web server own all files there?");
         }
     }
 

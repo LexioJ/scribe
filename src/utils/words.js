@@ -24,6 +24,9 @@ const DAY = '(?:\\d{1,2}\\.|(?:ers|zwei|drit|vier|fünf|sechs|sieb|sieben|ach|ne
 const JAENNER = new RegExp(`(?<![\\p{L}\\p{N}])(${DAY}\\s+)(?:nähner|jähner|jäner|janer|jänger|jänne|jenner)(?![\\p{L}\\p{N}])`, 'giu')
 const correctMonth = text => text.replace(JAENNER, '$1Jänner')
 
+/** "connectx" is certainly ConnectX, but "essen" is not always the city */
+export const hasOwnCapitals = word => [...word].length >= 4 && /.\p{Lu}/u.test(word)
+
 /**
  * @param {Array<{word: string, heard: string[]}>} words Later ones win
  * @returns {(text: string) => string}
@@ -31,18 +34,11 @@ const correctMonth = text => text.replace(JAENNER, '$1Jänner')
 export function createCorrection(words = []) {
     const replacements = new Map()
     for (const { word, heard } of words) {
-        // "connectx" is certainly ConnectX, but "essen" is not always the city
-        const isDistinct = [...word].length >= 4 && /.\p{Lu}/u.test(word)
-        for (const wrong of isDistinct ? [...heard, word] : heard) replacements.set(wrong.toLowerCase(), word)
+        for (const wrong of hasOwnCapitals(word) ? [...heard, word] : heard) replacements.set(wrong.toLowerCase(), word)
     }
     if (!replacements.size) return correctMonth
     const pattern = createPattern(replacements.keys())
     return text => correctMonth(text).replace(pattern, match => replacements.get(match.replace(/\s+/g, ' ').toLowerCase()) ?? match)
-}
-
-/** "Czepanski, Schipanski" → two spellings */
-export function splitHeard(text) {
-    return [...new Set(text.split(/[,;\n]/).map(part => part.trim()).filter(Boolean))]
 }
 
 /**

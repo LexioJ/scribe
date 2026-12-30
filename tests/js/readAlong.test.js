@@ -39,6 +39,7 @@ it.each(['text-audio', 'audio'])('the start page asks for no sound, and remember
     select.dispatchEvent(new Event('change'))
     await nextTick()
     const [meeting, , captions] = root.querySelectorAll('.card')
+    expect(captions.textContent).toContain('Only text you keep is saved.')
     captions.click()
     expect(starts.at(-1)).toMatchObject({ purpose: 'captions', keep: 'text' })
     expect(readStartChoice().keep).toBe(keep)
@@ -62,7 +63,7 @@ describe('a recording', () => {
         fake.upload = vi.fn(() => ({ stop() {}, finish: async () => true, cancel() {}, pause() {}, resume() {} }))
         fake.engine = {
             connect: async (own) => { handlers = own }, finish: async () => true, disconnect() {}, pause() {}, resume() {}, sendAudio() {},
-            activeProvider: ref('webspeech'), connectionState: ref('connected'), connectStep: ref('ready'), transcriptionLag: ref(0), getProviderInfo: () => ({ supportsDiarization: false }),
+            activeProvider: ref('webspeech'), connectionState: ref('connected'), hasStopped: ref(false), connectStep: ref('ready'), transcriptionLag: ref(0), getProviderInfo: () => ({ supportsDiarization: false }),
         }
         fake.capture = {
             startCapture: vi.fn(async () => { fake.capture.isRecording.value = true }), prepareDisplay: async () => {}, discardPrepared() {}, pauseCapture() {}, resumeCapture() {}, changeFormat() {},

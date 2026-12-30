@@ -5,10 +5,12 @@ namespace OCA\Scribe\Controller;
 use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\CallDocumentsService;
 use OCA\Scribe\Service\RecorderPage;
+use OCA\Scribe\Service\TextService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
 use OCP\AppFramework\Http\ContentSecurityPolicy;
+use OCP\AppFramework\Http\FeaturePolicy;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Services\IInitialState;
 use OCP\IRequest;
@@ -19,6 +21,7 @@ class PageController extends Controller {
         IRequest $request,
         private RecorderPage $page,
         private CallDocumentsService $documents,
+        private TextService $text,
         private IInitialState $initialState,
         private ?string $userId,
     ) {
@@ -33,6 +36,7 @@ class PageController extends Controller {
         Util::addStyle(Application::APP_ID, 'scribe-main');
         $this->page->prepare((string)$this->userId);
         $this->initialState->provideInitialState('callTranscripts', $this->documents->ownTranscripts((string)$this->userId));
+        $this->initialState->provideInitialState('hasAi', $this->text->isReady());
 
         $response = new TemplateResponse(Application::APP_ID, 'main');
 
@@ -44,6 +48,11 @@ class PageController extends Controller {
         $csp->allowEvalWasm(true);
         $this->page->allowSpeechServer($csp);
         $response->setContentSecurityPolicy($csp);
+
+        // Nextcloud forbids the microphone to every page. Talk allows it everywhere, so a server with Talk does not show if this is missing.
+        $policy = new FeaturePolicy();
+        $policy->addAllowedMicrophoneDomain("'self'");
+        $response->setFeaturePolicy($policy);
 
         return $response;
     }

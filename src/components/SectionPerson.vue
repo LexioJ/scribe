@@ -18,6 +18,8 @@
             :class="{ 'section-person--steady': isGoingThrough }"
             :label="t('scribe', 'Who said this?')"
             :people="others"
+            :voice="canBeMe && (isGoingThrough || !isMe) ? section.name : null"
+            :is-me="isMe"
             @submit="(name, user) => assign({ name, userId: user?.id ?? null })"
             @cancel="close">
             <p ref="quoteBox" class="section-person__quote" :style="quoteHeight && { minHeight: `${quoteHeight}px` }"><q>{{ quote }}</q></p>
@@ -50,6 +52,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcPopover } from '@nextcloud/vue'
 import PersonForm from './PersonForm.vue'
+import { currentPerson } from '../utils/currentPerson.js'
 import { isSamePerson, isUnnamed, listChoices } from '../utils/overview.js'
 import { splitSentences } from '../utils/sections.js'
 import { shorten } from '../utils/shorten.js'
@@ -78,6 +81,8 @@ const props = defineProps({
     known: { type: Array, default: () => [] },
     /** False while a better text is on its way, which would not replace a changed one */
     canName: { type: Boolean, default: true },
+    /** Not after reading along, or if somebody may only read it */
+    canBeMe: { type: Boolean, default: true },
     /** Not during a recording: the text goes on growing, and undo would take away its end */
     canUndo: { type: Boolean, default: true },
 })
@@ -108,6 +113,8 @@ const isWanted = ({ name }) => !isUnnamedOnly.value || isUnnamed(name)
 const previous = computed(() => section.value.all.findLastIndex((other, i) => i < section.value.index && isWanted(other)))
 const next = computed(() => section.value.all.findIndex((other, i) => i > section.value.index && isWanted(other)))
 
+const me = currentPerson()
+const isMe = computed(() => me !== null && isSamePerson(section.value, me))
 const others = computed(() => {
     const isCurrent = person => isSamePerson(section.value, person)
     // Whoever goes from one to the next can confirm a name as well

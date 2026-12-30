@@ -16,8 +16,8 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('a transcript interrupted by reloading the page', () => {
     it('is found again in the same call', () => {
-        saveRecord({ userId: 'anna', room, file, startedAt: 5000 })
-        expect(findRecord('anna', room)).toEqual({ file, startedAt: 5000 })
+        saveRecord({ userId: 'anna', room, file, startedAt: 5000, language: 'en' })
+        expect(findRecord('anna', room)).toEqual({ file, startedAt: 5000, language: 'en' })
     })
 
     it('does not belong to the next call, another conversation or another account', () => {

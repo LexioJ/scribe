@@ -6,9 +6,13 @@
  * measure with `minutes-bench/evidence-lines.mjs check` and `evidence-fresh.mjs truth` in the maintainer's test folder, and afterwards
  * with new conversations: what the rules were made with always looks better.
  */
+import { findNewNumbers, isValueIn, listValues } from './draftCheck.js'
 import { ANSWER_SECONDS, isKin, splitPerson } from './notes.js'
 import { splitSentences } from './sections.js'
 import { asQuestion, isAnnouncement, isDecision, isPlan, isPromise, isTold, isUnsettled } from './spoken.js'
+import { plainNumbers } from './phrase.js'
+import { findDigits } from './spokenDigits.js'
+import { findTimes } from './spokenTimes.js'
 import { isRelated, listTopics } from './topicWords.js'
 import { parseHeading } from './transcriptDocument.js'
 
@@ -39,6 +43,11 @@ const WORDS_AROUND = 15
 const MAX_AROUND = 120
 /** The AI likes to choose other verbs, but hardly ever other nouns */
 const NO_NOUN = 0.5
+/** So much of what a line is about has to stand where another day or amount was named for it, and so little where its own one was */
+const SAME_MATTER = 0.3
+const OTHER_MATTER = 0.35
+/** Sentences of a dictation in which somebody may still correct what was said */
+const CORRECTED_WITHIN = 2
 
 /**
  * Who has said what, and the sentences or parts of them a passage may consist of. `speech` is the place of the speech in the list.
@@ -90,6 +99,13 @@ function write(parts) {
     }).join(' ')
 }
 
+/** "Half past two", "2:30 p.m." and "14:30" are the same, and so are "fourteen fifty" and "$1,450". Not in German: "um sechs statt um dreiviertel sechs" is about six. */
+function withPlainNumbers(text) {
+    const times = findTimes(text).filter(({ minutes, text: said }) => minutes % 60 && !/halb|viertel|vor|nach|uhr/i.test(said))
+    const timed = times.reduceRight((left, { minutes, text: said, index }) => `${left.slice(0, index)}${Math.floor(minutes / 60) || 12}${String(minutes % 60).padStart(2, '0')}${left.slice(index + said.length)}`, text)
+    return findDigits(plainNumbers(timed), 2).reduceRight((left, { text: said, digits, index }) => digits.length > 4 ? left : left.slice(0, index) + digits + left.slice(index + said.length), plainNumbers(timed))
+}
+
 /** Of several sentences about the same matter, one that settles it */
 const SOUNDS = {
     decision: ({ text }) => isDecision(text) ? 1 : isPlan(text) ? 0.4 : 0,
@@ -99,10 +115,11 @@ const SOUNDS = {
 
 /**
  * @param {string} body the transcript without its title, see readTranscript()
- * @returns {{find: Function, findNearest: Function, findNumbers: Function, listAround: Function, isReliable: boolean}}
+ * @returns {{find: Function, findOtherValue: Function, findNearest: Function, findNumbers: Function, listAround: Function, isReliable: boolean}}
  *   find: (line, kind) => [{ name, at, text }], what was said about a line: mostly one or two places, or none. `kind` as in noteKinds.js, if
  *   the section has one. No name and time in dictations.
  *   findNearest: the same where nothing was found: what comes closest. For 10 of 11 right lines it was the right place, only said in other words.
+ *   findOtherValue: (line, kind) => a day, time or amount of the line that was named for something else, and the one that was named for this
  *   findNumbers: (text) => the same for the days and amounts in a summary
  *   listAround: (passages) => [{ name, at, parts: [{ text, isQuote }] } | null], what was said before and after. null: something is left out
  *   isReliable: if nothing is found, it probably was not said. Not so in Chinese, Korean or Hindi, where words cannot be told apart like this.
@@ -117,7 +134,7 @@ export function createEvidence(body) {
     /** Days and amounts, but not "drei Angebote" */
     const numbersAt = units.map(() => [])
     units.forEach(({ text }, i) => {
-        for (const [word, { isNoun, isTime, isCount, unit }] of listTopics(text, names)) {
+        for (const [word, { isNoun, isTime, isCount, unit }] of listTopics(withPlainNumbers(text), names)) {
             const placesOf = isTime ? times : matters
             if (!placesOf.has(word)) placesOf.set(word, [])
             placesOf.get(word).push(i)
@@ -135,7 +152,7 @@ export function createEvidence(body) {
 
     /** What a text is about, where that was said, and how much it tells */
     function readTopics(text, isNear = false) {
-        const topics = [...listTopics(text, names)].map(([word, { isNoun, isFirst, isTime, isCount, unit }]) => (
+        const topics = [...listTopics(withPlainNumbers(text), names)].map(([word, { isNoun, isFirst, isTime, isCount, unit }]) => (
             { word, unit, isNoun: isNoun || (isFirst && isKnownNoun(word)), isTime, isNumber: /^\d/.test(word), isCount, places: (isTime ? findTime : isNear ? findKin : findMatter)(word) }
         ))
         const hasNouns = topics.some(({ isNoun, isTime }) => isNoun && !isTime) // English has only names
@@ -161,7 +178,8 @@ export function createEvidence(body) {
         return tell([...places].sort((a, b) => a - b).map(i => units[i]))
     }
 
-    function find(line, kind, minShare = MIN_SHARE) {
+    /** @returns {number[]} which units stand below a line */
+    function findPlaces(line, kind, minShare = MIN_SHARE) {
         const { person, text } = kind === 'task' ? splitPerson(line, people) : { person: '', text: line }
         const { topics, hasNouns } = readTopics(text, minShare < MIN_SHARE)
         const soundOf = (i) => SOUNDS[kind]?.(units[i], person) ?? 0
@@ -247,7 +265,59 @@ export function createEvidence(body) {
             if (!best.sound && !more.length) places.push(...findOutcome(Math.max(...places)))
             places.push(...findLater(places))
         }
-        return tell([...new Set(places)].sort((a, b) => a - b).slice(-MAX_PLACES).map(i => units[i]))
+        return [...new Set(places)].sort((a, b) => a - b).slice(-MAX_PLACES)
+    }
+    const find = (line, kind, minShare) => tell(findPlaces(line, kind, minShare).map(i => units[i]))
+
+    /** Values of a part, without those that may be cut off at its edges */
+    const valuesAt = remember(i => {
+        const { words, from, to } = units[i]
+        const text = words.slice(from, to).join(' ')
+        return listValues(text).filter(({ index, written }) => (index || !from) && (index + written.length < text.length || to === words.length))
+    })
+    /**
+     * "Reserve the truck (by March 30)" where they said "by March 26": the day was named, but for something else. In case of doubt
+     * null: only if a single other one was named for this matter, and its own one nowhere near it and only together with other things.
+     *
+     * There is no button for it: in 15 of 220 lines, what was named for this matter was not right either ("ab ersten März", and
+     * then April).
+     *
+     * @returns {{type: 'value', written: string, index: number, said: string}|null} written and index: where it stands in the
+     *   line, said: what was named for this matter
+     */
+    function findOtherValue(line, kind) {
+        const values = listValues(line)
+        const { person } = kind === 'task' ? splitPerson(line, people) : { person: '' }
+        for (const { index, written, type, key } of values) {
+            // "From May 18 to May 27", "$12 for adults and $6 for children": nobody knows which one belongs to what
+            const alike = values.filter(other => other.type === type)
+            if (alike.some(other => other.key !== key)) continue
+            const matter = alike.reduceRight((left, other) => `${left.slice(0, other.index)} ${left.slice(other.index + other.written.length)}`, line)
+            const { topics: named, hasNouns } = readTopics(kind === 'task' ? splitPerson(matter, people).text : matter)
+            const topics = named.filter(({ isTime }) => !isTime)
+            const all = weigh(topics)
+            const weighAt = (i) => weigh(topics.filter(({ places }) => places.has(i)))
+            const places = findPlaces(matter, kind)
+            if (!places.length || !findNewNumbers(written, places.map(i => units[i].text).join('\n')).length) continue
+            const sources = places.filter(i => valuesAt(i).some(other => other.type === type))
+            const others = new Map(sources.flatMap(i => valuesAt(i).filter(other => other.type === type).map(other => [other.key, other])))
+            if (others.size !== 1 || !sources.some(i => weighAt(i) >= all * SAME_MATTER)) continue
+            const elsewhere = [...units.keys()].filter(i => isValueIn({ type, key }, units[i].text))
+            const last = Math.max(...sources)
+            /** By a noun, if there are any: "Geht das auch später?" and "Dann eben am neunzehnten" are about the same */
+            const isOtherMatter = (i) => !weighAt(i) && [...listTopics(units[i].text, names)].some(([word, { isNoun, isFirst, isTime, isCount }]) => (
+                !isTime && !isCount && !/^\d/.test(word) && (!hasNouns || isNoun || (isFirst && isKnownNoun(word)))))
+            /** "No, make it the 30th" follows soon, unless somebody has asked about something else meanwhile */
+            const isCorrection = (i) => units[i].sentence === units[last].sentence || (i > last && (units[i].at === null ? units[i].sentence - units[last].sentence <= CORRECTED_WITHIN
+                : areClose(units[last], units[i]) && !units.slice(last + 1, i).some(({ text }, n) => text.endsWith('?') && isOtherMatter(last + 1 + n))))
+            const isBeside = (one, other) => one.at === null ? one.sentence === other.sentence : one.speech === other.speech || (one.speech === other.speech - 1 && areClose(one, other))
+            const isAboutIt = (i) => units.some((unit, n) => isBeside(unit, units[i]) && weighAt(n) > all * OTHER_MATTER)
+            /** "Yes, I'll have it in by the 30th" */
+            const isOwnPromise = (i) => person && units[i].name === person && isPromise(units[i].text)
+            if (!elsewhere.length || elsewhere.some(i => !isOtherMatter(i) || isCorrection(i) || isAboutIt(i) || isOwnPromise(i))) continue
+            return { type: 'value', written, index, said: [...others.values()][0].written }
+        }
+        return null
     }
 
     /** What stands below a line was made of these: [{ speech, words, from, to }] */
@@ -303,7 +373,7 @@ export function createEvidence(body) {
 
     const spoken = speeches.map(({ blocks }) => blocks.join(' ')).join(' ')
     const count = (letters) => spoken.match(letters)?.length ?? 0
-    return { find, findNearest: (line, kind) => find(line, kind, MIN_NEAR), findNumbers, listAround, isReliable: count(/\p{Script=Latin}/gu) * 2 >= count(/\p{L}/gu) }
+    return { find, findOtherValue, findNearest: (line, kind) => find(line, kind, MIN_NEAR), findNumbers, listAround, isReliable: count(/\p{Script=Latin}/gu) * 2 >= count(/\p{L}/gu) }
 }
 
 /** "Nein, wir lassen den Drucker reparieren", "Dann halt Wasser", "Na dann, Werkraum für die Filter", "Pump only, then." */

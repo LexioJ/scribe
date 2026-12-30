@@ -1,4 +1,4 @@
-import { DAYS, MONTHS, oneOf, placeIn, takeDeadline } from './deadline.js'
+import { DAYS, MONTHS, oneOf, placeIn, SHORT_MONTHS, takeDeadline } from './deadline.js'
 import { withDue } from './due.js'
 import { isPromise, isRequest, splitAtRequest } from './spoken.js'
 
@@ -37,7 +37,7 @@ const ENGLISH_NUMBER = (() => {
     const words = [...ENGLISH.keys()]
     const below100 = `(?:(?:${words.slice(19).join('|')})(?:[ -](?:${words.slice(0, 9).join('|')}))?|${words.slice(0, 19).reverse().join('|')})(?!\\p{L})`
     const below1000 = `(?:(?:${below100}|a) hundred(?:(?: and)? ${below100})?|${below100})(?!\\p{L})`
-    return new RegExp(`(?<!\\p{L})(?:(?:${below1000}|a) thousand(?:(?: and)? ${below1000})?|${below1000})(?!\\p{L})`, 'giu')
+    return new RegExp(`(?<![\\p{L}\\d])(?:(?:${below1000}|a) thousand(?:(?: and)? ${below1000})?|${below1000})(?!\\p{L})`, 'giu')
 })()
 /** "two hundred and fifty" → 250 */
 function readEnglish(text) {
@@ -49,6 +49,32 @@ function readEnglish(text) {
     }
     return sum + part
 }
+const ENGLISH_DAYS = DAYS.map(words => words.split(' ').at(-1))
+const NAMED_MONTH = `(?:${oneOf(MONTHS, SHORT_MONTHS)})(?!\\p{L})`
+/** "First", "second" and "third" are days only beside a month: "the second point", "the third of March", "March the third" */
+const ENGLISH_ORDINAL = new RegExp(`(?<!\\p{L})(?:(${oneOf(ENGLISH_DAYS.slice(4))})|(${oneOf(ENGLISH_DAYS.slice(1, 4))})(?= (?:of )?${NAMED_MONTH})|(?<=(?<!\\p{L})${NAMED_MONTH}\\.? (?:the )?)(${oneOf(ENGLISH_DAYS.slice(1, 4))}))(?!\\p{L})`, 'giu')
+/** 21 → "21st" */
+export const withSuffix = (day) => `${day}${day % 10 > 3 || day % 10 === 0 || [11, 12, 13].includes(day) ? 'th' : ['st', 'nd', 'rd'][day % 10 - 1]}`
+/** "The twenty-first of March" → "the 21st of March", "March the third" → "March the 3rd" */
+export const withOrdinals = (text) => text.replace(ENGLISH_ORDINAL, word => withSuffix(placeIn(DAYS, word)))
+
+/**
+ * English numbers as nobody but the ear needs them: "a four-hundred-ton crane", "nine thousand six fifty", "twelve grand", "$12k", "three and a
+ * half thousand". Days become "21st". So that joinNumbers() can read the rest.
+ */
+export const plainNumbers = (text) => withOrdinals(text)
+    .replace(/(?<=\p{L})-(?=(?:hundred|thousand|million)(?!\p{L}))/giu, ' ')
+    .replace(/(?<=(?:\p{L}|\d) )grand(?!\p{L})/giu, 'thousand')
+    .replace(/(?<![\d.,:])(\d{1,3}) ?k(?![\p{L}\d])/giu, '$1000')
+    .replace(/(?<![\d.,:])(\d{1,3})\.(\d)(?: ?k| thousand| tausend)(?![\p{L}\d])/giu, '$1$200')
+    .replace(/(?<![\p{L}\d])(\p{L}+|\d{1,3}) and a half (thousand|hundred)(?!\p{L})/giu, (all, count, unit) => {
+        const value = /^\d/.test(count) ? Number(count) : ENGLISH.get(count.toLowerCase())
+        return value ? String((value + 0.5) * (/^h/i.test(unit) ? 100 : 1000)) : all
+    })
+    // "50 thousand"
+    .replace(/(?<![\d.,:])(\d{1,3}) (?:thousand|tausend)(?!\p{L})/giu, '$1000')
+    .replace(/(?<=(?:thousand) (?:one|two|three|four|five|six|seven|eight|nine)) (?=(?:ten|eleven|twelve|\p{L}+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?!\p{L}))/giu, ' hundred ')
+
 /** "fünf tausend" → "fünftausend", "fünf und dreißig" → "fünfunddreißig": speech recognition often writes them apart. English ones become digits. */
 export const joinNumbers = (text) => text.replace(ENGLISH_NUMBER, readEnglish).replace(/(?<!\p{L})((?:ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)) und (?=(?:zwanzig|drei(?:ß|ss)ig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig)(?!\p{L}))/giu, '$1und').replace(/(?<=\p{L}) (?=(?:hundert|tausend)(?!\p{Lu}))/giu, '').replace(/(?<=tausend) (?=\p{L}*hundert)/giu, '')
 
@@ -83,6 +109,8 @@ const YES = /^(?:(?:ja|gut|okay|ok|klar|genau|na|schön|super|prima|und|so)[,.!]
 const ANNOUNCED = [
     // "…, dass neue Bürgerservice eröffnet am" is what speech recognition makes of a colon and "Das neue"
     /^(?:(?:dann )?beschlie(?:ß|ss)en wir|wir beschlie(?:ß|ss)en)(?: (?:also|hiermit|jetzt|damit|somit|(?:das|es) so(?=[:,])))*[:,]? +(?:dass (?=(?:\p{Ll}+e[nrsm]? )?\p{Lu})(?!das|die|der)|(?!dass ))(?=(?:\S+ +){2}\S)/iu,
+    // "So we decide that the opening is on February 27", but not "We agree on that"
+    /^(?:(?:so|then|okay|right|well|now)[,.]? )*(?:we(?: all)? (?:decide|agree) (?:now )?that|(?:it|that)(?:['’]?s| is) (?:decided|settled|agreed)(?: then)?[:,]|we (?:decide|agree)(?: on)?(?: this| the following)?:) +(?=(?:\S+ +){2}\S)/iu,
     /^(?:dann ist das|das ist)(?: (?:also|hiermit|so|jetzt))* (?:beschlossen|entschieden|abgemacht)[:,] +/iu,
 ]
 const ALL_AGREE = /[,.]? (?:sind|seid) (?:\p{L}+ ){0,3}einverstanden\??$/iu
@@ -140,9 +168,16 @@ function turn(rest, verb) {
 }
 
 const MODAL = '(?:werde|kann|könnte|muss|soll|will|möchte|würde)'
+/** "Ich rufe den Elektriker an, das mache ich", "I'll call them, I'll do that": it says so twice */
+const TWICE = /(?<=\p{L}{3,}.*)[,.;–-]+ (?:und |ja,? )?(?:(?:das|dies) (?:mache?|übernehme?|erledige?) ich|(?:das|dies) (?:kann|werde|will) ich (?:machen|übernehmen|erledigen)|ich (?:mache?|übernehme?|erledige?) das|(?:i['’]?ll|i will|i can|let me) (?:do|handle|take care of) (?:that|it|this))(?: (?:schon|dann|gerne?|selbst|noch|gleich|then|myself))*$/iu
+/** … but "die Einladungen, das mache ich" needs its end */
+const sayOnce = (sentence) => {
+    const once = sentence.replace(TWICE, '')
+    return isPromise(once) || isRequest(once) ? once : sentence
+}
 function phraseTask(text) {
     // "…, Jonas?"
-    const sentence = text.trim().replace(/[\s.!?]+$/, '').replace(/, \p{Lu}\p{L}+$/u, '')
+    const sentence = sayOnce(text.trim().replace(/[\s.!?]+$/, '').replace(/, \p{Lu}\p{L}+$/u, ''))
     if (sentence.split(' ').length > MAX_WORDS) return null
     if (isRequest(sentence)) {
         const [before, request] = splitAtRequest(sentence)
@@ -164,7 +199,8 @@ function phraseTask(text) {
     const [, verb, rest] = promise.match(/^ich (\p{Ll}+) (.+)$/iu) ?? promise.match(/^(\p{L}+e) ich (.+)$/iu) ?? []
     if (rest) return turn(rest, fromFirst(verb))
     const [, topic, second, more = ''] = promise.match(/^(.+?) (\p{Ll}+e) ich(?: (.+))?$/u) ?? []
-    return topic ? turn(`${topic} ${more}`.trim(), fromFirst(second)) : null
+    // "Die Einladungen, das mache ich": in doubt as it was said
+    return topic && !/[, ](?:das|dies)$/iu.test(topic) ? turn(`${topic} ${more}`.trim(), fromFirst(second)) : null
 }
 
 /**
@@ -178,5 +214,6 @@ export function phrase(kind, spoken, today = new Date()) {
     // First the deadline: it may stand anywhere, and "ich melde das morgen" means one, but "das morgen melden" may not
     const { text, due } = takeDeadline(spoken, today)
     const words = withDigits(text)
-    return withDue(capitalize(phraseTask(words)) ?? words, due)
+    const bare = words.replace(/[\s.!]+$/, '')
+    return withDue(capitalize(phraseTask(words)) ?? (sayOnce(bare) === bare ? words : sayOnce(bare)), due)
 }

@@ -1,86 +1,108 @@
 <template>
     <aside ref="root" class="people" :aria-label="t('scribe', 'Who is speaking?')">
         <h3>{{ t('scribe', 'Who is speaking?') }}</h3>
-        <!-- Whoever has clicked once would otherwise believe that it has to go on like this -->
-        <div v-if="chosen" class="people__help people__chosen">
-            {{ t('scribe', 'Everything goes to {name} now.', { name: chosen.name }, undefined, { escape: false, sanitize: false }) }}
-            <NcButton variant="secondary" @click="$emit('select', chosen.id)">{{ t('scribe', 'Recognize the voices again') }}</NcButton>
-        </div>
-        <p v-else-if="detectsSpeakers" class="people__help people__help--steady">
-            {{ heardCount ? t('scribe', 'Scribe recognizes the voices. If a name in the text is wrong, click it there.') : t('scribe', 'Scribe recognizes the voices. You can already enter who is there: then one click is enough later.') }}
-        </p>
-        <p v-else-if="people.length > 1" class="people__help">
-            {{ t('scribe', 'Click the person who is speaking, or press their number.') }}
-        </p>
-        <p v-else-if="willDetect" class="people__help">
-            {{ t('scribe', 'You do not have to do anything: after the recording, Scribe tries to tell the voices apart. Or add everyone now and click who is speaking.') }}
-        </p>
-        <!-- Above the list: new voices appear at any time, and would push it away from under the mouse -->
-        <PersonForm
-            v-if="isAdding"
-            :label="t('scribe', 'Name of the person')"
-            @submit="add"
-            @cancel="isAdding = false" />
-        <NcButton v-else variant="tertiary" @click="isAdding = true">
-            <template #icon><PlusIcon :size="20" /></template>
-            {{ t('scribe', 'Add person') }}
-        </NcButton>
-        <ul>
-            <li v-for="(person, index) in people" :key="person.id">
-                <PersonForm
-                    v-if="editingId === person.id"
-                    :label="t('scribe', 'Who is this?')"
-                    :initial-name="person.isNew ? '' : person.name"
-                    :people="othersThan(person)"
-                    @submit="(name, user) => rename(person.id, name, user)"
-                    @cancel="editingId = null">
-                    <template v-if="heard.length">
-                        <q v-for="sentence in heard" :key="sentence" class="people__quote people__quote--single">{{ sentence }}</q>
-                        <!-- The voices are not always told apart well -->
-                        <small v-if="heard.length > 1">{{ t('scribe', 'The name counts for all of this.') }}</small>
-                    </template>
-                </PersonForm>
-                <div v-else class="person" :class="{ 'person--active': person.id === activeId, 'person--new': person.isNew }">
-                    <component
-                        :is="person.isNew || canChoose ? 'button' : 'div'"
-                        class="person__main"
-                        v-bind="person.isNew || canChoose ? { type: 'button', 'aria-pressed': String(person.id === selectedId) } : {}"
-                        @click="person.isNew ? ask(person) : canChoose && $emit('select', person.id)">
-                        <span
-                            class="person__avatar"
-                            :style="{ background: person.color, color: person.color === PRIMARY ? 'var(--color-primary-element-text)' : undefined, '--ring': person.id === activeId ? `${Math.round(level * 16)}px` : '0px' }"
-                            aria-hidden="true">
-                            <PersonAvatar v-if="person.assignedUser" :name="person.name" :user-id="person.assignedUser.id" :size="36" />
-                            <template v-else>{{ person.isNew ? '?' : initials(person.name) }}</template>
-                        </span>
-                        <span class="person__text">
-                            <span class="person__name">{{ person.isNew ? t('scribe', 'New voice') : person.name }}</span>
-                            <!-- Otherwise people have to guess which voice it is -->
-                            <q v-if="person.isNew && saidBy[person.id]" class="people__quote">{{ saidBy[person.id].join(' … ') }}</q>
-                            <small>{{ describe(person, index) }}</small>
-                        </span>
-                    </component>
-                    <NcButton
-                        v-if="!person.isNew"
-                        variant="tertiary"
-                        :aria-label="t('scribe', 'Change name of {name}', { name: person.name })"
-                        @click="ask(person)">
-                        <template #icon><PencilIcon :size="18" /></template>
-                    </NcButton>
-                </div>
-            </li>
-        </ul>
+        <!-- Nobody knows yet whether the voices will be told apart, so nothing to press that would move a moment later -->
+        <template v-if="isReady">
+            <!-- Whoever has clicked once would otherwise believe that it has to go on like this -->
+            <div v-if="chosen" class="people__help people__chosen">
+                {{ t('scribe', 'Everything goes to {name} now.', { name: chosen.name }, undefined, { escape: false, sanitize: false }) }}
+                <NcButton variant="secondary" @click="$emit('select', chosen.id)">{{ t('scribe', 'Recognize the voices again') }}</NcButton>
+            </div>
+            <p v-else-if="detectsSpeakers" class="people__help people__help--steady">
+                {{ heardCount ? t('scribe', 'Scribe recognizes the voices. If a name in the text is wrong, click it there.') : t('scribe', 'Scribe recognizes the voices. You can already enter who is there: then one click is enough later.') }}
+            </p>
+            <!-- The message about it is gone after some seconds, and until somebody clicks, everything goes to one voice -->
+            <p v-else-if="hasLostVoices" class="people__help people__help--steady">
+                {{ people.length > 1
+                    ? hasKeys ? t('scribe', 'Voices are not told apart now. Click whoever is speaking, or press 1 to 9.') : t('scribe', 'Voices are not told apart now. Click whoever is speaking.')
+                    : t('scribe', 'Voices are not told apart now. Add everyone, and click whoever is speaking.') }}
+            </p>
+            <!-- No advice against clicking: a service may hear one voice only, and then nothing else tells who was speaking -->
+            <p v-else-if="people.length > 1 && willDetect" class="people__help">
+                {{ t('scribe', 'After the recording, Scribe tries to tell the voices apart, and then you can give them these names. It is more certain if you click whoever is speaking.') }}
+            </p>
+            <p v-else-if="people.length > 1" class="people__help">
+                {{ hasKeys ? t('scribe', 'Click the person who is speaking, or press their number.') : t('scribe', 'Click the person who is speaking.') }}
+            </p>
+            <p v-else-if="willDetect" class="people__help">
+                {{ t('scribe', 'You do not have to do anything: after the recording, Scribe tries to tell the voices apart. Or add everyone now and click who is speaking.') }}
+            </p>
+            <!-- Above the list: new voices appear at any time, and would push it away from under the mouse -->
+            <PersonForm
+                v-if="isAdding"
+                ref="addForm"
+                :label="t('scribe', 'Name of the person')"
+                @submit="add"
+                @cancel="stopAdding" />
+            <NcButton v-else data-add variant="tertiary" @click="startAdding()">
+                <template #icon><PlusIcon :size="20" /></template>
+                {{ t('scribe', 'Add person') }}
+            </NcButton>
+            <ul>
+                <li v-for="(person, index) in people" :key="person.id">
+                    <PersonForm
+                        v-if="editingId === person.id"
+                        ref="nameForms"
+                        :label="t('scribe', 'Who is this?')"
+                        :initial-name="person.isNew ? '' : person.name"
+                        :people="othersThan(person)"
+                        :voice="isMe(person) ? null : person.name"
+                        @submit="(name, user) => rename(person.id, name, user)"
+                        @cancel="cancel(person.id)">
+                        <template v-if="heard.length">
+                            <q v-for="sentence in heard" :key="sentence" class="people__quote people__quote--single">{{ sentence }}</q>
+                            <!-- The voices are not always told apart well -->
+                            <small v-if="heard.length > 1">{{ t('scribe', 'The name counts for all of this.') }}</small>
+                        </template>
+                    </PersonForm>
+                    <div v-else class="person" :class="{ 'person--active': person.id === activeId, 'person--new': person.isNew, 'person--steady': namedMe.has(person.id) }" :style="namedMe.has(person.id) && { height: `${namedMe.get(person.id)}px` }">
+                        <component
+                            :is="asksFor(person) || canChoose ? 'button' : 'div'"
+                            class="person__main"
+                            :data-voice="person.id"
+                            v-bind="asksFor(person) || canChoose ? { type: 'button', 'aria-pressed': String(person.id === selectedId) } : {}"
+                            @click="asksFor(person) ? ask(person) : canChoose && $emit('select', person.id)">
+                            <span
+                                class="person__avatar"
+                                :style="{ background: person.color, color: person.color === PRIMARY ? 'var(--color-primary-element-text)' : undefined, '--ring': person.id === activeId ? `${Math.round(level * 16)}px` : '0px' }"
+                                aria-hidden="true">
+                                <PersonAvatar v-if="person.assignedUser" :name="person.name" :user-id="person.assignedUser.id" :size="36" />
+                                <template v-else>{{ asksFor(person) ? '?' : initials(person.name) }}</template>
+                            </span>
+                            <span class="person__text">
+                                <span class="person__name">{{ asksFor(person) ? t('scribe', 'New voice') : person.name }}</span>
+                                <!-- Otherwise people have to guess which voice it is -->
+                                <q v-if="(person.isNew || namedMe.has(person.id)) && saidBy[person.id]" class="people__quote">{{ saidBy[person.id].join(' … ') }}</q>
+                                <small :class="{ 'person__line--me': isNameless(person) || namedMe.has(person.id) }">{{ describe(person, index) }}</small>
+                            </span>
+                        </component>
+                        <!-- In the last line of its voice, which keeps its height. A button inside of the other one is not possible. -->
+                        <button v-if="offersMe && isNameless(person)" type="button" class="person__me" :aria-label="`${t('scribe', 'That\'s me')}: ${person.name}`" @click="nameMe(person, $event)">{{ t('scribe', 'That\'s me') }}</button>
+                        <NcButton
+                            v-if="!asksFor(person)"
+                            variant="tertiary"
+                            :aria-label="t('scribe', 'Change name of {name}', { name: person.name })"
+                            @click="ask(person)">
+                            <template #icon><PencilIcon :size="18" /></template>
+                        </NcButton>
+                    </div>
+                </li>
+            </ul>
+        </template>
     </aside>
 </template>
 
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton } from '@nextcloud/vue'
 import PencilIcon from 'vue-material-design-icons/Pencil.vue'
 import PlusIcon from 'vue-material-design-icons/Plus.vue'
 import PersonAvatar from './PersonAvatar.vue'
 import PersonForm from './PersonForm.vue'
+import { currentPerson } from '../utils/currentPerson.js'
+import { focusOn } from '../utils/focus.js'
+import { isUnnamed } from '../utils/overview.js'
 import { PRIMARY } from '../utils/personColors.js'
 import { personKey } from '../utils/transcriptDocument.js'
 
@@ -92,11 +114,18 @@ const props = defineProps({
     /** Voices are told apart after the recording */
     willDetect: { type: Boolean, default: false },
     detectsSpeakers: { type: Boolean, default: false },
+    /** The server told them apart, but another engine has taken over */
+    hasLostVoices: { type: Boolean, default: false },
+    /** False while speech recognition is getting ready */
+    isReady: { type: Boolean, default: true },
     /** The first sentences of everybody, by the ID of the person */
     saidBy: { type: Object, default: () => ({}) },
 })
-const emit = defineEmits(['select', 'rename', 'add'])
+/** me: with the ID of the voice the user says is theirs */
+const emit = defineEmits(['select', 'rename', 'add', 'me'])
 
+/** See App. Without them, nothing here may speak of them. */
+const hasKeys = inject('scribeHasKeys', true)
 const editingId = ref(null)
 const heard = shallowRef([]) // what a new voice had said when somebody began to look for its name
 function ask({ id, isNew }) {
@@ -104,6 +133,16 @@ function ask({ id, isNew }) {
     editingId.value = id
 }
 const isAdding = ref(false)
+const addForm = ref(null)
+const nameForms = ref([])
+let cameFrom = null // where the focus goes back to, for whoever has opened the form with a key
+/** @param {HTMLElement|null} backTo null: to the button that opens it */
+async function startAdding(backTo = null) {
+    cameFrom = backTo
+    isAdding.value = true
+    await nextTick()
+    addForm.value?.focus()
+}
 // Below many people, only its beginning would be in sight, without the names to choose from
 const root = ref(null)
 watch([editingId, isAdding], () => root.value.querySelector('.person-form')?.scrollIntoView?.({ block: 'nearest' }), { flush: 'post' })
@@ -114,6 +153,8 @@ const heardCount = computed(() => props.people.filter(({ isExpected }) => !isExp
  * everything after it went there too. With one voice only, maybe it cannot tell them apart.
  */
 const canChoose = computed(() => !props.detectsSpeakers || heardCount.value === 1)
+/** A click on a voice without a name asks for it. If another engine has taken over from the server, it chooses them like everybody else, and the pencil asks. */
+const asksFor = ({ isNew }) => isNew && props.detectsSpeakers
 /** Somebody the user has chosen although the server tells the voices apart. That holds until it is taken back. */
 const chosen = computed(() => props.detectsSpeakers && props.selectedId ? props.people.find(({ id }) => id === props.selectedId) : null)
 
@@ -125,12 +166,12 @@ function othersThan({ id }) {
 }
 
 function describe(person, index) {
-    if (person.isNew) return t('scribe', 'Who is this?')
+    if (asksFor(person)) return t('scribe', 'Who is this?')
     if (person.id === chosen.value?.id) return t('scribe', 'chosen')
-    if (person.id === activeId.value) return t('scribe', 'speaking now')
+    if (person.id === activeId.value) return t('scribe', 'speaking') // short, because “That's me” stands beside it
     // Nobody has to choose somebody then
     if (props.detectsSpeakers) return person.isExpected && !person.hasText ? t('scribe', 'not heard yet') : ''
-    return index < 9 ? t('scribe', 'Key {number}', { number: index + 1 }) : ''
+    return index < 9 && hasKeys ? t('scribe', 'Key {number}', { number: index + 1 }) : ''
 }
 
 function initials(name) {
@@ -138,15 +179,68 @@ function initials(name) {
     return (words[0][0] + (words.length > 1 ? words.at(-1)[0] : '')).toUpperCase()
 }
 
-function rename(id, name, user) {
-    emit('rename', id, name, user)
-    editingId.value = null
+const me = currentPerson()
+const isMe = ({ assignedUser }) => me !== null && assignedUser?.id === me.userId
+const isNameless = ({ isNew, name }) => isNew || isUnnamed(name)
+/** Once they have their voice, the list stays calm. Whoever has only entered themselves beforehand has none yet. */
+const offersMe = computed(() => me !== null && !props.people.some(person => isMe(person) && (!person.isExpected || person.hasText)))
+/** ID → height: their rows stay as high as they were, otherwise the voices below would move away from under the mouse */
+const namedMe = ref(new Map())
+function nameMe({ id }, { target: button }) {
+    namedMe.value = new Map([...namedMe.value, [id, button.parentElement.offsetHeight]])
+    const next = nextNameless(id)
+    emit('me', id)
+    goTo(next?.id ?? id)
 }
 
+/** The voice without a name that comes after this one, also from the last one to the first */
+function nextNameless(id) {
+    const place = props.people.findIndex(person => person.id === id)
+    return [...props.people.slice(place + 1), ...props.people.slice(0, place)].find(isNameless)
+}
+/**
+ * The button or the form that had the focus is gone. Without this, the next Tab began at the top of the page, a dozen steps
+ * away from the next voice.
+ */
+async function goTo(id) {
+    await nextTick()
+    await nextTick() // first, the page looks after a focus that is lost
+    const row = [...root.value?.querySelectorAll('[data-voice]') ?? []].find(({ dataset }) => dataset.voice === id)
+    focusOn(row?.matches('button') ? row : row?.parentElement.querySelector('button:not(.person__me)'))
+}
+/** Whoever takes a name back does it in the message, which goes then */
+watch(() => props.people.filter(isNameless).map(({ id }) => id), (now, before) => {
+    const back = now.find(id => namedMe.value.has(id) && !before.includes(id))
+    if (back && document.activeElement?.closest('.toastify')) goTo(back)
+})
+
+function rename(id, name, user) {
+    const next = nextNameless(id)
+    emit('rename', id, name, user)
+    editingId.value = null
+    goTo(next?.id ?? id)
+}
+function cancel(id) {
+    editingId.value = null
+    goTo(id)
+}
+
+async function stopAdding() {
+    isAdding.value = false
+    await nextTick()
+    await nextTick()
+    focusOn(cameFrom ?? root.value?.querySelector('[data-add]'))
+}
 function add(name, user) {
     emit('add', name, user)
-    isAdding.value = false
+    stopAdding() // maybe there are more
 }
+
+defineExpose({
+    startAdding,
+    /** @returns {{focus: () => void}|undefined} the form in which somebody has typed a name that is not applied yet */
+    findTyped: () => [addForm.value, ...nameForms.value].find(form => form?.isTyped()),
+})
 </script>
 
 <style scoped>
@@ -207,6 +301,30 @@ function add(name, user) {
 .person:has(button.person__main):hover {
     background: var(--color-background-hover);
 }
+.person {
+    position: relative;
+}
+.person small.person__line--me {
+    min-height: 30px;
+    padding-block-start: 5px;
+}
+/* Above “That's me”, not half behind it. It stays there after the click. */
+.person:has(.person__line--me) > .button-vue {
+    align-self: flex-start;
+}
+.person--steady .person__name {
+    white-space: nowrap;
+}
+.person__me {
+    position: absolute;
+    inset-inline-end: 6px;
+    inset-block-end: 3px;
+    min-height: 28px;
+    margin: 0;
+    padding: 2px 8px;
+    font-size: 13px;
+    white-space: nowrap;
+}
 .person--active {
     border-color: var(--color-primary-element);
     background: var(--color-primary-element-light);
@@ -216,6 +334,8 @@ function add(name, user) {
 }
 .person__main {
     display: flex;
+    /* With a name it is no button any more, and Nextcloud gives those other lines. Its height is kept, see nameMe(). */
+    line-height: 1.25;
     flex: 1;
     min-width: 0;
     align-items: center;
@@ -227,6 +347,16 @@ function add(name, user) {
     color: inherit;
     font-weight: normal;
     text-align: start;
+}
+/* The whole row shows it already. The color Nextcloud adds makes the small text hard to read. */
+.person button.person__main:is(:hover, :focus, :active) {
+    background: none;
+    color: inherit;
+}
+.person button.person__main:focus-visible {
+    outline: 2px solid var(--color-main-text);
+    outline-offset: -2px;
+    border-radius: var(--border-radius-container, 12px);
 }
 .person__avatar {
     display: grid;

@@ -102,7 +102,7 @@ export function useTranscriptFiles({ userId, folder }) {
      * @param {string} parent where the file belongs
      */
     async function withFreeName(titles, request, extension = 'md', parent = folderPath) {
-        const bases = [titles].flat().map(title => toFileName(title) || 'Transcript')
+        const bases = [...new Set([titles].flat().map(title => toFileName(title) || 'Transcript'))]
         const numbered = Array.from({ length: 49 }, (_, i) => `${bases.at(-1)} (${i + 2})`)
         for (const base of [...bases, ...numbered]) {
             const name = `${base}.${extension}`
@@ -128,9 +128,10 @@ export function useTranscriptFiles({ userId, folder }) {
 
     /**
      * Whether a file is locked. While Text gives its lock back, Nextcloud answers 412 as well, and names the condition that has
-     * failed: "If" is the lock, "Overwrite" and "If-None-Match" a name that is taken, "If-Match" another content.
+     * failed: "If" is the lock, "Overwrite" and "If-None-Match" a name that is taken, "If-Match" another content. While Text
+     * stores the file, a MOVE gets 500, and only the name of the exception tells it from any other fault.
      */
-    const isLock = (err) => err.response?.status === 423 || (err.response?.status === 412 && readRefusal(err, 'header').includes('If'))
+    const isLock = (err) => err.response?.status === 423 || (err.response?.status === 500 && readRefusal(err, 'exception').some(name => name.endsWith('LockedException'))) || (err.response?.status === 412 && readRefusal(err, 'header').includes('If'))
 
     /** … because of this file, not another one */
     function isLocked(err, path) {
@@ -158,14 +159,15 @@ export function useTranscriptFiles({ userId, folder }) {
         }
     }
 
-    async function create(title, content = '') {
+    /** @param {boolean} options.isUnique nobody else writes this very text. Two imports with the same name begin with the same one. */
+    async function create(title, content = '', { isUnique = false } = {}) {
         await ensureFolder()
         const file = await withFreeName(title, async (path) => {
             try {
                 await axios.put(url(path), content, { headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'If-None-Match': '*' } })
             } catch (err) {
                 // An answer may get lost or come too late. With this very text it is the file of the try before.
-                const isOwn = content && await propfind(path, 0).then(([entry]) => look(entry)).then(now => now?.content === content, () => false)
+                const isOwn = isUnique && await propfind(path, 0).then(([entry]) => look(entry)).then(now => now?.content === content, () => false)
                 if (!isOwn) throw err
             }
         })
@@ -193,14 +195,14 @@ export function useTranscriptFiles({ userId, folder }) {
      * Text could not write a transcript. Put it into its file, but only if nothing stands there, otherwise into a second one.
      * It may be called again after any problem: whatever has arrived already is found again.
      *
-     * @param {{fileId: number|undefined, title: string}} file without an ID if there is none yet
+     * @param {{fileId: number|undefined, title: string|string[]}} file without an ID if there is none yet, see withFreeName() for several titles
      * @returns {Promise<object>} the file with this content
      */
     async function keep(file, content) {
         for (let isLast = false; ; isLast = true) {
             const now = file.fileId ? await look(file) : null
             if (now?.content === content) return { ...file, path: now.path }
-            if (!now || now.content === null || now.content.trim()) return create(file.title, content)
+            if (!now || now.content === null || now.content.trim()) return create(file.title, content, { isUnique: true })
             try {
                 // The server refuses it if somebody has written something since
                 await whenUnlocked(() => axios.put(url(now.path), content, {
@@ -210,7 +212,7 @@ export function useTranscriptFiles({ userId, folder }) {
             } catch (err) {
                 warn('Could not write into the empty transcript', err)
                 // Somebody else keeps it open, or it must not be changed any more
-                if (isLast && (err.response?.status === 403 || isLock(err))) return create(file.title, content)
+                if (isLast && (err.response?.status === 403 || isLock(err))) return create(file.title, content, { isUnique: true })
                 if (isLast) throw err
             }
         }
@@ -237,17 +239,26 @@ export function useTranscriptFiles({ userId, folder }) {
         if (`${toFileName(title)}.md` === path.split('/').pop()) {
             return { path, title }
         }
-        return withFreeName(title, target => whenUnlocked(() => axios({
-            method: 'MOVE',
-            url: url(path),
-            headers: { Destination: url(target), Overwrite: 'F' },
-        }), { fileId, target }), 'md', path.split('/').slice(0, -1).join('/'))
+        return withFreeName(title, async (target) => {
+            try {
+                await whenUnlocked(() => axios({
+                    method: 'MOVE',
+                    url: url(path),
+                    headers: { Destination: url(target), Overwrite: 'F' },
+                }), { fileId, target })
+            } catch (err) {
+                // It may have the new name although the server had a fault behind that
+                const isUnclear = !err.response || err.response.status === 404 || err.response.status >= 500
+                if (!isUnclear || !await look({ fileId }).then(now => now?.path === target, () => false)) throw err
+            }
+        }, 'md', path.split('/').slice(0, -1).join('/'))
     }
 
     /** Moves the file to the user's trash bin. */
     async function remove({ path, fileId }) {
         await whenUnlocked(() => axios({ method: 'DELETE', url: url(path) }), { fileId })
-        files.value = files.value.filter(file => file.path !== path)
+        // The list may still have its name of before
+        files.value = files.value.filter(file => file.path !== path && file.fileId !== fileId)
     }
 
     /** Share a transcript in a conversation; the message appears with it in the chat. */

@@ -1,5 +1,6 @@
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
+import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
 import { generateOcsUrl } from '@nextcloud/router'
 import { PERMISSION_READ, PERMISSION_UPDATE } from './shareWithConversation.js'
@@ -45,6 +46,9 @@ export async function findReaders(search) {
         detail: shareType === GROUP ? t('scribe', 'Group') : '',
     })).filter(({ userId }) => userId !== getCurrentUser().uid)
 }
+
+/** Whether this user may create links for people without an account. If Nextcloud does not say, no. */
+export const mayShareLinks = () => loadState('core', 'capabilities', null)?.files_sharing?.public?.enabled === true
 
 /** They get to know it by a notification of Nextcloud */
 export async function shareForReading(path, { userId, groupId }) {

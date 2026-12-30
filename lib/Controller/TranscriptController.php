@@ -3,20 +3,15 @@ declare(strict_types=1);
 namespace OCA\Scribe\Controller;
 
 use OCA\Scribe\AppInfo\Application;
-use OCA\Scribe\Service\Failure;
 use OCA\Scribe\Service\Shares;
-use OCA\Scribe\Service\TextSessions;
+use OCA\Scribe\Service\TextLock;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\Files\File;
 use OCP\Files\IRootFolder;
-use OCP\Files\Lock\ILock;
-use OCP\Files\Lock\ILockManager;
-use OCP\Files\Lock\LockContext;
 use OCP\Lock\LockedException;
 use OCP\IRequest;
-use Psr\Log\LoggerInterface;
 
 class TranscriptController extends Controller {
     /** A transcript of 24 hours has about 1 MB */
@@ -25,9 +20,7 @@ class TranscriptController extends Controller {
     public function __construct(
         IRequest $request,
         private IRootFolder $rootFolder,
-        private ILockManager $lockManager,
-        private TextSessions $sessions,
-        private LoggerInterface $logger,
+        private TextLock $lock,
         private ?string $userId,
     ) {
         parent::__construct(Application::APP_ID, $request);
@@ -61,10 +54,7 @@ class TranscriptController extends Controller {
     }
 
     /**
-     * Unlock a transcript whose browser tab was closed.
-     *
-     * The Text app only unlocks a file when its editor is closed properly.
-     * Otherwise the file could never be renamed or deleted in Files.
+     * Unlock a transcript whose browser tab was closed, see TextLock
      */
     #[NoAdminRequired]
     public function release(int $fileId): JSONResponse {
@@ -72,14 +62,7 @@ class TranscriptController extends Controller {
         if (!$file instanceof File || !$file->isUpdateable()) {
             return new JSONResponse([], 404);
         }
-        try {
-            if ($this->lockManager->isLockProviderAvailable() && !$this->sessions->isOpen($fileId, $this->userId)) {
-                $this->lockManager->unlock(new LockContext($file, ILock::TYPE_APP, 'text'));
-            }
-        } catch (\Throwable $e) {
-            // Includes a changed Text app: rather leave the file locked
-            $this->logger->warning('[Scribe] Could not unlock transcript: ' . Failure::describe($e));
-        }
+        $this->lock->releaseIfClosed($file, $this->userId);
         return new JSONResponse([]);
     }
 }

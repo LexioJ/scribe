@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 
-const speech = vi.hoisted(() => ({ status: 'available', install: null }))
+const speech = vi.hoisted(() => ({ status: 'available', install: null, model: 'missing' }))
+vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => speech.model }))
 vi.mock('../../src/utils/webSpeech.js', () => ({
     checkWebSpeechAvailability: async () => speech.status,
     installWebSpeechLanguage: (...args) => speech.install(...args),
@@ -11,6 +12,7 @@ vi.mock('../../src/utils/webSpeech.js', () => ({
 
 import { createSoundSource } from '../../src/talk/soundSource.js'
 import { createSpeakingTimes } from '../../src/talk/speakingTimes.js'
+import { forgetPacks } from '../../src/utils/languagePack.js'
 
 let seconds
 let sentences
@@ -22,7 +24,7 @@ let sound
 const pass = (duration) => { seconds += duration; return vi.advanceTimersByTimeAsync(duration * 1000) }
 const texts = () => sentences.map(({ session, text }) => `${session}: ${text}`)
 
-async function open(provider) {
+async function open(provider, options = {}) {
     engine = {
         connect: vi.fn(async (callbacks) => { engine.callbacks = callbacks }),
         finish: vi.fn(async () => engine.lastWords?.()),
@@ -38,8 +40,9 @@ async function open(provider) {
     const source = createSoundSource({
         provider, call: { getTracks: () => [] }, language: 'de', wsUrl: 'ws://host/asr', capture, speaking,
         now: () => seconds, onSentence: s => sentences.push(s), onLive: l => live.push(l),
-        mix: () => sound, createEngine,
+        mix: () => sound, createEngine, ...options,
     })
+    options.onSource?.(source)
     await source.connect()
     expect(capture.startCapture).not.toHaveBeenCalled() // No sound before everybody was told
     await source.begin()
@@ -147,6 +150,16 @@ describe('WhisperLiveKit', () => {
         engine.callbacks.onSegments(lines)
     }
 
+    it('after a window without times, the next one has its end once more, now with times', async () => {
+        await open('transformers')
+        const said = (text, from) => text.split(' ').map((word, i) => ({ text: word, start: from + i * 0.4, end: from + i * 0.4 + 0.3 }))
+        engine.callbacks.onSegment({ text: 'Das Budget für das nächste Jahr.', start: 0, end: 12, words: null })
+        engine.callbacks.onSegment({ text: 'das nächste Jahr. Und danach?', start: 12, end: 19, words: said('das nächste Jahr. Und danach?', 9) })
+        // Said twice, one after the other: that is no repetition of the window
+        engine.callbacks.onSegment({ text: 'Und danach? Ferien.', start: 19, end: 26, words: said('Und danach? Ferien.', 19.5) })
+        expect(sentences.map(({ text }) => text).join(' ')).toBe('Das Budget für das nächste Jahr. Und danach? Und danach? Ferien.')
+    })
+
     it('shows the words that may still change once, also when somebody else goes on speaking', async () => {
         await open('whisperlivekit')
         speaking.start('anna', 99)
@@ -180,6 +193,20 @@ describe('WhisperLiveKit', () => {
         await pass(3.1)
         expect(texts().slice(3)).toEqual(['ben: .', 'ben: Danke.', 'ben: Gern'])
         expect(sentences[3].start).toBe(sentences[2].end)
+    })
+
+    it('names whoever was speaking then, if the server is behind: a task would go to the wrong person', async () => {
+        const source = await open('whisperlivekit')
+        speaking.start('anna', 100)
+        speaking.stop('anna', 104)
+        speaking.start('ben', 104.5)
+        await receive(7, 4, line(' Ich bestelle die'))
+        expect(live.at(-1)).toEqual({ session: 'anna', text: 'Ich bestelle die' })
+        expect(source.delay()).toBe(4)
+        await receive(7.8, 4, line(' Ich bestelle die Tische.'))
+        await receive(11, 4, line(' Ich bestelle die Tische. Ja'))
+        expect(live.at(-1)).toEqual({ session: 'ben', text: 'Ja' })
+        expect(texts()).toEqual(['anna: Ich bestelle die Tische.'])
     })
 
     it('writes the last sentence although the server repeats itself several times a second', async () => {
@@ -244,19 +271,42 @@ describe('WhisperLiveKit', () => {
 })
 
 describe('speech recognition of the browser', () => {
-    afterEach(() => { speech.status = 'available' })
+    afterEach(() => { speech.status = 'available'; speech.model = 'missing'; forgetPacks() })
 
     it('loads its language pack first', async () => {
         speech.status = 'downloadable'
         speech.install = vi.fn(async () => { speech.status = 'available' })
         await open('webspeech')
-        expect(speech.install).toHaveBeenCalledWith('de-DE')
+        expect(speech.install).toHaveBeenCalledWith('de-DE', expect.any(Number))
     })
 
     it('gives way to another source without the language', async () => {
         speech.status = 'downloadable'
         speech.install = async () => false
-        await expect(open('webspeech')).rejects.toThrow('de-DE')
+        await expect(open('webspeech')).rejects.toMatchObject({ problem: 'no-pack' })
+    })
+
+    it('waits for no language pack while the transcript is running, but the browser loads it', async () => {
+        speech.status = 'downloadable'
+        speech.install = vi.fn(() => new Promise(() => {}))
+        await expect(open('webspeech', { canWait: () => false })).rejects.toMatchObject({ problem: 'pack-late' })
+        expect(speech.install).toHaveBeenCalledOnce()
+    })
+
+    it('offers Whisper meanwhile if it is ready and comes next', async () => {
+        Object.assign(speech, { status: 'downloadable', model: 'ready', install: () => new Promise(() => {}) })
+        const steps = []
+        let source
+        const opening = open('webspeech', { onStep: step => steps.push(step), onSource: is => { source = is } }).catch(err => err.problem)
+        await pass(0.1)
+        expect(steps).toEqual(['language-pack', 'language-pack-other'])
+        source.skip()
+        expect(await opening).toBe('pack-late')
+        steps.length = 0
+        open('webspeech', { onStep: step => steps.push(step), hasWhisper: () => false, onSource: is => { source = is } }).catch(() => {})
+        await pass(0.1)
+        expect(steps).toEqual(['language-pack'])
+        source.stop()
     })
 
     it('listens to the call and needs no capture', async () => {
@@ -353,6 +403,20 @@ describe('the end', () => {
         engine.lastWords = () => engine.callbacks.onSegments([{ type: 'segment', text: 'Bis nächsten Freitag' }])
         await source.finish()
         expect(texts()).toEqual(['anna: Bis nächsten Freitag'])
+    })
+
+    it('Whisper: what it holds back is written if it is too slow at the end, or is started anew', async () => {
+        for (const end of ['finish', 'retry']) {
+            sentences = []
+            const source = await open('transformers')
+            const { callbacks } = engine
+            engine.writeHeld = vi.fn(() => callbacks.onSegment({ text: '900 Euro.', start: 1, end: 2, words: [{ text: '900', start: 1, end: 1.5 }, { text: 'Euro.', start: 1.5, end: 2 }] }))
+            if (end === 'finish') engine.finish = () => new Promise(() => {})
+            const done = source[end]()
+            await pass(31)
+            await done
+            expect(sentences.map(({ text }) => text), end).toEqual(['900 Euro.'])
+        }
     })
 
     it('does not wait forever for an engine that hangs', async () => {

@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, shallowReactive } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
-vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => null }))
+const auth = vi.hoisted(() => ({ user: null }))
+vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => auth.user }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => fallback }))
 vi.mock('@nextcloud/axios', () => ({ default: { post: async () => ({ data: { contacts: [] } }) } }))
 vi.mock('@nextcloud/vue', async () => {
@@ -20,7 +21,7 @@ const show = async (props) => {
     events = []
     const state = shallowReactive({ people: PEOPLE, detectsSpeakers: true, selectedId: null, speakingId: null, ...props })
     root = document.body.appendChild(document.createElement('div'))
-    app = createApp({ render: () => h(PeoplePanel, { ...state, onSelect: id => events.push(id), onRename: (...args) => events.push(args) }) })
+    app = createApp({ render: () => h(PeoplePanel, { onRename: (...args) => events.push(args), ...state, onSelect: id => events.push(id), onMe: id => events.push(['me', id]) }) })
     app.mount(root)
     await nextTick()
     return state
@@ -34,7 +35,7 @@ describe('a server tells the voices apart', () => {
     it('nobody has to click along, and it says so', async () => {
         await show({ speakingId: 'b' })
         expect(text()).toContain('Scribe recognizes the voices. If a name in the text is wrong, click it there.')
-        expect(row('Jonas Wolf').textContent).toContain('speaking now')
+        expect(row('Jonas Wolf').textContent).toContain('speaking')
         expect(button('Recognize the voices again')).toBeUndefined()
     })
 
@@ -51,12 +52,25 @@ describe('a server tells the voices apart', () => {
         expect(events).toEqual(['b'])
     })
 
+    it('and when another engine takes over, a click chooses a voice without a name as well, and the pencil asks who it is', async () => {
+        const voice = (id, number) => ({ id, name: `Person ${number}`, color: '#000', isNew: true, assignedUser: null })
+        await show({ detectsSpeakers: false, selectedId: 'e', people: [voice('c', 1), voice('d', 2), voice('e', 3)], saidBy: { c: ['Guten Morgen zusammen.'] } })
+        expect(row('Person 3').textContent).toContain('speaking')
+        // What they have said still tells who it is
+        expect(row('Person 1').textContent).toContain('Guten Morgen zusammen.')
+        row('Person 1').querySelector('.person__main').click()
+        expect(events).toEqual(['c'])
+        row('Person 3').querySelector('[aria-label="Change name of Person 3"]').click()
+        await nextTick()
+        expect(root.querySelector('.person-form')).not.toBeNull()
+    })
+
     it('whoever has chosen somebody, with a key, sees what that means, and how to go back', async () => {
         const state = await show({ speakingId: 'b', selectedId: 'a' })
         expect(text()).toContain('Everything goes to Anna Berger now.')
-        // Not "speaking now": Jonas is
+        // Not "speaking": Jonas is
         expect(row('Anna Berger').textContent).toContain('chosen')
-        expect(row('Anna Berger').textContent).not.toContain('speaking now')
+        expect(row('Anna Berger').textContent).not.toContain('speaking')
         button('Recognize the voices again').click()
         expect(events).toEqual(['a']) // a second click on the same person hands control back
         state.selectedId = null
@@ -177,9 +191,154 @@ it('the form for a name comes into sight: far below, its list of people was cut 
     delete Element.prototype.scrollIntoView
 })
 
+describe('where people go on after a name', () => {
+    const voice = (id, number) => ({ id, name: `Person ${number}`, color: '#000', isNew: true, assignedUser: null })
+    const ticks = async () => { for (let i = 0; i < 5; i++) await nextTick() }
+    /** As the page does it: the voice has its name then */
+    const showVoices = async (...people) => {
+        const state = await show({ people, onRename: (id, name) => { state.people = state.people.map(person => person.id === id ? { ...person, name, isNew: false } : person) } })
+        return state
+    }
+    const ask = async (id) => { root.querySelector(`button[data-voice=${id}]`).click(); await nextTick() }
+    const type = async (name) => { const input = root.querySelector('.person-form input'); input.value = name; input.dispatchEvent(new Event('input')); await nextTick(); root.querySelector('.person-form').dispatchEvent(new Event('submit', { cancelable: true })); await ticks() }
+
+    it('a typed name leads to the next voice without one, also from the last one to the first', async () => {
+        await showVoices(voice('a', 1), PEOPLE[1], voice('c', 3))
+        await ask('c')
+        await type('Hedwig')
+        expect(document.activeElement.dataset.voice).toBe('a')
+    })
+    it('if everybody has a name, to whoever has just got one', async () => {
+        await showVoices(PEOPLE[1], voice('c', 3))
+        await ask('c')
+        await type('Hedwig')
+        expect(document.activeElement.getAttribute('aria-label')).toBe('Change name of Hedwig')
+    })
+    it('a name from the list as well', async () => {
+        await showVoices(voice('a', 1), PEOPLE[1], voice('c', 3))
+        await ask('a')
+        ;[...root.querySelectorAll('.person-form li button')].find(b => b.textContent.includes('Jonas Wolf')).click()
+        await ticks()
+        expect(document.activeElement.dataset.voice).toBe('c')
+    })
+    it('Escape leads back to where the form was opened', async () => {
+        await showVoices(voice('a', 1), PEOPLE[1], voice('c', 3))
+        const escape = async () => { root.querySelector('.person-form').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await ticks() }
+        await ask('c')
+        await escape()
+        expect(document.activeElement.dataset.voice).toBe('c')
+        root.querySelector('[aria-label="Change name of Jonas Wolf"]').click()
+        await nextTick()
+        await escape()
+        expect(document.activeElement.getAttribute('aria-label')).toBe('Change name of Jonas Wolf')
+        button('Add person').click()
+        await nextTick()
+        await escape()
+        expect(document.activeElement.textContent).toContain('Add person')
+    })
+})
+
 it('without that, people click who is speaking', async () => {
     await show({ detectsSpeakers: false, selectedId: 'a' })
     expect(text()).toContain('Click the person who is speaking, or press their number.')
-    expect(button('Anna Berger').textContent).toContain('speaking now')
+    expect(button('Anna Berger').textContent).toContain('speaking')
     expect(button('Recognize the voices again')).toBeUndefined()
+})
+
+describe('"That\'s me" at a voice without a name', () => {
+    const voice = (id, number) => ({ id, name: `Person ${number}`, color: '#000', isNew: true, assignedUser: null })
+    const ME = { id: 'c', name: 'Mia Ich', color: '#000', isNew: false, assignedUser: { id: 'me' } }
+    const offers = () => [...root.querySelectorAll('.person__me')].map(b => b.getAttribute('aria-label'))
+    beforeEach(() => { auth.user = { uid: 'me', displayName: 'Mia Ich' } })
+    afterEach(() => { auth.user = null })
+
+    it('tells whose button it is, and leads on to the next voice without a name', async () => {
+        await show({ people: [voice('a', 1), PEOPLE[1], voice('c', 3)] })
+        expect(offers()).toEqual(["That's me: Person 1", "That's me: Person 3"])
+        root.querySelector('.person__me').click()
+        for (let i = 0; i < 4; i++) await nextTick()
+        expect(events).toEqual([['me', 'a']])
+        expect(document.activeElement.dataset.voice).toBe('c')
+    })
+    it('leaves the row as high as it was, so that the next one stays under the mouse', async () => {
+        const state = await show({ people: [voice('a', 1), voice('c', 3)], saidBy: { a: ['Guten Morgen zusammen.'] } })
+        root.querySelector('.person__me').click()
+        state.people = [{ ...ME, id: 'a' }, voice('c', 3)]
+        for (let i = 0; i < 4; i++) await nextTick()
+        expect(row('Mia Ich').textContent).toContain('Guten Morgen zusammen.')
+        expect(row('Mia Ich').querySelector('.person__line--me')).toBeTruthy()
+    })
+    it('from the last one to the first', async () => {
+        await show({ people: [voice('a', 1), PEOPLE[1], voice('c', 3)] })
+        root.querySelectorAll('.person__me')[1].click()
+        for (let i = 0; i < 4; i++) await nextTick()
+        expect(document.activeElement.dataset.voice).toBe('a')
+    })
+    it('is gone as soon as they have a voice, without making the others smaller, and comes back', async () => {
+        const state = await show({ people: [voice('a', 1), ME] })
+        expect(offers()).toEqual([])
+        expect(root.querySelector('[data-voice=a] .person__line--me')).toBeTruthy() // keeps its height
+        state.people = [voice('a', 1), { ...ME, name: 'Person 2', assignedUser: null }]
+        await nextTick()
+        expect(offers()).toHaveLength(2)
+    })
+    it('stays if they have only entered themselves beforehand', async () => {
+        const state = await show({ people: [voice('a', 1), { ...ME, isExpected: true }] })
+        expect(offers()).toEqual(["That's me: Person 1"])
+        state.people = [voice('a', 1), { ...ME, isExpected: true, hasText: true }]
+        await nextTick()
+        expect(offers()).toEqual([])
+    })
+    it('stands in the form as well, because one person is often taken for two, but not at their own name', async () => {
+        await show({ people: [voice('a', 1), ME] })
+        root.querySelector('[data-voice=a]').click()
+        await nextTick()
+        const me = root.querySelector('.person-form__me')
+        expect(me.getAttribute('aria-label')).toBe("That's me: Person 1")
+        me.click()
+        expect(events).toEqual([['a', 'Mia Ich', { id: 'me', displayName: 'Mia Ich' }]])
+        await nextTick()
+        root.querySelector('[aria-label="Change name of Mia Ich"]').click()
+        await nextTick()
+        expect(root.querySelector('.person-form')).toBeTruthy()
+        expect(root.querySelector('.person-form__me')).toBeNull()
+    })
+    it('nothing changes for whoever speaks from the beginning', async () => {
+        await show({ people: [ME], detectsSpeakers: false })
+        expect(offers()).toEqual([])
+    })
+})
+
+describe('the voices are told apart after the recording', () => {
+    const HINT = 'After the recording, Scribe tries to tell the voices apart, and then you can give them these names. It is more certain if you click whoever is speaking.'
+    it('whoever has entered the names gets to know what comes after the recording, and that clicks help', async () => {
+        await show({ detectsSpeakers: false, willDetect: true, selectedId: 'a' })
+        expect(text()).toContain(HINT)
+        // … and still can
+        row('Jonas Wolf').querySelector('.person__main').click()
+        expect(events).toEqual(['b'])
+    })
+    it.each([[{ willDetect: false }, 'Click the person who is speaking, or press their number.'], [{ willDetect: true, hasLostVoices: true }, 'Voices are not told apart now.'], [{ willDetect: true, detectsSpeakers: true, selectedId: null }, 'Scribe recognizes the voices.']])('it says so only if it is true (%o)', async (props, expected) => {
+        await show({ detectsSpeakers: false, selectedId: 'a', ...props })
+        expect(text()).toContain(expected)
+        expect(text()).not.toContain(HINT)
+    })
+})
+
+describe('another engine has taken over from the server', () => {
+    const lost = { detectsSpeakers: false, hasLostVoices: true, willDetect: true }
+    it('says that the voices are not told apart, and what to do', async () => {
+        const state = await show({ ...lost, selectedId: 'b' })
+        expect(text()).toContain('Voices are not told apart now. Click whoever is speaking, or press 1 to 9.')
+        // A server that tells them apart is there again
+        state.detectsSpeakers = true
+        state.selectedId = null
+        await nextTick()
+        expect(text()).not.toContain('not told apart')
+    })
+    it('with one person only, the others have to be added first', async () => {
+        await show({ ...lost, people: [PEOPLE[0]], selectedId: 'a' })
+        expect(text()).toContain('Voices are not told apart now. Add everyone, and click whoever is speaking.')
+        expect(text()).not.toContain('You do not have to do anything')
+    })
 })

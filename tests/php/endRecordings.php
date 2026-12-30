@@ -5,6 +5,7 @@ namespace OCP { interface IConfig {} }
 namespace OCP\BackgroundJob { interface IJobList {} class QueuedJob {} }
 namespace OCP\Migration { interface IOutput {} interface IRepairStep {} }
 namespace OCP\Notification { interface IManager {} }
+namespace OCP\TaskProcessing { interface IManager {} class Task { public int $id = 0; } }
 namespace Psr\Container { interface ContainerInterface { public function get(string $id); } }
 namespace OCA\Scribe\AppInfo { class Application { const APP_ID = 'scribe'; } }
 namespace OCA\Scribe\Db {
@@ -37,7 +38,7 @@ namespace {
     foreach (['Db/Recording', 'BackgroundJob/ReworkRecording', 'Service/ReworkService', 'Migration/EndRecordings'] as $file) require REPO . "/lib/$file.php";
 
     class World1 {
-        public RecordingMapper $mapper; public RecordingStorage $storage; public ReworkService $rework; public EndRecordings $step; public array $told = []; public array $log = []; public int $jobs = 0;
+        public RecordingMapper $mapper; public RecordingStorage $storage; public ReworkService $rework; public EndRecordings $step; public array $told = []; public array $log = []; public array $tasks = [11 => 'emma', 12 => 'liam', 13 => 'emma']; public int $jobs = 0;
         public function __construct() {
             $this->mapper = new RecordingMapper(); $this->storage = new RecordingStorage(); $world = $this;
             $services = ['mapper' => $this->mapper, 'storage' => $this->storage, 'settings' => new ConfigService(), 'speech' => new SpeechService(),
@@ -48,7 +49,12 @@ namespace {
                 'notifications' => new class($world) implements OCP\Notification\IManager { public function __construct(private $world) {} public function createNotification(): object { return new class { public array $set = []; public function __call(string $name, array $args) { $this->set[$name] = $args; return $this; } }; } public function notify(object $n): void { $this->world->told[] = $n->set['setObject'][1] . ' ' . $n->set['setSubject'][0]; } }];
             $this->rework = (new ReflectionClass(ReworkService::class))->newInstanceWithoutConstructor();
             foreach ($services as $name => $value) (new ReflectionProperty(ReworkService::class, $name))->setValue($this->rework, $value);
-            $this->step = new EndRecordings(new class($this->rework) implements Psr\Container\ContainerInterface { public function __construct(private $rework) {} public function get(string $id) { return $this->rework; } }, $logger);
+            $this->step = new EndRecordings(new class($this->rework, $world) implements Psr\Container\ContainerInterface { public function __construct(private $rework, private $world) {} public function get(string $id) {
+                if ($id === ReworkService::class) return $this->rework;
+                return new class($this->world) { public function __construct(private $world) {}
+                    public function getTasks(?string $user, ?string $taskTypeId = null, ?string $appId = null): array { return $user === '' && $appId === 'scribe' ? array_map(function (int $id) { $task = new OCP\TaskProcessing\Task(); $task->id = $id; return $task; }, array_keys($this->world->tasks)) : []; }
+                    public function deleteTask(object $task): void { if ($task->id === 12) throw new RuntimeException('refused'); unset($this->world->tasks[$task->id]); } };
+            } }, $logger);
         }
         public function add(int $id, string $status, bool $isImport = false): Recording {
             $recording = new Recording();
@@ -63,15 +69,18 @@ namespace {
     }
 
     $world = new World1();
-    $world->add(1, 'recording'); $world->add(2, 'waiting'); $world->add(3, 'running'); $world->add(4, 'ready'); $world->add(5, 'waiting', true); $world->add(6, 'failed');
+    $world->add(1, 'recording'); $world->add(2, 'waiting'); $world->add(3, 'running'); $world->add(4, 'ready'); $world->add(5, 'waiting', true); $world->add(6, 'failed'); $world->add(7, 'applying');
     $world->disable();
-    check('no sound and no text stays, and each one has failed', [[], 'failed failed failed failed failed failed'], [$world->storage->sound, $world->states()]);
-    $told = ['20 improvement_failed', '50 transcription_failed', '30 improvement_failed', '40 improvement_failed'];
+    check('no sound and no text stays, and each one has failed', [[], 'failed failed failed failed failed failed failed'], [$world->storage->sound, $world->states()]);
+    check('questions to the AI go as well, those of everybody, also if one cannot be deleted', [[12], ['[Scribe] Could not delete an AI task. RuntimeException: refused']], [array_keys($world->tasks), preg_replace('/ \(.*/', '', $world->log)]);
+    $world->tasks = [];
+    $told = ['20 improvement_failed', '50 transcription_failed', '30 improvement_failed', '40 improvement_failed', '70 improvement_failed'];
     check('whoever waits for a text gets to know it, but not again about the old one', $told, $world->told);
     $world->disable();
     check('disabled once more: nobody is told twice', $told, $world->told);
 
     $world = new World1();
+    $world->tasks = [];
     foreach (range(1, 4) as $id) $world->add($id, 'waiting');
     $world->mapper->refuses = [1]; $world->storage->stuck = [2];
     $world->disable();

@@ -78,8 +78,13 @@ const dayNextWeek = (today, weekday) => inDays(today, 7 - weekdayOf(today) + pla
 /** What may follow after "bis" or "by", and the day it means; null if that is not clear. The first one that fits counts. */
 const RULES = [
     [`${NAMED}${DAY}(?:\\.|st|nd|rd|th)? ?(?:of )?${MONTH}${YEAR}`, (today, weekday, day, month, year) => dateFor(today, { weekday, day: numberOf(DAYS, day), month: monthOf(month), year })],
-    [`${NAMED}${MONTH} ${DAY}(?:st|nd|rd|th)?\\b${YEAR}`, (today, weekday, month, day, year) => dateFor(today, { weekday, day: numberOf(DAYS, day), month: monthOf(month), year })],
+    [`${NAMED}${MONTH} (?:the )?${DAY}(?:st|nd|rd|th)?\\b${YEAR}`, (today, weekday, month, day, year) => dateFor(today, { weekday, day: numberOf(DAYS, day), month: monthOf(month), year })],
     [`${NAMED}(\\d{1,2})\\. ?(\\d{1,2})\\.(?: ?(\\d{4}|\\d\\d)\\b)?`, (today, weekday, day, month, year) => dateFor(today, { weekday, day: Number(day), month: Number(month) - 1, year })],
+    // "By Friday the twelfth": only if that Friday is one
+    [`${WEEKDAY},? the ${DAY}(?:st|nd|rd|th)?`, (today, weekday, day) => {
+        const date = nextWeekday(today, weekday)
+        return date.getDate() === numberOf(DAYS, day) ? date : null
+    }],
     ['(?:übermorgen|day after tomorrow)', today => inDays(today, 2)],
     ['(?:morgen|tomorrow)', today => inDays(today, 1)],
     ['(?:heute|today)', today => inDays(today, 0)],
@@ -110,7 +115,7 @@ const RANGE = new RegExp(`${NO_LETTER_BEFORE}(?:${oneOf(WEEKDAYS, MONTHS)}|\\d{1
 /** "Mittwoch oder so", "Mittwoch und Freitag", "Mittwoch in einer Woche", "Ende Jänner, Anfang Februar" */
 const GOES_ON = new RegExp(`^,? ?(?:(?:oder|bzw\\.|or) |(?:(?:und|and) )?(?:${oneOf(WEEKDAYS)}|(?:anfang|mitte|ende|end of|in \\S+) (?:${oneOf(MONTHS)}|wochen?|weeks?)))`, 'iu')
 /** More than a day: "Dienstag Mittag", "Dienstagmittag", "morgen um 17 Uhr" */
-const TIME = /^(?:,? (?:um |gegen |at )?(?:\d{1,2}(?:[:.]\d\d)? ?(?:uhr|am|pm|o'clock)|\d{1,2}:\d\d)| ?(?:früh|morgen|vormittags?|mittags?|nachmittags?|abends?|nachts?|noon|morning|afternoon|evening|night))(?![\p{L}\p{N}])/iu
+const TIME = /^(?:,? (?:um |gegen |at )?(?:\d{1,2}(?:[:.]\d\d)? ?(?:uhr|am|pm|o'clock)|\d{1,2}:\d\d)| ?(?:früh|morgen|vormittags?|mittags?|nachmittags?|abends?|nachts?|(?:at )?noon|(?:at )?midnight|morning|afternoon|evening|night))(?![\p{L}\p{N}])/iu
 
 /** @returns {{start: number, end: number, date: Date|null, hasTime: boolean}|null} null if this is about something else */
 function readPhrase(text, { 0: opening, 1: within, index: start }, today) {

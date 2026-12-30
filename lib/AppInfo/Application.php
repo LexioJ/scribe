@@ -22,6 +22,9 @@ class Application extends App implements IBootstrap {
         $context->registerEventListener(\OCP\User\Events\UserDeletedEvent::class, \OCA\Scribe\Listener\UserDeletedListener::class);
         $context->registerEventListener(\OCP\AppFramework\Http\Events\BeforeTemplateRenderedEvent::class, \OCA\Scribe\Listener\TalkPageListener::class);
         $context->registerEventListener(\OCP\Files\Cache\CacheEntriesRemovedEvent::class, \OCA\Scribe\Listener\FilesRemovedListener::class);
+        // Always there, also while another AI is chosen: Nextcloud remembers the list of tasks for a while
+        $context->registerTaskProcessingTaskType(\OCA\Scribe\TaskProcessing\OwnServerTaskType::class);
+        $context->registerTaskProcessingProvider(\OCA\Scribe\TaskProcessing\OwnServerProvider::class);
         // Only a name, so it does no harm without Talk
         $context->registerEventListener(\OCA\Talk\Events\RoomDeletedEvent::class, \OCA\Scribe\Listener\ConversationDeletedListener::class);
 

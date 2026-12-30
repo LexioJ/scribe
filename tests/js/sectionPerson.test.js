@@ -365,3 +365,42 @@ describe('without a mouse', () => {
         expect(root.querySelector('form')).toBeNull()
     })
 })
+
+describe('"That\'s me" in the form at a name', () => {
+    const me = () => root.querySelector('.person-form__me')
+    it('names the voice everywhere, as a choice from the list does', async () => {
+        await clickName(3)
+        expect(me().getAttribute('aria-label')).toBe("That's me: Person 3")
+        me().click()
+        await nextTick()
+        expect(listSections(editor)[3]).toMatchObject({ name: 'Mia Ich', userId: 'me' })
+        expect(showUndo).toHaveBeenCalledOnce()
+    })
+    it('comes right after the field with the arrow keys', async () => {
+        await clickName(3)
+        root.querySelector('form').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+        expect(document.activeElement).toBe(me())
+    })
+    it('is not there at their own name, but keeps its place for whoever goes from one name to the next', async () => {
+        await clickName(3)
+        me().click()
+        await nextTick()
+        await clickName(3)
+        // The heading on the page is still the old one, the section is theirs
+        expect(me()).toBeNull()
+        await choose('Cancel')
+        cursor = 3
+        component.open()
+        await nextTick()
+        expect(me().classList).toContain('person-form__me--away')
+    })
+    it('not after reading along, or for whoever may only read', async () => {
+        app.unmount()
+        root.remove()
+        page.remove()
+        await show({ canBeMe: false })
+        await clickName(3)
+        expect(root.querySelector('form')).toBeTruthy()
+        expect(me()).toBeNull()
+    })
+})

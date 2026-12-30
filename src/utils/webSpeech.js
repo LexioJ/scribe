@@ -38,6 +38,12 @@ export function mapToBcp47(lang) {
     return LANG_MAP[lang] || 'en-US'
 }
 
+/** It could load a language, if somebody allows it. Asks nobody, unlike the look below. */
+export const canLoadLanguages = () => typeof getSpeechRecognitionCtor()?.install === 'function'
+
+/** It only looks. A browser that does not answer this cannot be used. */
+const STATUS_TIMEOUT_MS = 5000
+
 /**
  * Check on-device availability for a language.
  * Returns 'available' | 'downloadable' | 'downloading' | 'unavailable'.
@@ -47,10 +53,14 @@ export async function checkWebSpeechAvailability(bcp47Lang) {
     if (!Ctor || typeof Ctor.available !== 'function') {
         return 'unavailable'
     }
+    let timer
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('unavailable'), STATUS_TIMEOUT_MS) })
     try {
-        return await Ctor.available({ langs: [bcp47Lang], processLocally: true })
+        return await Promise.race([Ctor.available({ langs: [bcp47Lang], processLocally: true }), timeout])
     } catch (e) {
         return 'unavailable'
+    } finally {
+        clearTimeout(timer)
     }
 }
 
@@ -58,17 +68,17 @@ export async function checkWebSpeechAvailability(bcp47Lang) {
 const INSTALL_TIMEOUT_MS = 45_000
 
 /**
- * Trigger the browser-managed language pack download (~60 MB SODA).
- * Resolves true on success. Browsers may never answer (Firefox 160); the
- * download goes on in the background, so the next recording can use it.
+ * Trigger the browser-managed language pack download (Chrome 100 to 150 MB, Firefox up to 785).
+ * Resolves true on success. Browsers may take very long to answer: Firefox asks the
+ * user first, and says nothing until all of it is there. The download goes on in the background, so the next recording can use it.
  */
-export async function installWebSpeechLanguage(bcp47Lang) {
+export async function installWebSpeechLanguage(bcp47Lang, timeoutMs = INSTALL_TIMEOUT_MS) {
     const Ctor = getSpeechRecognitionCtor()
     if (!Ctor || typeof Ctor.install !== 'function') {
         return false
     }
     let timer
-    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(false), INSTALL_TIMEOUT_MS) })
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs) })
     try {
         return await Promise.race([Ctor.install({ langs: [bcp47Lang], processLocally: true }), timeout])
     } catch (e) {

@@ -27,7 +27,7 @@ const MAX_RETRY_MS = 8000
 const MAX_CHANGES = 50
 
 /** … or one that tells nothing. Maybe the server has done what it was asked for. */
-class NoAnswer extends Error {}
+export class NoAnswer extends Error {}
 
 /** Only for this browser */
 export function createOwnNotes({ state = EMPTY, onState }) {
@@ -127,6 +127,9 @@ export function createSharedNotes({
 
     /** @returns {Promise<boolean>} false if somebody was faster; then the newer state is known */
     async function put(next) {
+        // Nothing stands there for a moment after everybody was invited again. Whoever helps would be the first to write then, and
+        // the one who has invited them would take over their empty state: all suggestions were gone.
+        if (isEmpty && !isOwner) throw new NoAnswer('The notes are not there yet')
         const { status, data } = await request('put', { version, state: next }, { validateStatus: code => code === 200 || code === 409 })
         take(data)
         if (status === 200) {

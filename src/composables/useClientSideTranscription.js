@@ -14,12 +14,13 @@
  */
 
 import { ref, shallowRef, onBeforeUnmount } from 'vue'
-import { showError } from '@nextcloud/dialogs'
 import { translate as t } from '@nextcloud/l10n'
 import { loadState } from '@nextcloud/initial-state'
 import { generateUrl } from '@nextcloud/router'
 import { debug, warn, error } from '../utils/logger.js'
+import { dropRepeatedStart } from '../utils/sections.js'
 import { WHISPER_MODEL } from '../utils/whisperModel.js'
+import { tellError } from '../utils/tell.js'
 
 // Connection states (matching WhisperLiveKitAdapter)
 export const ConnectionState = {
@@ -41,6 +42,7 @@ const SAMPLE_RATE = 16000 // Hz
 const MIN_FINAL_AUDIO_S = 0.3 // Shorter leftovers at stop contain no usable speech
 const LEAD_S = 1 // Kept of skipped silence: somebody may have begun to speak in it
 const LOUD = 0.01 // Mean level of speech, far above the noise of a room
+const JITTER_S = 0.1 // Times of the same word differ by that in two windows
 const MAX_SEGMENTS = 1000 // Keep last 1000 segments
 const MAX_BUFFER_DURATION = 120 // Maximum buffer duration in seconds (2 minutes)
 const MAX_BUFFER_SAMPLES = MAX_BUFFER_DURATION * SAMPLE_RATE // Maximum samples in buffer
@@ -78,6 +80,11 @@ export function useClientSideTranscription() {
     // The worker recognizes one window and keeps one more waiting
     let isRecognizing = false
     let isWaiting = false
+    // The last words of a window, which the next one hears better
+    let held = null
+    let mayHold = false
+    // … and those the page has written itself. A window that comes all the same has them once more.
+    let rescued = null
 
     // Callbacks
     let onSegmentCallback = null
@@ -141,7 +148,10 @@ export function useClientSideTranscription() {
 
             worker = new Worker(workerUrl, { type: 'module' })
 
-            // Add detailed error listener immediately after Worker creation
+            // The page of whoever uses this says what is wrong: while it starts, something else may still take over
+            let refuse = null
+            const broken = new Promise((resolve, reject) => { refuse = reject })
+            broken.catch(() => {})
             worker.onerror = (event) => {
                 error('[Scribe] Worker error', `${event.message} (${event.filename}:${event.lineno})`)
 
@@ -150,8 +160,10 @@ export function useClientSideTranscription() {
                 workerInitializing = false
                 isConnecting.value = false
 
-                // Show error to user
-                showError(t('scribe', 'Worker failed to load: {error}', { error: event.message }))
+                const isStarting = !isConnected.value
+                refuse(new Error(`Worker failed: ${event.message}`))
+                writeHeld()
+                if (!isStarting) onConnectionLostCallback?.()
 
                 // Cleanup leaked worker
                 if (worker) {
@@ -162,7 +174,7 @@ export function useClientSideTranscription() {
             }
 
             // Wait for worker to be ready
-            await new Promise((resolve, reject) => {
+            await Promise.race([broken, new Promise((resolve, reject) => {
                 const timeout = setTimeout(() => {
                     error('[Scribe] ClientSide: Worker initialization timeout')
                     error('[Scribe] ClientSide: Worker never sent "ready" message')
@@ -186,13 +198,13 @@ export function useClientSideTranscription() {
 
                 debug('[Scribe] ClientSide: Waiting for worker ready message...')
                 worker.addEventListener('message', readyHandler)
-            })
+            })])
 
             workerReady = true
             debug('ClientSide: Worker ready, initializing model...')
 
             // Initialize model
-            await new Promise((resolve, reject) => {
+            await Promise.race([broken, new Promise((resolve, reject) => {
                 debug('[Scribe] ClientSide: Starting model initialization...')
                 const timeout = setTimeout(() => {
                     error('[Scribe] ClientSide: Model initialization timeout')
@@ -233,7 +245,7 @@ export function useClientSideTranscription() {
                     type: 'init',
                     data: { model: tfModel, options: {}, modelServeUrl, language }
                 })
-            })
+            })])
 
             workerInitializing = false
             isConnected.value = true
@@ -250,8 +262,6 @@ export function useClientSideTranscription() {
             isConnecting.value = false
 
             error('ClientSide: Worker initialization failed', err)
-            showError(t('scribe', 'Failed to initialize transcription worker: {error}', { error: err.message }))
-
             throw err
         }
     }
@@ -268,7 +278,11 @@ export function useClientSideTranscription() {
 
         switch (type) {
             case 'segment':
-                handleSegment(data)
+                handleSegment(rescued ? withoutRescued(data) : data)
+                break
+
+            case 'held':
+                held = data
                 break
 
             case 'flushed':
@@ -336,6 +350,22 @@ export function useClientSideTranscription() {
         onSegmentsCallback?.(segments.value)
     }
 
+    /** Nobody waits for the worker any longer, or it is broken: what it holds back is better than nothing */
+    function writeHeld() {
+        if (!held) return
+        rescued = held
+        held = null
+        handleSegment(rescued)
+    }
+
+    /** What is new in a window that comes later than that. Its first words may be another hearing of the same. */
+    function withoutRescued(segment) {
+        if (!segment.words) return { ...segment, text: dropRepeatedStart(rescued.text, segment.text) }
+        const until = (rescued.words?.at(-1) ?? rescued).end - JITTER_S
+        const words = segment.words.filter(({ start }) => start >= until)
+        return { ...segment, words, text: words.map(({ text }) => text).join(' '), start: Math.max(segment.start, words[0]?.start ?? 0) }
+    }
+
     function handleWindowDone() {
         isRecognizing = isWaiting
         isWaiting = false
@@ -348,7 +378,9 @@ export function useClientSideTranscription() {
         handleWindowDone()
         const errorMessage = errorData.error || 'Unknown error'
         error('ClientSide: Worker error', errorMessage)
-        showError(t('scribe', 'Transcription error: {error}', { error: errorMessage }))
+        // While it starts, connect() fails with it, and something else may take over
+        if (!isConnected.value) return
+        tellError(t('scribe', 'Transcription error: {error}', { error: errorMessage }, undefined, { escape: false, sanitize: false }))
     }
 
     /**
@@ -425,13 +457,13 @@ export function useClientSideTranscription() {
             // Prevent unbounded buffer growth
             if (totalSamples > MAX_BUFFER_SAMPLES) {
                 warn('ClientSide: Buffer exceeds maximum size, processing immediately')
-                processAudioWindow()
+                processAudioWindow({ goesOn: true })
                 return
             }
 
             // Process when we have enough audio (30-second window)
             if (bufferDuration >= WINDOW_SIZE) {
-                processAudioWindow()
+                processAudioWindow({ goesOn: true })
             }
 
         } catch (err) {
@@ -441,8 +473,10 @@ export function useClientSideTranscription() {
 
     /**
      * Process audio window through worker
+     *
+     * @param {boolean} options.goesOn its end is a part of the next window as well
      */
-    function processAudioWindow() {
+    function processAudioWindow({ goesOn = false } = {}) {
         if (!workerReady || audioBuffer.length === 0) {
             return
         }
@@ -472,9 +506,11 @@ export function useClientSideTranscription() {
                 data: {
                     audio: combinedAudio,
                     startTime: windowStartTime,
-                    stitchFrom
+                    stitchFrom,
+                    goesOn
                 }
             })
+            mayHold = goesOn
 
             // Update state
             const windowDuration = combinedAudio.length / SAMPLE_RATE
@@ -507,6 +543,12 @@ export function useClientSideTranscription() {
     /** Without the part kept as context from the window before */
     const hasNewAudio = () => bufferStartTime + bufferedSeconds() - lastProcessedTime >= MIN_FINAL_AUDIO_S
 
+    /** The sound at the end of the last window goes, so no other one will hear it again */
+    function releaseHeld() {
+        if (mayHold) worker?.postMessage({ type: 'release' })
+        mayHold = false
+    }
+
     /**
      * For callers who know when people speak: recognize what there is at a
      * pause. The next window starts afresh, which avoids words cut in half.
@@ -517,6 +559,7 @@ export function useClientSideTranscription() {
     function endWindow() {
         if (isRecognizing) return false
         if (hasNewAudio()) processAudioWindow()
+        releaseHeld()
         audioBuffer = []
         bufferStartTime = lastProcessedTime
         return true
@@ -533,6 +576,7 @@ export function useClientSideTranscription() {
         audioBuffer.reduce((offset, chunk) => { samples.set(chunk, offset); return offset + chunk.length }, 0)
         const lead = samples.slice(samples.length - leadSeconds * SAMPLE_RATE)
         audioBuffer = lead.length ? [lead] : []
+        releaseHeld()
         bufferStartTime += seconds - leadSeconds
         lastProcessedTime = Math.max(lastProcessedTime, bufferStartTime)
     }
@@ -569,6 +613,9 @@ export function useClientSideTranscription() {
         finishResolve = null
         isRecognizing = false
         isWaiting = false
+        held = null
+        mayHold = false
+        rescued = null
 
         // Cleanup worker. Detach it first so the delayed terminate() can't hit
         // the worker of a session started in the meantime.
@@ -660,6 +707,7 @@ export function useClientSideTranscription() {
         // Methods
         connect,
         finish,
+        writeHeld,
         disconnect,
         sendAudio,
         endWindow,

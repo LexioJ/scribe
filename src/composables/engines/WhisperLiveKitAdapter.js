@@ -5,6 +5,9 @@ import { debug, error, warn } from '../../utils/logger.js'
 const LAST_PIECE_GRACE_MS = 200
 // A restarted server needs up to a minute for its models. After that others may take over.
 const GIVE_UP_AFTER_MS = 60_000
+// A server that is switched off or behind a firewall says nothing at all, and the browser waits for more than a minute. One that
+// works accepts at once: it opens its port only when its models are loaded, and refuses until then (seen in 0.2.17 and 0.2.29).
+const ANSWERS_WITHIN_MS = 10_000
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 15_000
 // About five minutes of sound and 5 MB; of a longer outage the beginning is lost
@@ -88,7 +91,8 @@ export const ConnectionState = {
  * - A server that hangs up during a pause is no outage.
  * - The server counts voices from 1 again, so they get new letters.
  * - finish() resolves with false if something is missing.
- * - It is FAILED only if the server was not there from the beginning.
+ * - It is FAILED only if the server was not there from the beginning. Only then there is a limit for its answer, so that
+ *   whatever comes next can begin. Later it is tried for as long as the recording runs.
  *
  * @param {string} wsUrl e.g. wss://whisper.example.org/asr
  * @param {object} options
@@ -114,6 +118,8 @@ export function useWhisperLiveKitAdapter(wsUrl, { catchesUp = true } = {}) {
     let pieces = [] // sound the server has not answered yet
     let sentCount = 0 // of these
     let isSending = false
+    let sentAt = 0 // the latest portion
+    let goOn = () => {} // with the next one
     let hasLostSound = false
 
     let returning = null // while the server is away: settles when it is back
@@ -186,12 +192,23 @@ export function useWhisperLiveKitAdapter(wsUrl, { catchesUp = true } = {}) {
         connectionState.value = ConnectionState.CONNECTED
     }
 
-    /** One attempt; rejects if the server does not answer */
-    function open() {
+    /**
+     * One attempt; rejects if the server does not answer
+     *
+     * @param {number|null} withinMs null: as long as the browser waits
+     */
+    function open(withinMs = null) {
         return new Promise((resolve, reject) => {
             let wasOpen = false
-            socket = new WebSocket(wsUrl)
+            const own = socket = new WebSocket(wsUrl)
+            const limit = withinMs === null ? null : setTimeout(() => {
+                // Whatever comes now is too late
+                own.onopen = own.onmessage = own.onclose = null
+                own.close()
+                reject(new Error(`No answer from ${wsUrl}`))
+            }, withinMs)
             socket.onopen = () => {
+                clearTimeout(limit)
                 wasOpen = true
                 isProven = false
                 provenTimer = setTimeout(prove, PROVEN_AFTER_MS)
@@ -208,6 +225,7 @@ export function useWhisperLiveKitAdapter(wsUrl, { catchesUp = true } = {}) {
             }
             socket.onmessage = ({ data }) => receive(JSON.parse(data))
             socket.onclose = () => {
+                clearTimeout(limit)
                 clearTimeout(provenTimer)
                 isConnected.value = false
                 reject(new Error(`No connection to ${wsUrl}`))
@@ -269,8 +287,10 @@ export function useWhisperLiveKitAdapter(wsUrl, { catchesUp = true } = {}) {
             const portion = pieces.slice(sentCount, sentCount + PORTION)
             sentCount += portion.length
             portion.forEach(piece => socket.send(piece))
+            sentAt = Date.now()
             unansweredSince ??= Date.now()
-            if (sentCount < pieces.length) await sleep(PORTION_PAUSE_MS)
+            // In a page nobody sees, timers take a second, later a minute, and the text would never catch up. New sound still arrives.
+            if (sentCount < pieces.length) await Promise.race([sleep(PORTION_PAUSE_MS), new Promise(resolve => { goOn = resolve })])
         }
         isSending = false
     }
@@ -285,6 +305,7 @@ export function useWhisperLiveKitAdapter(wsUrl, { catchesUp = true } = {}) {
             if (sentCount) sentCount--
             else hasLostSound = true
         }
+        if (Date.now() - sentAt >= PORTION_PAUSE_MS) goOn()
         send()
     }
 
@@ -302,7 +323,7 @@ export function useWhisperLiveKitAdapter(wsUrl, { catchesUp = true } = {}) {
         isConnecting.value = true
         connectionState.value = ConnectionState.CONNECTING
         try {
-            await open()
+            await open(ANSWERS_WITHIN_MS)
         } catch (err) {
             connectionState.value = ConnectionState.FAILED
             throw err

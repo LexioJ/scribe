@@ -105,3 +105,20 @@ describe('everything else', () => {
         expect(phrase('question', 'Wer hält am zweiten Februar die Rede?')).toBe('Wer hält am 2. Februar die Rede?')
     })
 })
+
+describe('whoever says twice that they do it', () => {
+    const day = new Date(2026, 11, 28)
+    it.each([
+        ['Ich rufe den Elektriker an, das mache ich.', 'Den Elektriker anrufen'],
+        ['Ich rufe den Elektriker an, das mache ich bis zum 8. Jänner.', /^Den Elektriker anrufen \(/],
+        ['Ich buche den Saal, und das mache ich gleich.', 'Den Saal buchen'],
+        ['I\'ll call the electrician, I\'ll do that by March the twelfth.', /^I'll call the electrician \(/],
+        // Without it, nobody knows what to do
+        ['Die Einladungen, das mache ich.', 'Die Einladungen, das mache ich.'],
+        ['Das mache ich.', 'Das mache ich.'],
+    ])('%s', (said, expected) => typeof expected === 'string' ? expect(phrase('task', said, day)).toBe(expected) : expect(phrase('task', said, day)).toMatch(expected))
+    it('an English decision without its announcement', () => {
+        expect(phrase('decision', 'So we decide that the opening is on February 27.')).toBe('The opening is on February 27.')
+        expect(phrase('decision', 'We agree on that.')).toBe('We agree on that.')
+    })
+})

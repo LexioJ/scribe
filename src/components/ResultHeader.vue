@@ -22,14 +22,19 @@
                 <NcButton class="result__again" variant="secondary" @click="$emit('save')">{{ t('scribe', 'Try again') }}</NcButton>
             </NcNoteCard>
             <NcNoteCard v-else-if="hasOnlyText" type="warning">
-                {{ t('scribe', 'The document does not open, so nothing can be changed here. Reload the page, then you find the text in the list.') }}
+                {{ t('scribe', 'Everything is saved. But the document “{title}” did not open, so you cannot change anything here until the page has been loaded again.', { title }, undefined, { escape: false, sanitize: false }) }}
+                <NcButton v-if="canReload" class="result__again" variant="secondary" @click="$emit('reload')">{{ t('scribe', 'Reload the page') }}</NcButton>
             </NcNoteCard>
             <NcNoteCard v-if="isTextIncomplete" type="warning">
                 {{ t('scribe', 'Speech recognition was interrupted for a while. A part of the text may be missing.') }}
             </NcNoteCard>
             <!-- The Enter key also tells the change, and the cursor stays -->
             <form v-if="canChange" class="result__title" @submit.prevent>
-                <label for="scribe-title">{{ t('scribe', 'Title') }}</label>
+                <div class="result__label">
+                    <label for="scribe-title">{{ t('scribe', 'Title') }}</label>
+                    <!-- Beside it, so that nothing moves. Always there: a screen reader only says what changes in it. -->
+                    <span role="status" class="result__waits">{{ isTitleWaiting ? t('scribe', 'The file gets its new name as soon as you are done in the text.') : '' }}</span>
+                </div>
                 <input id="scribe-title" v-model="draft" type="text" maxlength="150" @change="$emit('rename', draft)">
             </form>
             <div class="result__actions">
@@ -42,8 +47,13 @@
                     <template #icon><MicrophoneIcon :size="20" /></template>
                     {{ t('scribe', 'Continue dictating') }}
                 </NcButton>
+                <!-- The same sign as for suggestions in a call: here an AI is at work -->
+                <NcButton v-if="canChange && isDictation && hasAi" variant="secondary" :disabled="!canCorrect" @click="$emit('tidy')">
+                    <template #icon><TidyIcon :size="20" /></template>
+                    {{ t('scribe', 'Tidy up') }}<span class="hidden-visually"> {{ t('scribe', '(with AI)') }}</span>
+                </NcButton>
                 <!-- Until the text is there nobody knows which one it will be. The place stays, so that nothing moves. -->
-                <NcButton v-if="file && !isDictation && !isOnlyHere" variant="secondary" :class="{ 'result__later': isDictation === null }" @click="$emit('minutes')">
+                <NcButton v-if="file && !isDictation && !isOnlyHere" ref="minutesButton" variant="secondary" :class="{ 'result__later': isDictation === null }" @click="$emit('minutes')">
                     <template #icon><MinutesIcon :size="20" /></template>
                     {{ t('scribe', 'Create minutes') }}
                 </NcButton>
@@ -85,12 +95,15 @@ import PlayIcon from 'vue-material-design-icons/Play.vue'
 import CorrectIcon from 'vue-material-design-icons/Spellcheck.vue'
 import PersonIcon from 'vue-material-design-icons/AccountEditOutline.vue'
 import ShareIcon from 'vue-material-design-icons/ShareVariant.vue'
+import TidyIcon from 'vue-material-design-icons/CreationOutline.vue'
 import TextIcon from 'vue-material-design-icons/TextBoxOutline.vue'
 import { fileUrl } from '../utils/fileUrl.js'
 import { savedText, unsavedText } from '../utils/savedText.js'
 
 const props = defineProps({
     title: { type: String, default: '' },
+    /** The file still has the old one, because somebody has the cursor in the text */
+    isTitleWaiting: { type: Boolean, default: false },
     file: { type: Object, default: null },
     audioFile: { type: Object, default: null },
     audioFailed: { type: Boolean, default: false },
@@ -99,6 +112,8 @@ const props = defineProps({
     isTextUnsaved: { type: Boolean, default: false },
     /** The document did not open: there is only the text */
     hasOnlyText: { type: Boolean, default: false },
+    /** Nothing is on its way to the server any more */
+    canReload: { type: Boolean, default: true },
     folder: { type: String, required: true },
     isNew: { type: Boolean, default: false },
     /** Not while the more accurate text is on its way: a changed transcript is not replaced */
@@ -107,11 +122,15 @@ const props = defineProps({
     isDictation: { type: Boolean, default: false },
     /** The text says who has said what */
     hasPeople: { type: Boolean, default: false },
+    /** An AI is there that can tidy up a dictation */
+    hasAi: { type: Boolean, default: false },
     /** The administrators allow it to this user */
     canShare: { type: Boolean, default: false },
 })
-defineEmits(['save', 'rename', 'share', 'minutes', 'go-on', 'correct', 'person', 'copy', 'new'])
+defineEmits(['save', 'reload', 'rename', 'share', 'minutes', 'go-on', 'tidy', 'correct', 'person', 'copy', 'new'])
 
+const minutesButton = ref(null)
+defineExpose({ focusMinutes: () => minutesButton.value?.$el.focus({ preventScroll: true }) })
 
 /** The file is empty, or there is none */
 const isOnlyHere = computed(() => props.isTextUnsaved && props.hasOnlyText)
@@ -140,9 +159,17 @@ const emptyText = computed(() => props.audioFailed
 .result__again {
     margin-top: 8px;
 }
-.result__title label {
-    display: block;
+.result__label {
+    display: flex;
+    gap: 12px;
+    align-items: end;
+    height: 1.5em;
     color: var(--color-text-maxcontrast);
+}
+/* Where it needs two lines, the first one stands in the free space above */
+.result__waits {
+    font-size: 13px;
+    line-height: 1.25;
 }
 .result__title input {
     width: 100%;
@@ -150,6 +177,12 @@ const emptyText = computed(() => props.audioFailed
     margin: 2px 0 0;
     font-size: 20px;
     font-weight: 600;
+}
+/* The end of the title is the time, and only that tells it from the one before */
+@media (max-width: 480px) {
+    .result__title input {
+        font-size: 17px;
+    }
 }
 .result__later {
     visibility: hidden;

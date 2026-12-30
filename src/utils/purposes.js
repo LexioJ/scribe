@@ -39,11 +39,14 @@ export function titleWithTime(name, date = new Date(), locale = document.documen
 /** The name alone, for places where the day stands beside it. Titles changed by hand stay as they are. */
 export function withoutDay(title, date, locale = document.documentElement.lang || undefined) {
     const day = titleWithDay('', date, locale)
-    const time = titleWithTime('', date, locale).slice(day.length)
     const at = title.lastIndexOf(day)
     const rest = title.slice(at + day.length).replace(/ \(\d+\)$/, '') // a second file with the same name
-    const shape = (text) => text.replace(/\p{Nd}+/gu, '0')
-    return at > 0 && (!rest || shape(rest) === shape(time)) ? title.slice(0, at) : title
+    // The name of a file does not end with a full stop, as in "a.m."
+    const shape = (text) => text.replace(/\p{Nd}+/gu, '0').replace(/\.$/, '')
+    // Any time of this day: some callers only know the day, and "AM" is not "PM"
+    const isTime = () => Array.from({ length: 24 }, (_, hour) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour))
+        .some(time => shape(titleWithTime('', time, locale).slice(day.length)) === shape(rest))
+    return at > 0 && (!rest || isTime()) ? title.slice(0, at) : title
 }
 
 /**
@@ -60,5 +63,18 @@ export function titleAlone(title, day) {
     return [[first, second], [second, first]].map(([month, date]) => withoutDay(title, new Date(year, month - 1, date))).find(name => name !== title) ?? title
 }
 
-/** Whoever keeps what they have read along keeps a conversation */
-export const defaultTitle = (purpose) => titleWithDay(purpose === Purpose.CAPTIONS ? t('scribe', 'Conversation') : purposeLabel(purpose))
+/** "…, 9.00" or "…, 9.00 AM", in any language */
+export const endsWithTime = (title) => /, \P{Nd}{0,8}\p{Nd}{1,2}\.\p{Nd}{2}(?:\s\P{Nd}{1,6})?$/u.test(title)
+
+const QUARTER = 15
+/**
+ * Names for a new recording, the best one first: with the quarter of an hour in which it began, which is easy to read, and with
+ * the minute if there is one of that name already. Only a name: the exact time stands below the title.
+ *
+ * @returns {string[]}
+ */
+export function defaultTitles(purpose, began) {
+    // Whoever keeps what they have read along keeps a conversation
+    const name = purpose === Purpose.CAPTIONS ? t('scribe', 'Conversation') : purposeLabel(purpose)
+    return [new Date(began.getTime() - began.getMinutes() % QUARTER * 60_000), began].map(time => titleWithTime(name, time))
+}

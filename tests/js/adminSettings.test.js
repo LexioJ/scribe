@@ -91,6 +91,23 @@ describe('admin settings', () => {
         expect(check('model').dataset.state).toBe('ok')
     })
 
+    it('says on a new server what works already, and what Whisper is good for, without an alarm', async () => {
+        const { root, check, radio } = await open({ provider: null, modelStatus: 'not_downloaded' })
+        expect(check('browser').dataset.state).toBe('ok')
+        expect(check('browser').textContent).toMatch(/Chrome on a computer can record with the microphone right away.*Firefox can do that from version 160 on, but not in its long-term version/)
+        expect(check('model').dataset.state).toBe('hint')
+        expect(check('model').textContent).toMatch(/Not loaded yet. It lets browsers without speech recognition of their own record.*Load now/)
+        expect(root.querySelector('[data-state=problem]:not([data-check=https])')).toBeNull()
+        // Nobody has chosen: that is what counts then
+        expect(radio('webspeech').checked).toBe(true)
+        expect(env.axios.put).not.toHaveBeenCalled()
+    })
+
+    it('says so if the preferred Whisper is missing', async () => {
+        const { check } = await open({ provider: 'transformers', modelStatus: 'not_downloaded' })
+        expect(check('model').textContent).toContain('You prefer Whisper, but it is not loaded.')
+    })
+
     it('saves and checks a server', async () => {
         const { radio, check, enterServer } = await open()
         expect(radio('whisperlivekit').disabled).toBe(true)

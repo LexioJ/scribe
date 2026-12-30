@@ -56,6 +56,7 @@ class SettingsController extends Controller {
         ?string $defaultFolder = null,
         ?string $transcriptionMode = null,
         #[\SensitiveParameter] ?array $words = null,
+        #[\SensitiveParameter] ?array $wordsBefore = null,
     ): JSONResponse {
         // Verify user is authenticated
         if (!$this->userSession->isLoggedIn()) {
@@ -111,7 +112,7 @@ class SettingsController extends Controller {
                 $this->configService->setUserTranscriptionMode($this->userId, $transcriptionMode);
             }
             if ($words !== null) {
-                $this->configService->setUserWords($this->userId, $words);
+                $this->configService->changeUserWords($this->userId, $words, $wordsBefore);
             }
             return new JSONResponse(['success' => true, 'words' => $this->configService->getUserWords($this->userId), 'allWords' => $this->configService->getAllWords($this->userId)]);
         } catch (\OCP\Files\InvalidPathException $e) {
@@ -137,6 +138,6 @@ class SettingsController extends Controller {
         } catch (\InvalidArgumentException $e) {
             return new JSONResponse(['error' => $e->getMessage()], 400);
         }
-        return new JSONResponse(['allWords' => $this->configService->getAllWords($userId), 'before' => $before]);
+        return new JSONResponse(['allWords' => $this->configService->getAllWords($userId), 'words' => $this->configService->getUserWords($userId), 'before' => $before]);
     }
 }

@@ -12,6 +12,7 @@ use OCP\BackgroundJob\IJobList;
 use OCP\Files\File;
 use OCP\Files\IRootFolder;
 use OCP\IConfig;
+use OCP\Lock\LockedException;
 use OCP\L10N\IFactory;
 use OCP\Notification\IManager as INotificationManager;
 use Psr\Log\LoggerInterface;
@@ -42,6 +43,7 @@ class ReworkService {
         private ConfigService $settings,
         private WordList $wordList,
         private TextSessions $sessions,
+        private TextLock $lock,
         private IRootFolder $rootFolder,
         private IJobList $jobList,
         private INotificationManager $notifications,
@@ -90,7 +92,7 @@ class ReworkService {
     /**
      * All sound has arrived; start working on it.
      *
-     * @param array{turns: array, accounts: array<string, string>, live: array, hasHeadings: bool, isEdited: bool, tail: int, language: string, extension: string, isImport: bool} $details
+     * @param array{turns: array, accounts: array<string, string>, live: array, hasHeadings: bool, isEdited: bool, tail: int, language: string, extension: string, isImport: bool, seconds?: int|null, duration?: float|null} $details
      * @return bool false if sound is missing
      */
     public function start(Recording $recording, File $transcript, int $chunks, #[\SensitiveParameter] array $details): bool {
@@ -103,7 +105,10 @@ class ReworkService {
         if ($tail > 0 && !$this->writer->endsWith($content, $tail, array_column($details['live'], 'text'))) {
             $details['isEdited'] = true;
         }
-        $details['bodyHash'] = $this->writer->hashBody($content, $tail);
+        if ($details['hasHeadings'] && $this->writer->hasOwnText($content)) {
+            $details['isEdited'] = true;
+        }
+        $details['bodyHash'] = $this->writer->hashBody($content, $tail, $details['hasHeadings']);
         $recording->setFileId($transcript->getId());
         $recording->setDetails(json_encode($details, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
         $recording->setStatus(Recording::WAITING);
@@ -125,10 +130,13 @@ class ReworkService {
                 $this->storage->audio($recording->getId()),
                 $recording->getUserId(),
                 $details['language'],
-                count(array_unique(array_column($details['turns'], 'name'))) < 2,
+                !$this->writer->hasHeardVoices($details['turns']),
                 $details['extension'] ?? 'webm',
                 $this->wordList->hint($words),
             );
+            if (is_numeric($details['duration'] ?? null)) {
+                $segments = $this->writer->endWithSound($segments, (float)$details['duration']);
+            }
             if ($segments === []) {
                 throw new \RuntimeException('No speech was recognized');
             }
@@ -204,31 +212,52 @@ class ReworkService {
      *
      * @param bool $mayReplace false if someone has the transcript open
      * @param bool $notify Whether to tell the user
-     * @return array{file: File, isReplaced: bool}|null null if the user deleted the transcript
+     * @return array{file: File, isReplaced: bool}|null null if the user deleted the transcript, or somebody else is doing it right now
      */
     public function apply(Recording $recording, bool $mayReplace, bool $notify): ?array {
+        // The browser and the clean-up may have found it at the same time. Two of them would make two files.
+        $readySince = $recording->getUpdated();
+        if (!$this->mapper->claim($recording, Recording::READY, Recording::APPLYING, $this->time->getTime())) {
+            return null;
+        }
+        try {
+            $result = $this->putIntoTranscript($recording, $mayReplace);
+        } catch (\Throwable $e) {
+            // For example a locked file: the next one tries again, and nobody waits longer for that
+            $this->mapper->claim($recording, Recording::APPLYING, Recording::READY, $readySince);
+            throw $e;
+        }
+        $this->discard($recording);
+        if ($result !== null && $notify) {
+            $this->notify($recording, $result['file'], $this->isImport($recording) ? 'transcribed' : 'improved');
+        }
+        return $result;
+    }
+
+    /** @return array{file: File, isReplaced: bool}|null null if there is no transcript any more */
+    private function putIntoTranscript(Recording $recording, bool $mayReplace): ?array {
         $file = $this->transcript($recording);
         if ($file === null) {
-            $this->discard($recording);
             return null;
         }
         $details = $recording->readDetails();
         $content = $file->getContent();
         // A dictation that went on: only its last paragraphs are new
         $tail = $details['tail'] ?? 0;
-        $isUnchanged = !$details['isEdited'] && $this->writer->hashBody($content, $tail) === $details['bodyHash'];
+        $isUnchanged = !$details['isEdited'] && $this->writer->hashBody($content, $tail, $details['hasHeadings']) === $details['bodyHash'];
         $isReplaced = $mayReplace && $isUnchanged && $file->isUpdateable();
-        $improved = $this->writer->replaceBody($content, $this->storage->result($recording->getId()), $isUnchanged ? $tail : 0);
+        $improved = $this->writer->replaceBody($content, $this->storage->result($recording->getId()), $isUnchanged ? $tail : 0, $details['hasHeadings']);
+        if (trim($content) === '') {
+            // The browser could not write anything, not even the title
+            $title = pathinfo($file->getName(), PATHINFO_FILENAME);
+            $improved = '# ' . $this->writer->write([['start' => 0, 'end' => 0, 'text' => $title, 'name' => '']], false) . "\n\n---\n\n$improved";
+        }
         if ($isReplaced) {
             $file->putContent($improved);
         } else {
             $folder = $file->getParent();
             $name = $this->l10n($recording)->t('%s (improved)', [pathinfo($file->getName(), PATHINFO_FILENAME)]);
             $file = $folder->newFile($folder->getNonExistingName($name . '.md'), $improved);
-        }
-        $this->discard($recording);
-        if ($notify) {
-            $this->notify($recording, $file, $this->isImport($recording) ? 'transcribed' : 'improved');
         }
         return ['file' => $file, 'isReplaced' => $isReplaced];
     }
@@ -241,7 +270,20 @@ class ReworkService {
             return;
         }
         try {
-            $this->apply($recording, !$isOpen, true);
+            $file = $isOpen ? null : $this->transcript($recording);
+            if ($file !== null) {
+                // Text may have locked it after the page was closed, and nobody else would ever unlock it
+                $this->lock->releaseIfClosed($file);
+            }
+            try {
+                $this->apply($recording, !$isOpen, true);
+            } catch (LockedException $e) {
+                // Somebody else keeps it locked. Rather a second file than a text nobody ever gets to know about.
+                if (!$hasWaited) {
+                    throw $e;
+                }
+                $this->apply($recording, false, true);
+            }
         } catch (\Throwable $e) {
             // For example a locked file; the next clean-up tries again
             $this->logger->warning('[Scribe] Could not store an improved transcript: ' . Failure::describe($e));
@@ -256,21 +298,42 @@ class ReworkService {
     /** Regularly: finish what waits for a closed file, and delete what is left over */
     public function cleanUp(): void {
         $now = $this->time->getTime();
-        foreach ($this->mapper->findByStatus(Recording::READY) as $recording) {
-            $this->applyWhenClosed($recording);
-        }
-        foreach ($this->mapper->findByStatus(Recording::RUNNING) as $recording) {
-            if ($recording->getUpdated() < $now - self::GIVE_UP_AFTER_SECONDS) {
-                $this->fail($recording);
+        $this->forEach($this->mapper->findByStatus(Recording::READY), $this->applyWhenClosed(...));
+        // Nextcloud forgets a job as soon as it begins. If it breaks off before it has changed anything, nobody would come back.
+        $this->forEach($this->mapper->findByStatus(Recording::WAITING), function (Recording $recording) use ($now): void {
+            $argument = ['id' => $recording->getId()];
+            if ($recording->getUpdated() < $now - self::RETRY_AFTER_SECONDS && !$this->jobList->has(ReworkRecording::class, $argument)) {
+                $this->jobList->add(ReworkRecording::class, $argument);
             }
+        });
+        foreach ([Recording::RUNNING, Recording::APPLYING] as $status) {
+            $this->forEach($this->mapper->findByStatus($status), function (Recording $recording) use ($now): void {
+                if ($recording->getUpdated() < $now - self::GIVE_UP_AFTER_SECONDS) {
+                    $this->fail($recording);
+                }
+            });
         }
-        foreach ($this->mapper->findByStatus(Recording::RECORDING) as $recording) {
+        $this->forEach($this->mapper->findByStatus(Recording::RECORDING), function (Recording $recording) use ($now): void {
             if ($recording->getUpdated() < $now - self::ABANDONED_AFTER_SECONDS) {
                 $this->discard($recording);
             }
-        }
-        foreach ($this->mapper->findCreatedBefore($now - self::KEEP_SECONDS) as $recording) {
-            $this->discard($recording);
+        });
+        $this->forEach($this->mapper->findCreatedBefore($now - self::KEEP_SECONDS), $this->discard(...));
+    }
+
+    /**
+     * If one of them fails, the others still have their turn: the sound of nobody may stay because of somebody else's.
+     *
+     * @param list<Recording> $recordings
+     * @param callable(Recording): void $do
+     */
+    private function forEach(array $recordings, callable $do): void {
+        foreach ($recordings as $recording) {
+            try {
+                $do($recording);
+            } catch (\Throwable $e) {
+                $this->logger->error('[Scribe] Could not end a recording. ' . Failure::describe($e));
+            }
         }
     }
 
@@ -279,22 +342,13 @@ class ReworkService {
      * are lost with that, and so is the promise to delete the sound after a week.
      */
     public function abandonAll(): void {
-        foreach ([Recording::RECORDING, Recording::WAITING, Recording::RUNNING, Recording::READY] as $status) {
-            foreach ($this->mapper->findByStatus($status) as $recording) {
-                try {
-                    $this->fail($recording);
-                } catch (\Throwable $e) {
-                    // The others still have to go
-                    $this->logger->error('[Scribe] Could not end a recording. ' . Failure::describe($e));
-                }
-            }
+        foreach ([Recording::RECORDING, Recording::WAITING, Recording::RUNNING, Recording::READY, Recording::APPLYING] as $status) {
+            $this->forEach($this->mapper->findByStatus($status), $this->fail(...));
         }
     }
 
     public function deleteAllOf(string $userId): void {
-        foreach ($this->mapper->findByUser($userId) as $recording) {
-            $this->discard($recording);
-        }
+        $this->forEach($this->mapper->findByUser($userId), $this->discard(...));
     }
 
     private function transcript(Recording $recording): ?File {

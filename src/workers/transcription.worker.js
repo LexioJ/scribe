@@ -7,7 +7,9 @@
  * Version: 3.8.1 migration from @xenova/transformers to @huggingface/transformers
  */
 
-import { dropSounds, newWords } from '../utils/whisperWords.js'
+import { lookOnlyAtWindow } from '../utils/whisperFrames.js'
+import { createJoint } from '../utils/whisperJoint.js'
+import { dropSounds } from '../utils/whisperWords.js'
 
 // Polyfill Node.js modules and browser globals BEFORE importing transformers.js
 // This MUST be at the top level, before any imports
@@ -156,7 +158,10 @@ const setupLocalModelFetch = () => {
         console.log(`[Transcription Worker] Validated: org=${org}, model=${modelName}, file=${filename}`)
 
         // Fetch from local Nextcloud API (no CDN fallback)
-        return originalFetch(localUrl, options)
+        const response = await originalFetch(localUrl, options)
+        // During an update, Nextcloud answers with a web page. The library would keep it in place of the model.
+        if (/text\/html/.test(response.headers.get('Content-Type') ?? '')) throw new Error('Nextcloud answers with a web page')
+        return response
       } catch (error) {
         console.error('[Transcription Worker] URL validation error:', error)
         throw new Error(`Failed to validate HuggingFace URL: ${error.message}`)
@@ -173,6 +178,8 @@ setupLocalModelFetch()
 
 // Worker state
 let whisperPipeline = null
+let recognizedSeconds = 0 // of the sound the pipeline is working on
+let joint = createJoint()
 let currentModel = 'Xenova/whisper-base'
 // Forced decoding language (e.g. 'de'), set via the init message from the
 // user's configured language; null keeps Whisper's auto-detect. Forcing the
@@ -193,6 +200,8 @@ let isTranscribing = false
 let pendingWindow = null
 // Set while the main thread waits for all queued windows to be done
 let flushRequested = false
+// Set if the sound behind the last window will never come
+let releaseRequested = false
 
 const SUPPORTED_MODELS = {
   'Xenova/whisper-base': {
@@ -234,6 +243,31 @@ function sendSegment(text, start, end, speaker, words) {
       words
     }
   })
+}
+
+/**
+ * If nothing real is left, there is no segment, rather than an empty or
+ * garbage-only one. The speaker is assigned later. The words only help with
+ * their times, and if nothing was filtered out of the text.
+ */
+function toSegment(ready) {
+  const text = (ready?.words ?? []).map(word => word.text).join(' ')
+  const filteredText = collapseRepeatedPhrases(dropSounds(text))
+  if (!filteredText) return null
+  const areUseful = text === filteredText && ready.words.every(word => word.start !== null)
+  return { text: filteredText, start: ready.start, end: ready.end, speaker: null, words: areUseful ? ready.words : null }
+}
+
+function sendWords(ready) {
+  const segment = toSegment(ready)
+  if (segment) sendSegment(segment.text, segment.start, segment.end, segment.speaker, segment.words)
+  return segment
+}
+
+/** No window will hear these words once more */
+function sendHeld() {
+  sendWords(joint.release())
+  self.postMessage({ type: 'held', data: null })
 }
 
 /**
@@ -285,6 +319,7 @@ async function initWhisper(modelName, progressCallback) {
     dtype: 'q8', // Quantized for efficiency; only safe/correct on the wasm device (see above)
     device: 'wasm'
   })
+  lookOnlyAtWindow(whisperPipeline.model, () => recognizedSeconds)
 
   reportProgress(75, 'Whisper model loaded')
   console.log(`[Transcription Worker] Whisper model loaded successfully`)
@@ -370,6 +405,11 @@ const countWords = (text) => (text ?? '').split(/\s+/).filter(Boolean).length
  * Normal speech has 2-3 words per second; the limit is far below that.
  */
 function isSuspiciouslyShort(text, audio) {
+  const loudSeconds = countLoudSeconds(audio)
+  return loudSeconds >= 3 && countWords(text) < loudSeconds * 0.7
+}
+
+function countLoudSeconds(audio) {
   const frame = SAMPLE_RATE / 10
   let loudFrames = 0
   for (let i = 0; i + frame <= audio.length; i += frame) {
@@ -377,8 +417,7 @@ function isSuspiciouslyShort(text, audio) {
     for (let k = i; k < i + frame; k++) energy += audio[k] ** 2
     if (Math.sqrt(energy / frame) > 0.01) loudFrames++
   }
-  const loudSeconds = loudFrames / 10
-  return loudSeconds >= 3 && countWords(text) < loudSeconds * 0.7
+  return loudFrames / 10
 }
 
 /**
@@ -387,7 +426,7 @@ function isSuspiciouslyShort(text, audio) {
  * Note: This returns text with timestamps but no speaker labels.
  * People are assigned in useSession.
  */
-async function transcribe(audioData, startTime = 0, stitchFrom = 0) {
+async function transcribe(audioData, startTime = 0, stitchFrom = 0, goesOn = false) {
   // Wait for transformers to be initialized
   await initializationPromise
 
@@ -414,7 +453,9 @@ async function transcribe(audioData, startTime = 0, stitchFrom = 0) {
     // The main thread sends bounded windows (~WINDOW_SIZE seconds), so this is
     // a single inference call; chunk_length_s/stride_s only kick in for the
     // rare oversized flush (buffer-overflow emergency path can send up to 120s).
-    const recognize = (audio) => whisperPipeline(audio, {
+    const recognize = (audio) => {
+      recognizedSeconds = audio.length / SAMPLE_RATE
+      return whisperPipeline(audio, {
       chunk_length_s: 30,
       stride_s: STRIDE,
       language: currentLanguage || null, // null = Whisper auto-detect
@@ -437,7 +478,8 @@ async function transcribe(audioData, startTime = 0, stitchFrom = 0) {
         // post-processing collapseRepeatedPhrases() below for the rest of the
         // mitigation instead of a second generation-side knob.
         no_repeat_ngram_size: 3
-    })
+      })
+    }
     let result = await recognize(audioData)
     let paddingS = 0
 
@@ -461,37 +503,21 @@ async function transcribe(audioData, startTime = 0, stitchFrom = 0) {
     // one, so only the last word of each window ever survived to the doc.
     //
     // The window's head repeats OVERLAP_S seconds that were already transcribed
-    // (kept as acoustic context); newWords() leaves them out by their times.
-    let words = null
-    let windowText = ''
-    if (result.chunks && result.chunks.length > 0) {
-      words = newWords(result.chunks, { windowStart: startTime, stitchFrom, windowLength: audioDuration, padding: paddingS })
-      windowText = words.map(word => word.text).join(' ')
-    } else if (result.text && stitchFrom <= startTime) {
+    // (kept as acoustic context); the joint knows what is written already.
+    let ready = null
+    if (result.chunks?.length || !result.text) {
+      const loudSeconds = (from, to) => countLoudSeconds(audioData.subarray(Math.round((from - startTime) * SAMPLE_RATE), Math.round((to - startTime) * SAMPLE_RATE)))
+      ready = joint.add(result.chunks ?? [], { start: startTime, end: windowEndTime, stitchFrom, padding: paddingS, goesOn, loudSeconds })
+    } else if (stitchFrom <= startTime) {
       // No word timestamps available: only safe to use the flat text when
       // there's no overlap to stitch out
-      windowText = result.text
+      sendWords(joint.release())
+      ready = { words: [{ text: result.text, start: null, end: null }], start: startTime, end: windowEndTime }
     }
-
-    // If nothing real is left, skip this window entirely rather than emitting
-    // an empty or garbage-only segment.
-    const filteredText = collapseRepeatedPhrases(dropSounds(windowText))
-
-    const segments = []
-    if (filteredText) {
-      const segmentStart = Math.max(startTime, stitchFrom)
-      segments.push({
-        text: filteredText,
-        start: segmentStart,
-        end: windowEndTime,
-        speaker: null // Will be filled by diarization worker
-      })
-
-      // Send segment immediately (speaker will be assigned later). The words
-      // only help with their times, and if nothing was filtered out of the text.
-      const areUseful = words?.every(word => word.start !== null) && words.map(word => word.text).join(' ') === filteredText
-      sendSegment(filteredText, segmentStart, windowEndTime, null, areUseful ? words : null)
-    }
+    const segment = sendWords(ready)
+    const segments = segment ? [segment] : []
+    // If this worker breaks, only the page can still write it
+    self.postMessage({ type: 'held', data: toSegment(joint.waiting()) })
 
     reportProgress(100, 'Transcription complete')
 
@@ -551,7 +577,7 @@ async function reinitializePipeline() {
  * @param {Float32Array} audio - Audio window to transcribe
  * @param {number} startTime - Start time offset in seconds
  */
-async function runTranscription(audio, startTime, stitchFrom = 0) {
+async function runTranscription(audio, startTime, stitchFrom = 0, goesOn = false) {
   isTranscribing = true
   // Iterative drain (not recursive): process the given window, then keep
   // processing whatever single window is queued in pendingWindow until it's
@@ -562,11 +588,12 @@ async function runTranscription(audio, startTime, stitchFrom = 0) {
   let currentAudio = audio
   let currentStartTime = startTime
   let currentStitchFrom = stitchFrom
+  let currentGoesOn = goesOn
 
   try {
     while (true) {
       try {
-        await transcribe(currentAudio, currentStartTime, currentStitchFrom)
+        await transcribe(currentAudio, currentStartTime, currentStitchFrom, currentGoesOn)
         self.postMessage({ type: 'transcription_complete' })
       } catch (error) {
         // transcribe() already reported this error to the main thread via sendError.
@@ -583,9 +610,14 @@ async function runTranscription(audio, startTime, stitchFrom = 0) {
       currentAudio = next.audio
       currentStartTime = next.startTime
       currentStitchFrom = next.stitchFrom || 0
+      currentGoesOn = next.goesOn
     }
   } finally {
     isTranscribing = false
+    if (releaseRequested || flushRequested) {
+      releaseRequested = false
+      sendHeld()
+    }
     if (flushRequested) {
       flushRequested = false
       self.postMessage({ type: 'flushed' })
@@ -606,6 +638,7 @@ function cleanup() {
   currentModel = 'Xenova/whisper-base'
   isTranscribing = false
   pendingWindow = null
+  joint = createJoint()
 
   // Force garbage collection if available
   if (global.gc) {
@@ -634,22 +667,31 @@ self.addEventListener('message', async (event) => {
         break
 
       case 'transcribe':
-        const { audio, startTime, stitchFrom } = data
+        const { audio, startTime, stitchFrom, goesOn } = data
         if (isTranscribing) {
           if (pendingWindow) {
             reportProgress(0, 'Dropped a queued transcription window: inference is still busy with an earlier window')
           }
-          pendingWindow = { audio, startTime, stitchFrom }
+          pendingWindow = { audio, startTime, stitchFrom, goesOn }
           break
         }
-        await runTranscription(audio, startTime, stitchFrom)
+        await runTranscription(audio, startTime, stitchFrom, goesOn)
         break
 
       case 'flush':
         if (isTranscribing) {
           flushRequested = true
         } else {
+          sendHeld()
           self.postMessage({ type: 'flushed' })
+        }
+        break
+
+      case 'release':
+        if (isTranscribing) {
+          releaseRequested = true
+        } else {
+          sendHeld()
         }
         break
 

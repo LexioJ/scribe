@@ -5,9 +5,11 @@ vi.mock('@nextcloud/initial-state', () => ({ loadState: () => ({ provider: 'whis
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (match, key) => vars[key] ?? match) }))
 vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
-const upload = vi.hoisted(() => ({ pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), finish: vi.fn(), cancel: vi.fn() }))
+vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => 'ready', canCacheModels: () => false }))
+const upload = vi.hoisted(() => ({ pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), finish: vi.fn(), cancel: vi.fn(), hasEndedEarly: vi.fn(() => false) }))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: () => upload }))
 
+import { showInfo } from '@nextcloud/dialogs'
 import { createFakeTiptap } from './fakeTiptap.js'
 import { answersOf, WITH_SPEAKERS, WITHOUT_SPEAKERS } from './serverRecordings.js'
 import { useSession } from '../../src/composables/useSession.js'
@@ -19,6 +21,8 @@ let tiptap
 let began
 let samples // where Whisper in the browser gets its sound
 let isServerUp
+let whisperHears
+let micTrack
 let ownWords // see utils/words.js
 
 class Socket extends EventTarget {
@@ -51,7 +55,7 @@ class Whisper extends EventTarget {
     postMessage({ type, data }) {
         if (type === 'init') setTimeout(() => this.emit({ type: 'initialized', data: {} }))
         if (type === 'transcribe') {
-            setTimeout(() => this.emit({ type: 'segment', data: { text: 'Jetzt hört Whisper zu.', start: data.startTime, end: data.startTime + 12, speaker: null } }))
+            setTimeout(() => this.emit({ type: 'segment', data: { text: whisperHears, start: data.startTime, end: data.startTime + 12, speaker: null } }))
             setTimeout(() => this.emit({ type: 'transcription_complete' }))
         }
         if (type === 'flush') setTimeout(() => this.emit({ type: 'flushed' }))
@@ -61,6 +65,7 @@ class Whisper extends EventTarget {
 beforeEach(async () => {
     vi.useFakeTimers()
     isServerUp = true
+    whisperHears = 'Jetzt hört Whisper zu.'
     ownWords = []
     const node = () => ({ connect() {}, disconnect() {}, frequencyBinCount: 8, getByteTimeDomainData() {} })
     vi.stubGlobal('AudioContext', class {
@@ -68,6 +73,7 @@ beforeEach(async () => {
         sampleRate = 16000
         createMediaStreamSource = node
         createAnalyser = node
+        createMediaStreamDestination = () => ({ ...node(), stream: { getTracks: () => [] } })
         createGain = () => ({ ...node(), gain: {} })
         createScriptProcessor = () => { samples = node(); return samples }
         close() {}
@@ -92,7 +98,7 @@ beforeEach(async () => {
     vi.stubGlobal('cancelAnimationFrame', () => {})
     vi.stubGlobal('WebSocket', Socket)
     vi.stubGlobal('Worker', Whisper)
-    const track = { stop() {} }
+    const track = micTrack = Object.assign(new EventTarget(), { stop() {} })
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } })
     tiptap = createFakeTiptap()
     window.OCA = { Text: { createEditor: async ({ el, onLoaded }) => {
@@ -101,7 +107,7 @@ beforeEach(async () => {
         setTimeout(onLoaded)
         return { save: async () => {}, destroy() {} }
     } } }
-    const files = { create: async title => ({ fileId: 7, title }), remove: vi.fn(), look: async () => ({ path: 'x.md', content: tiptap.getText() }) }
+    const files = { create: async title => ({ fileId: 7, title }), remove: vi.fn(), whenUnlocked: change => change(), look: async () => ({ path: 'x.md', content: tiptap.getText() }) }
     app = createApp({ setup() { session = useSession({ user: { uid: 'anna', displayName: 'Anna' }, files, improves: true, getWords: () => ownWords }); return () => null } })
     app.mount(document.createElement('div'))
 })
@@ -144,6 +150,93 @@ function written() {
         return name ? [`${name}: ${blocks[i + 1]}`] : []
     })
 }
+
+describe('the microphone goes away in the middle of a recording', () => {
+    /** What the browser says about the permission: before, and when it ends */
+    const lose = async (...states) => {
+        const query = vi.fn(async () => ({ state: states.length > 1 ? states.shift() : states[0] }))
+        Object.defineProperty(navigator, 'permissions', { configurable: true, value: states.length ? { query } : undefined })
+        return async () => {
+            micTrack.dispatchEvent(new Event('ended'))
+            await vi.advanceTimersByTimeAsync(600)
+        }
+    }
+    beforeEach(() => { vi.clearAllMocks() })
+    afterEach(() => { delete navigator.permissions })
+
+    it('the page says so at once, and nothing listens any more', async () => {
+        const end = await lose('granted')
+        await start()
+        await until(5)
+        await end()
+        expect(session.state.value).toBe('recording')
+        expect(session.lostMicrophone.value).toEqual({ isForbidden: false, hearsCall: false })
+        const time = session.time.value
+        // Neither the button nor the space bar begins anything again
+        session.pause()
+        session.resume()
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect([session.state.value, session.time.value]).toEqual(['recording', time])
+    })
+
+    it('whatever was recorded until then is stored, and gets its better text', async () => {
+        const end = await lose('granted')
+        await start()
+        await replay(answersOf(WITHOUT_SPEAKERS), { to: 10 })
+        await end()
+        const stopped = session.stop()
+        await vi.advanceTimersByTimeAsync(1000)
+        socket.onmessage({ data: JSON.stringify({ type: 'ready_to_stop' }) })
+        await vi.advanceTimersByTimeAsync(1000)
+        await stopped
+        expect(session.state.value).toBe('done')
+        expect(written().join()).toContain('Guten Morgen zusammen')
+        expect(upload.finish).toHaveBeenCalledOnce()
+        // The next one begins afresh
+        await start()
+        expect(session.lostMicrophone.value).toBeNull()
+    })
+
+    it.each([
+        [['granted', 'denied'], true],
+        [['granted', 'prompt'], true],
+        [['granted', 'granted'], false],
+        // Firefox says so all the time if it was allowed only for now
+        [['prompt', 'prompt'], false],
+        [[], false],
+    ])('a permission that was taken away has its own sentence: %j → %s', async (states, isForbidden) => {
+        const end = await lose(...states)
+        await start()
+        await end()
+        expect(session.lostMicrophone.value.isForbidden).toBe(isForbidden)
+    })
+
+    it('the video call is still recorded', async () => {
+        const track = () => ({ stop() {} })
+        const [sound, picture] = [track(), track()]
+        vi.stubGlobal('MediaStream', class { getTracks() { return [] } })
+        navigator.mediaDevices.getDisplayMedia = async () => ({ getTracks: () => [sound, picture], getAudioTracks: () => [sound], getVideoTracks: () => [picture] })
+        const end = await lose('granted')
+        await start({ source: 'both' })
+        await end()
+        expect(session.lostMicrophone.value).toEqual({ isForbidden: false, hearsCall: true })
+        const sent = socket.sent.length
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(socket.sent.length).toBeGreaterThan(sent)
+        session.pause()
+        expect(session.state.value).toBe('paused')
+    })
+
+    it('nobody hears about it if Scribe ends it itself', async () => {
+        const end = await lose('granted')
+        await start()
+        const stopped = session.stop()
+        await end()
+        await vi.advanceTimersByTimeAsync(40_000)
+        await stopped
+        expect(session.lostMicrophone.value).toBeNull()
+    })
+})
 
 describe('a recording with WhisperLiveKit', () => {
     it.each(['0.2.17', '0.2.29'])('writes every sentence once, with the right voice (version %s)', async (version) => {
@@ -502,6 +595,259 @@ describe('a recording with WhisperLiveKit', () => {
         const speakerAt = time => turns.findLast(({ from }) => from <= time)?.name
         expect([1, 8, 80, 99, 101].map(speakerAt)).toEqual(['Person 1', 'Person 2', 'Person 1', 'Person 1', 'Person 2'])
         expect(turns.every(({ from }, i) => i === 0 || from >= turns[i - 1].from)).toBe(true)
+        expect([1, 8, 101].map(time => turns.findLast(({ from }) => from <= time).kind)).toEqual(['heard', 'heard', 'clicked'])
+    })
+
+    describe('after an outage the more accurate text', () => {
+        const outage = async (options) => {
+            await start(options)
+            await replay(answersOf(WITH_SPEAKERS), { to: 12 })
+            isServerUp = false
+            socket.die()
+            await until(100)
+        }
+        const end = async () => {
+            const stopped = session.stop()
+            await vi.advanceTimersByTimeAsync(31_000)
+            await stopped
+            expect(session.isTextIncomplete.value).toBe(true)
+        }
+        const replace = async (isReplaced) => {
+            const replaced = session.replaceText(async () => ({ data: { isReplaced } }))
+            await vi.advanceTimersByTimeAsync(3000)
+            await replaced
+            return session.isTextIncomplete.value
+        }
+        afterEach(() => { upload.hasEndedEarly.mockReturnValue(false) })
+
+        it('takes the place of the text with the gap, and the warning goes', async () => {
+            await outage()
+            await end()
+            expect(await replace(true)).toBe(false)
+        })
+        it('is a file of its own: the text here still has its gap', async () => {
+            await outage()
+            await end()
+            expect(await replace(false)).toBe(true)
+        })
+        it('comes from sound that has a gap itself, because the recorder ended by itself', async () => {
+            upload.hasEndedEarly.mockReturnValue(true)
+            await outage()
+            await end()
+            expect(await replace(true)).toBe(true)
+        })
+        it('comes from sound without the microphone, because it went away', async () => {
+            await outage()
+            micTrack.dispatchEvent(new Event('ended'))
+            await vi.advanceTimersByTimeAsync(600)
+            await end()
+            expect(await replace(true)).toBe(true)
+        })
+    })
+
+    describe('when Whisper takes over from the server', () => {
+        const news = async (recording, options = {}, prepare = () => {}) => {
+            showInfo.mockClear()
+            await start(options)
+            await replay(answersOf(recording), { to: 12 })
+            prepare()
+            isServerUp = false
+            socket.die()
+            await until(100)
+            return showInfo.mock.calls.map(([text]) => text)
+        }
+        const CHANGE = 'Switching to Whisper (browser)...'
+
+        it('says that voices are not told apart, and what to do', async () => {
+            expect(await news(WITH_SPEAKERS)).toEqual([`${CHANGE} Voices are not told apart now: choose who is speaking.`])
+        })
+        it('says it beside the people as well, until the next recording', async () => {
+            await start()
+            expect(session.hasLostVoices.value).toBe(false)
+            await replay(answersOf(WITH_SPEAKERS), { to: 12 })
+            isServerUp = false
+            socket.die()
+            await until(100)
+            expect(session.hasLostVoices.value).toBe(true)
+            const stopped = session.stop()
+            await vi.advanceTimersByTimeAsync(31_000)
+            await stopped
+            isServerUp = true
+            await start()
+            expect(session.hasLostVoices.value).toBe(false)
+        })
+        it('names the better text only if that will tell voices apart: not with two people', async () => {
+            expect(await news(WITHOUT_SPEAKERS)).toEqual([`${CHANGE} Voices are not told apart now: choose who is speaking, or let Scribe try it after the recording.`])
+        })
+        it('says nothing of it if somebody was chosen already, or if there is nobody to choose', async () => {
+            expect(await news(WITH_SPEAKERS, {}, () => session.selectSpeaker(session.speakers.value[0].id))).toEqual([CHANGE])
+            const stopped = session.stop()
+            await vi.advanceTimersByTimeAsync(31_000)
+            await stopped
+            isServerUp = true
+            expect(await news(WITHOUT_SPEAKERS, { purpose: 'dictation' })).toEqual([CHANGE])
+        })
+    })
+
+    describe('what is said when nobody tells the voices apart any more', () => {
+        const hear = async () => {
+            for (let i = 0; i < 48; i++) {
+                samples.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4000).fill(0.1) } })
+                await vi.advanceTimersByTimeAsync(250)
+            }
+            await vi.advanceTimersByTimeAsync(4000)
+        }
+        // Whisper counts its time by the sound, so that has to begin as soon as it is there
+        const outage = async (recording, to = 100) => {
+            await start()
+            await replay(answersOf(recording), { to: 12 })
+            isServerUp = false
+            socket.die()
+            await until(to)
+        }
+        const end = async () => {
+            const stopped = session.stop()
+            await vi.advanceTimersByTimeAsync(31_000)
+            await stopped
+        }
+        const names = () => written().map(section => section.split(':')[0])
+
+        it('goes to somebody only once they are chosen, and what stood there before can still be named', async () => {
+            upload.finish.mockClear()
+            await outage(WITH_SPEAKERS, 75)
+            await hear()
+            const chosenAt = (Date.now() - began) / 1000
+            session.selectSpeaker(session.speakers.value[0].id)
+            await hear()
+            whisperHears = 'Danach spricht jemand anderer.'
+            await hear()
+            expect(names()).toEqual(['Person 1', 'Person 2', 'Person 3', 'Person 1'])
+            expect(session.renameSpeaker(session.speakers.value[2].id, 'Eva')).toBe(true)
+            await end()
+            expect(names().slice(0, 4)).toEqual(['Person 1', 'Person 2', 'Eva', 'Person 1'])
+            // The more accurate text gets the same names
+            const { turns } = upload.finish.mock.calls[0][0]
+            expect([...new Set(turns.map(({ name }) => name))]).toEqual(['Person 1', 'Person 2', 'Eva'])
+            expect([-1, 1].map(s => turns.findLast(({ from }) => from <= chosenAt + s).name)).toEqual(['Eva', 'Person 1'])
+        })
+        it('can be named with one step after the end as well', async () => {
+            await outage(WITH_SPEAKERS)
+            await hear()
+            await end()
+            const section = session.getSections().find(({ name }) => name === 'Person 3')
+            expect(session.namePerson(section.key, { name: 'Eva', userId: null })).toBeTruthy()
+            expect(new Set(names())).toEqual(new Set(['Person 1', 'Person 2', 'Eva']))
+        })
+        it('what was said during the outage belongs to nobody known either: only the more accurate text has it', async () => {
+            upload.finish.mockClear()
+            await outage(WITH_SPEAKERS)
+            await hear()
+            await end()
+            const { turns } = upload.finish.mock.calls[0][0]
+            const nameAt = time => turns.findLast(({ from }) => from <= time).name
+            // Heard by the server, then a minute nobody has listened to, then Whisper
+            expect(nameAt(8)).toBe('Person 2')
+            expect(nameAt(110)).toBe('Person 3')
+            expect([25, 45, 65].map(nameAt)).toEqual(['Person 3', 'Person 3', 'Person 3'])
+        })
+        it('two people are known as well if somebody has given a section to the second one in the text', async () => {
+            showInfo.mockClear()
+            upload.finish.mockClear()
+            await start()
+            await replay(answersOf(WITHOUT_SPEAKERS), { to: 12 })
+            const [section] = session.getSections()
+            expect(session.namePerson(section.key, { name: 'Eva', userId: null }, section)).toBeTruthy()
+            isServerUp = false
+            socket.die()
+            await until(100)
+            const told = showInfo.mock.calls.at(-1)[0]
+            await hear()
+            await end()
+            expect(names()).toEqual(['Eva', 'Person 2'])
+            // With two names, the server does not tell the voices apart: see TranscriptWriter::assignNames()
+            const { turns } = upload.finish.mock.calls[0][0]
+            const known = new Set(turns.map(({ name }) => name))
+            expect(told.includes('or let Scribe try it after the recording')).toBe(known.size < 2)
+            expect(turns.findLast(({ from }) => from <= 45).name).toBe('Person 2')
+        })
+        it('and the same if somebody finishes while the server is still away', async () => {
+            upload.finish.mockClear()
+            await outage(WITH_SPEAKERS, 40)
+            const [, second] = session.getSections()
+            expect(session.namePerson(second.key, { name: 'Bernd', userId: null }, second)).toBeTruthy()
+            await end()
+            const { turns } = upload.finish.mock.calls[0][0]
+            expect([8, 30].map(time => turns.findLast(({ from }) => from <= time).name)).toEqual(['Bernd', 'Person 3'])
+            expect(names()).toEqual(['Person 1', 'Bernd'])
+        })
+        it('somebody chosen during the outage counts from then on', async () => {
+            upload.finish.mockClear()
+            await outage(WITH_SPEAKERS, 40)
+            session.selectSpeaker(session.speakers.value[0].id)
+            await until(100)
+            await end()
+            const { turns } = upload.finish.mock.calls[0][0]
+            expect([45, 65, 90].map(time => turns.findLast(({ from }) => from <= time).name)).toEqual(['Person 1', 'Person 1', 'Person 1'])
+        })
+        describe('and in the very moment of the change', () => {
+            /** Whisper needs a while to start: the server is given up, but still in use */
+            const change = async (act) => {
+                await start()
+                await replay(answersOf(WITH_SPEAKERS), { to: 12 })
+                isServerUp = false
+                socket.die()
+                for (let i = 0; !showInfo.mock.calls.length && i < 2000; i++) await vi.advanceTimersByTimeAsync(i < 60 ? 1000 : 10)
+                await act()
+                await vi.advanceTimersByTimeAsync(20)
+            }
+            beforeEach(() => { showInfo.mockClear() })
+            const chosen = () => session.speakers.value.find(({ id }) => id === session.selectedSpeakerId.value)?.name
+
+            it('somebody is chosen', async () => {
+                await change(() => session.selectSpeaker(session.speakers.value[0].id))
+                await hear()
+                expect([chosen(), names().at(-1), session.speakers.value.length]).toEqual(['Person 1', 'Person 1', 2])
+            })
+            it('somebody is named', async () => {
+                await change(() => session.renameSpeaker(session.speakers.value[1].id, 'Eva'))
+                await hear()
+                expect(names()).toEqual(['Person 1', 'Eva', 'Person 3'])
+            })
+            it('a person is added', async () => {
+                await change(() => session.addSpeaker({ name: 'Eva' }))
+                await hear()
+                expect([chosen(), names().at(-1)]).toEqual(['Person 3', 'Person 3'])
+                session.selectSpeaker(session.speakers.value.find(({ name }) => name === 'Eva').id)
+                // Whisper is late, and its windows overlap: the first one still belongs to the time before
+                for (const text of ['Danach spricht jemand anderer.', 'Das ist jetzt wirklich Eva.', 'Und sie redet weiter.']) {
+                    whisperHears = text
+                    await hear()
+                }
+                expect(names()).toEqual(['Person 1', 'Person 2', 'Person 3', 'Eva'])
+            })
+            it('the recording is paused', async () => {
+                await change(() => session.pause())
+                await vi.advanceTimersByTimeAsync(30_000)
+                expect(names()).toEqual(['Person 1', 'Person 2'])
+                session.resume()
+                await vi.advanceTimersByTimeAsync(500)
+                await hear()
+                expect([chosen(), names().at(-1)]).toEqual(['Person 3', 'Person 3'])
+            })
+        })
+        it('goes on below the same name if only one voice was heard, or if somebody was chosen before', async () => {
+            await outage(WITHOUT_SPEAKERS)
+            expect(session.speakers.value).toHaveLength(1)
+            await end()
+            isServerUp = true
+            await start()
+            await replay(answersOf(WITH_SPEAKERS), { to: 12 })
+            session.selectSpeaker(session.speakers.value[1].id)
+            isServerUp = false
+            socket.die()
+            await until(100)
+            expect([session.speakers.value.length, session.selectedSpeakerId.value]).toEqual([2, session.speakers.value[1].id])
+        })
     })
 
     it('goes on with Whisper in the browser if the server does not come back', async () => {
@@ -522,12 +868,13 @@ describe('a recording with WhisperLiveKit', () => {
         expect(written()).toEqual([
             'Person 1: Guten Morgen zusammen. Wir beginnen mit dem Büdreh für das nächste Jahr.',
             'Person 2: Ich habe die Zahlen gestern noch einmal geprüft. Es fehlen',
-            'Person 2: Jetzt hört Whisper zu.',
+            // Nobody knows who that was, so not below the name of whoever spoke last
+            'Person 3: Jetzt hört Whisper zu.',
         ])
         // What was said while the server was away is gone
         expect(session.isTextIncomplete.value).toBe(true)
         // Not from the beginning again
-        expect(tiptap.getText()).toMatch(/Person 2 \(00:01:\d\d - 00:01:\d\d\)\s+Jetzt/)
-        expect(session.speakers.value).toHaveLength(2)
+        expect(tiptap.getText()).toMatch(/Person 3 \(00:01:\d\d - 00:01:\d\d\)\s+Jetzt/)
+        expect(session.speakers.value).toHaveLength(3)
     })
 })

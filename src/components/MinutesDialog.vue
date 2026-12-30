@@ -5,7 +5,7 @@
         :close-on-click-outside="false"
         @closing="close">
         <!-- With a name: otherwise a screen reader says everything that stands here in one go when the focus comes -->
-        <div ref="content" class="minutes" role="group" :aria-label="t('scribe', 'Minutes')" tabindex="-1" @focusin="remember">
+        <div ref="content" class="minutes" role="group" :aria-label="t('scribe', 'Minutes')" tabindex="-1" @focusin="remember" @keydown.esc="leaveField">
             <p class="hidden-visually" role="status">{{ stepText }}</p>
             <NcLoadingIcon v-if="step === 'loading'" :size="32" />
 
@@ -27,13 +27,15 @@
                         {{ item.name }}
                     </NcCheckboxRadioSwitch>
                 </fieldset>
+                <!-- Whoever makes the minutes has to know, and can write it into them -->
+                <NcNoteCard v-if="transcript.remark" type="warning">{{ transcript.remark }}</NcNoteCard>
                 <NcNoteCard v-if="unnamed.length" type="warning">
                     <template v-if="canName">{{ t('scribe', 'Without a name so far: {names}. If you enter the names first, they will also appear in the minutes.', { names: unnamed.join(', ') }, undefined, plain) }}</template>
                     <template v-else>{{ t('scribe', 'Without a name so far: {count}', { count: unnamed.join(', ') }, undefined, plain) }}. {{ t('scribe', 'You can enter names as soon as the more accurate text is ready.') }}</template>
                     <NcButton v-if="canName" class="minutes__name" variant="secondary" @click="$emit('name')">{{ t('scribe', 'Name them now') }}</NcButton>
                 </NcNoteCard>
                 <NcNoteCard v-if="Object.keys(transcript.notes).length" type="success">
-                    {{ t('scribe', 'What stands in the overview of the call is taken over word for word.') }}
+                    {{ t('scribe', 'What stands in the overview is taken over word for word.') }}
                 </NcNoteCard>
                 <NcNoteCard v-if="hasAi" type="info">
                     {{ t('scribe', 'The AI set up in {platform} reads the transcript and drafts the sections. Your administration decides which AI that is and where it runs.', { platform: platformName() }, undefined, { escape: false, sanitize: false }) }}
@@ -54,14 +56,23 @@
                     {{ t('scribe', 'This is your draft from before.') }}
                     <NcButton class="minutes__name" variant="secondary" :disabled="isSaving" @click="startOver">{{ t('scribe', 'Discard draft') }}</NcButton>
                 </NcNoteCard>
+                <!-- Nothing here changes without a word -->
+                <NcNoteCard v-if="news.length" type="info">
+                    {{ t('scribe', 'The overview has changed since then. This has been taken over, everything else is as you left it:') }}
+                    <ul class="minutes__entries">
+                        <li v-for="(line, i) in news" :key="i">{{ line }}</li>
+                    </ul>
+                </NcNoteCard>
                 <NcNoteCard v-if="aiFailed || isEmpty" :type="aiFailed ? 'warning' : 'info'">
-                    {{ aiFailed ? t('scribe', 'The AI did not deliver a result. You can fill in the sections yourself.') : t('scribe', 'Without AI, the sections are still empty.') }}
+                    {{ aiFailed ? t('scribe', 'The AI did not deliver a result. You can fill in the sections yourself.') : t('scribe', 'Without AI, the sections are still empty.') }} {{ captionsHint }}
                     <NcButton v-if="hasAi" class="minutes__name" variant="secondary" :disabled="isSaving" @click="draft">{{ t('scribe', 'Draft with AI') }}</NcButton>
                 </NcNoteCard>
                 <NcNoteCard v-else-if="usedAi" type="info">
                     {{ t('scribe', 'AI can sometimes make mistakes and misread what was said, or background noise.') }}
-                    {{ shownFields.some(isDraftList) ? t('scribe', 'So please compare the lines with the quotes below them, also those without a mark. The quotes do not go into the document.') : t('scribe', 'So please read the draft before you create the document.') }}
+                    {{ readingHint }}
+                    {{ captionsHint }}
                 </NcNoteCard>
+                <NcNoteCard v-else-if="captionsHint" type="info">{{ captionsHint }}</NcNoteCard>
                 <NcNoteCard v-if="homeless.length" type="info">
                     {{ t('scribe', 'This template has no section for these entries of the overview. Copy what should not be missing:') }}
                     <template v-for="{ kind, texts } in homeless" :key="kind">
@@ -206,7 +217,7 @@ import { runTextTask } from '../composables/useAiTask.js'
 import { toFileName } from '../composables/useTranscriptFiles.js'
 import { contradictionText, correctLine, findContradiction } from '../utils/contradiction.js'
 import { dateLine, isInOwnLanguage } from '../utils/deadline.js'
-import { findForeignWords, findNewNumbers } from '../utils/draftCheck.js'
+import { findForeignWords, findNewNumbers, isValueIn, listValues } from '../utils/draftCheck.js'
 import { readDate } from '../utils/due.js'
 import { durationText } from '../utils/duration.js'
 import { createEvidence } from '../utils/evidence.js'
@@ -222,6 +233,8 @@ import { platformName } from '../utils/platform.js'
 import { titleAlone } from '../utils/purposes.js'
 import { shareWithConversation } from '../utils/shareWithConversation.js'
 import { tell } from '../utils/tell.js'
+import { certainLanguage, isDraftInOther } from '../utils/textLanguage.js'
+import { mergeOverview } from '../utils/mergeOverview.js'
 import { nameWeeks, withoutWeeks } from '../utils/weeks.js'
 
 const props = defineProps({
@@ -235,6 +248,8 @@ const props = defineProps({
     canOpen: { type: Boolean, default: false },
     /** False while a better text is on its way, which would not replace a changed one */
     canName: { type: Boolean, default: true },
+    /** The text comes from the captions of a call */
+    isFromCaptions: { type: Boolean, default: false },
 })
 /**
  * name: the user wants to say who the people without a name are
@@ -245,6 +260,11 @@ const emit = defineEmits(['close', 'name', 'share'])
 const TEMPLATE_KEY = 'scribe-template'
 const plain = { escape: false, sanitize: false }
 const id = useId()
+
+/** "Achttausend Euro" stood as "acht Euro" in the captions of a real call. The rest is missing there already, so no rule of ours can notice it. */
+const captionsHint = props.isFromCaptions
+    ? t('scribe', 'Captions sometimes leave something out in numbers. Please compare amounts and dates with your own documents.')
+    : ''
 
 /** loading | failed | choose | working | review | done */
 const step = ref('loading')
@@ -257,6 +277,8 @@ const drafted = reactive(new Map())
 /** Where the text of a section comes from: templates may use one name for different things */
 const answered = new Map()
 const usedAi = ref(false)
+/** Sections the AI was asked for */
+const asked = new Set()
 /** Somebody has closed the dialog with this draft before */
 const isKept = ref(false)
 const aiFailed = ref(false)
@@ -286,12 +308,14 @@ watch(step, async (now) => {
 const isEmpty = ref(false)
 /** Whoever has pressed "Continue without AI" by mistake only finds empty fields */
 function reviewText() {
-    if (isKept.value) return `${t('scribe', 'This is your draft from before.')} ${t('scribe', 'Please check everything.')}`
+    if (isKept.value) return `${t('scribe', 'This is your draft from before.')} ${news.value.length ? `${t('scribe', 'The overview has changed since then. This has been taken over, everything else is as you left it:')} ${news.value.join(', ')}. ` : ''}${t('scribe', 'Please check everything.')}`
     if (usedAi.value) return t('scribe', 'The draft is ready. Please check everything.')
     return isEmpty.value && !aiFailed.value ? t('scribe', 'Without AI, the sections are still empty.') : t('scribe', 'Please check everything.')
 }
 
 const transcript = readTranscript(props.text)
+/** 'German' | 'English' | null: decided once, for all of it */
+const spokenLanguage = certainLanguage(transcript.body)
 const unnamed = transcript.participants.filter(isUnnamed)
 
 /** The day of the recording, null if nobody knows it */
@@ -308,8 +332,8 @@ function dateLines(text, { note }) {
     }).join('\n')
 }
 const originalOf = (text) => text.split('\n').map(line => wordsOf.get(line) ?? withoutWeeks(line, day)).join('\n')
-const fields = computed(() => (templates.value.find(({ id }) => id === templateId.value)?.placeholders ?? [])
-    .map(placeholder => ({ name: placeholder.name, ...placeholderKind(placeholder) })))
+const fieldsOf = (template) => (template?.placeholders ?? []).map(placeholder => ({ name: placeholder.name, ...placeholderKind(placeholder) }))
+const fields = computed(() => fieldsOf(templates.value.find(({ id }) => id === templateId.value)))
 // The transcript is inserted as it is; it can be edited in the editor
 const shownFields = computed(() => fields.value.filter(({ fact }) => fact !== 'transcript'))
 
@@ -332,16 +356,54 @@ function storeLastTemplate() {
 
 /** As it was in the last review: another template may already have dropped what does not fit to it */
 let lastReview = null
-const describeDraft = () => ({ templateId: templateId.value, values: { ...values }, drafted: [...drafted], answered: [...answered], wordsOf: [...wordsOf], confirmed: [...confirmed] })
+const describeDraft = () => ({ templateId: templateId.value, title: ownTitle.value, notes: transcript.notes, asked: [...asked], values: { ...values }, drafted: [...drafted], answered: [...answered], wordsOf: [...wordsOf], confirmed: [...confirmed] })
+
+/**
+ * What was said decides whether a draft still fits. An entry in the overview does not change that: people close the dialog to
+ * add one that is missing, and then the whole draft was gone.
+ */
+const saidText = JSON.stringify([transcript.date, transcript.start, transcript.end, transcript.body])
+
+/** What came from the overview into the draft: "New: …" */
+const news = ref([])
+function followOverview({ notes: before, title }) {
+    const now = transcript.notes
+    if (values[titleField.value?.name]?.trim() === title) values[titleField.value.name] = ownTitle.value
+    const all = [...fields.value, ...templates.value.flatMap(fieldsOf)]
+    const told = new Map()
+    for (const name of Object.keys(values)) {
+        const field = all.find(other => other.name === name && other.note)
+        if (!field) continue
+        const { note } = field
+        const [entries, wanted] = [before[note] ?? [], now[note] ?? []]
+        // Its text may come from another template, see dropUnfitting()
+        if (answered.get(name) === (entries.length ? note : field.instruction)) answered.set(name, sourceOf(field))
+        const ofAi = drafted.get(name)?.split('\n') ?? []
+        const merged = mergeOverview(values[name], entries, wanted, ofAi)
+        // As in a new draft: what the AI has written about the same thing goes
+        const others = KINDS.flatMap(kind => now[kind]?.filter(entry => !before[kind]?.includes(entry)) ?? [])
+        values[name] = merged.text.split('\n').filter(line => wanted.includes(line) || !ofAi.includes(line) || !isRepeatedFrom(others, line)).join('\n')
+        told.set(note, merged)
+    }
+    const listAll = (key) => [...told.values()].flatMap(merged => merged[key])
+    news.value = [
+        ...listAll('added').map(note => t('scribe', 'New: {note}', { note }, undefined, plain)),
+        ...listAll('changed').map(note => t('scribe', 'Changed: {note}', { note }, undefined, plain)),
+        ...listAll('removed').map(note => t('scribe', 'Removed: {note}', { note }, undefined, plain)),
+        ...listAll('kept').map(note => t('scribe', 'Removed there, but still here because you have changed it: {note}', { note }, undefined, plain)),
+    ]
+}
 
 /** @returns {boolean} whether there is one, with a template that still exists */
 function restoreDraft() {
-    const draft = findDraft(props.file.fileId, props.text)
+    const draft = findDraft(props.file.fileId, saidText)
     if (!templates.value.some(({ id }) => id === draft?.templateId)) return false
     templateId.value = draft.templateId
     Object.assign(values, draft.values)
     for (const [kept, map] of [[draft.drafted, drafted], [draft.answered, answered], [draft.wordsOf, wordsOf]]) for (const [key, value] of kept) map.set(key, value)
     for (const line of draft.confirmed) confirmed.add(line)
+    for (const name of draft.asked) asked.add(name)
+    followOverview(draft)
     usedAi.value = drafted.size > 0
     isKept.value = true
     showReview()
@@ -352,7 +414,8 @@ function startOver() {
     forgetDraft(props.file.fileId)
     lastReview = null
     for (const name of Object.keys(values)) delete values[name]
-    for (const map of [drafted, answered, wordsOf, confirmed]) map.clear()
+    for (const map of [drafted, answered, wordsOf, confirmed, asked]) map.clear()
+    news.value = []
     usedAi.value = isKept.value = aiFailed.value = saveFailed.value = false
     step.value = 'choose'
 }
@@ -373,7 +436,7 @@ async function load() {
 }
 load()
 
-/** Checked by people during the call already, so the AI is not asked for it */
+/** Checked by people already, so the AI is not asked for it */
 const notesFor = ({ note }) => transcript.notes[note]
 /** Entries of the overview without a section. Nobody would notice that they are missing. */
 const homeless = computed(() => KINDS
@@ -392,13 +455,32 @@ const isDraftList = (field) => drafted.has(field.name) && !isProse(field, drafte
 /** Only needed for a draft, and a long transcript takes a moment to read */
 let evidence = null
 const getEvidence = () => (evidence ??= createEvidence(transcript.body))
+/**
+ * The AI has written in another language than the people spoke: the template asks for it, or a small model did it by itself. Then nothing
+ * of what was said can be found by its words, and every line would be marked. Decided for the whole draft, as the AI has written it.
+ */
+const isTranslated = computed(() => isDraftInOther(shownFields.value.filter(isDraftList).map(({ name }) => drafted.get(name)), spokenLanguage))
+/** How to read the draft, said once and not at every line */
+const readingHint = computed(() => {
+    if (isTranslated.value) return t('scribe', 'This draft is in another language than the conversation, so Scribe cannot show for every line what was said about it. Please compare the draft with the text.')
+    return shownFields.value.some(isDraftList) ? t('scribe', 'So please compare the lines with the quotes below them, also those without a mark. The quotes do not go into the document.') : t('scribe', 'So please read the draft before you create the document.')
+})
+/** What is the same in every language: names, and the days, times and amounts of a line. Only where one of them really was said. */
+function findAcross(words, field) {
+    const passages = evidence.find(words, field.note)
+    const values = listValues(words)
+    return passages.length ? passages : evidence.findNumbers(words).filter(({ text }) => values.some(value => isValueIn(value, text)))
+}
 /** What whoever checks a line needs, see DraftLines */
 function checkLine(line, field) {
     const evidence = getEvidence()
     const words = originalOf(line)
+    if (isTranslated.value) {
+        return { passages: findAcross(words, field), isMissing: false, warning: doubtText(findDoubts(words, field)), objection: '' }
+    }
     const { participants } = transcript
     const passages = evidence.find(words, field.note)
-    const contradiction = findContradiction(words, field.note, passages, participants)
+    const contradiction = findContradiction(words, field.note, passages, participants) ?? evidence.findOtherValue(words, field.note)
     const corrected = correctLine(words, contradiction, passages, participants)
     const doubts = findDoubts(words, field)
     const isMissing = !passages.length && evidence.isReliable
@@ -476,11 +558,11 @@ function doubtText({ foreign, numbers }) {
     return numbers.length ? t('scribe', '“{words}” could not be found in the conversation.', list(numbers), undefined, plain) : ''
 }
 function helperText(field) {
-    if (notesFor(field)) return t('scribe', 'From the overview of the call.')
+    if (notesFor(field)) return t('scribe', 'From the overview.')
     if (field.kind === 'notes') return t('scribe', 'Write down here yourself what else is important.')
     if (numbersOf(field).length) return t('scribe', 'There is no quote for the whole text. This was said about its numbers:')
     if (drafted.has(field.name) && shownFields.value.some(isDraftList)) return t('scribe', 'This puts several places together, so there is no passage below it.')
-    return usedAi.value && field.kind === 'ai' && !drafted.has(field.name) ? t('scribe', 'The AI found nothing about this.') : ''
+    return asked.has(field.name) && !drafted.has(field.name) ? t('scribe', 'The AI found nothing about this.') : ''
 }
 
 const titleField = computed(() => fields.value.find(({ fact }) => fact === 'title'))
@@ -563,11 +645,12 @@ async function draft() {
     taskCount.value = parts.length > 1 ? parts.length + 1 : 1
     step.value = 'working'
     try {
-        let answers = await Promise.all(parts.map(part => run(buildPrompt(sections, part, transcript.notes))))
-        if (answers.length > 1) answers = [await run(buildMergePrompt(sections, answers, transcript.notes))]
-        parseAnswer(answers[0], sections).forEach((text, i) => {
+        let answers = await Promise.all(parts.map(part => run(buildPrompt(sections, part, transcript.notes, spokenLanguage))))
+        if (answers.length > 1) answers = [await run(buildMergePrompt(sections, answers, transcript.notes, spokenLanguage))]
+        parseAnswer(answers[0], sections, transcript.participants).forEach((text, i) => {
             const { name } = sections[i]
             values[name] = dateLines(dropRepeated(text, sections[i]), sections[i])
+            asked.add(name)
             if (values[name]) drafted.set(name, values[name])
         })
         usedAi.value = drafted.size > 0
@@ -658,8 +741,15 @@ async function shareInChat() {
 
 function close() {
     const draft = step.value === 'review' ? describeDraft() : ['choose', 'working'].includes(step.value) ? lastReview : null
-    if (draft) keepDraft(props.file.fileId, props.text, draft)
+    if (draft) keepDraft(props.file.fileId, saidText, draft)
     emit('close')
+}
+
+/** NcModal does not listen while somebody is in a field. The draft stays, so nothing gets lost. An open list has closed first. */
+function leaveField(event) {
+    if (event.isComposing || event.defaultPrevented || !event.target.closest('input, textarea, select')) return
+    event.stopPropagation()
+    close()
 }
 
 onBeforeUnmount(() => controller?.abort())
@@ -684,7 +774,7 @@ onBeforeUnmount(() => controller?.abort())
 /* Only with the keyboard: every step begins here, and whoever has no mouse has to see where they are */
 .minutes:focus-visible {
     outline: 2px solid var(--color-main-text);
-    outline-offset: 2px;
+    outline-offset: -2px; /* the dialog cuts off whatever is outside */
     border-radius: var(--border-radius-element, 8px);
 }
 .minutes fieldset {

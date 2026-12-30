@@ -68,16 +68,17 @@ describe('notes several people work on', () => {
         expect(anna.running).toEqual([true])
     })
 
-    it('do not replace what somebody else has written in the meantime', async () => {
+    it('of whoever has invited the others come first, however fast these are: with an empty state in front, all suggestions were gone', async () => {
         server.open(1)
         server.delayMs = 50
         const ben = open()
         const anna = open({ state: withSuggestions('alt'), isOwner: true })
-        const added = ben.notes.change(state => ({ ...state, suggestions: [note('neu')] }))
-        await pass(1000)
+        const added = ben.notes.change(state => ({ ...state, suggestions: [...state.suggestions, note('neu')] }))
+        await pass(5000)
         await added
-        expect(stored()).toEqual(withSuggestions('neu'))
-        expect(anna.shown.at(-1)).toBe('neu')
+        expect(stored()).toEqual(withSuggestions('alt', 'neu'))
+        expect(anna.shown.at(-1)).toBe('alt,neu')
+        expect(ben.waiting.at(-1) ?? false).toBe(false)
     })
 
     it('keep what is there already when the page was reloaded', async () => {
