@@ -87,6 +87,9 @@ describe('the sound of the whole computer', () => {
         expect(await show(ProblemView, { problem: 'screen' })).toMatch(/No sound was shared.*Share with system audio.*settings of macOS/)
         app.unmount()
         expect(await show(ProblemView, { problem: 'share' })).toContain('Share with tab audio')
+        app.unmount()
+        // The browser has failed: nobody has done anything wrong
+        expect(await show(ProblemView, { problem: 'share-failed' })).toMatch(/^(?!.*Share with tab audio).*Sharing did not work.*That was the browser.*Share again/s)
     })
     it('a window without sound, as of Teams, does not lead to a tab either', async () => {
         navigator.userAgentData = MAC

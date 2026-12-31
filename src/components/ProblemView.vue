@@ -3,7 +3,7 @@
         <template #icon><AlertIcon /></template>
         <template #action>
             <div class="problem__actions">
-                <NcButton variant="primary" @click="$emit('retry')">{{ t('scribe', 'Try again') }}</NcButton>
+                <NcButton variant="primary" @click="$emit('retry')">{{ problem === 'share-failed' ? t('scribe', 'Share again') : t('scribe', 'Try again') }}</NcButton>
                 <NcButton v-if="engine?.needsWhisper && isAdmin()" :href="generateUrl('/settings/admin/scribe')">{{ t('scribe', 'Open the administration settings') }}</NcButton>
                 <NcButton variant="tertiary" @click="$emit('back')">{{ t('scribe', 'Back') }}</NcButton>
             </div>
@@ -53,6 +53,11 @@ const text = computed(() => engine.value ?? microphoneProblemText(props.problem)
     share: {
         name: t('scribe', 'No sound was shared'),
         description: t('scribe', 'Choose a browser tab and turn on "Share with tab audio".'),
+    },
+    // Somebody has shared something, and the browser did not get at it: "Timeout starting video source" in Chrome 159
+    'share-failed': {
+        name: t('scribe', 'Sharing did not work'),
+        description: t('scribe', 'That was the browser. Please share again, your choices are still there. If it does not work then either, load the page anew.'),
     },
     document: {
         name: t('scribe', 'The transcript could not be created'),

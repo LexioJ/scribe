@@ -387,7 +387,8 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
      */
     async function prepareDisplay() {
         const stream = await getDisplayMedia({
-            video: { displaySurface: 'browser', width: 1, height: 1, frameRate: 1 },
+            // Nobody needs the picture. But with one a second Chrome often gives up on a page that stands still: “Timeout starting video source”
+            video: { displaySurface: 'browser', width: 1, height: 1, frameRate: 5 },
             audio: { echoCancellation: false, noiseSuppression: false },
             // The sound of the whole computer, with a screen. Chrome offers it anyway, but wants pages to say so.
             systemAudio: 'include',

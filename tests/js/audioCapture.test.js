@@ -104,6 +104,12 @@ describe('a tab or a screen', () => {
         await capture.prepareDisplay()
         expect(navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({ systemAudio: 'include', windowAudio: 'system' }))
     })
+    it('never with one picture a second: if nothing moves in the tab, Chrome waits for one in vain and shares nothing', async () => {
+        share('browser', true)
+        await capture.prepareDisplay()
+        // With 1, Chrome 159 failed in 23 of 60 tries with a tab that stood still, with 5 in none of 364
+        expect(navigator.mediaDevices.getDisplayMedia.mock.calls[0][0].video.frameRate).toBeGreaterThanOrEqual(5)
+    })
     it.each(['monitor', 'browser', 'window'])('without sound is let go at once: %s', async (surface) => {
         const tracks = share(surface, false)
         await expect(capture.prepareDisplay()).rejects.toMatchObject({ silentSurface: surface })

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.3] - 2026-12-31
+
+### Fixed
+- **Sharing a tab in Chrome often failed if nothing moved in it**, for example a talk with slides or a paused film. After some seconds Scribe said "No sound was shared", although you had chosen everything correctly. Nothing was recorded by then, so nothing was lost
+- If the browser fails to share for another reason, Scribe says so, and one click shares again
+
 ## [1.4.2] - 2026-12-31
 
 ### Fixed

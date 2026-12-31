@@ -657,14 +657,14 @@ describe('only the sound of a tab or the computer', () => {
         expect(steps).toEqual(expected)
         expect(session.state.value).toBe('recording')
     })
-    it('whoever does not share anything then reads that, and the engine is let go', async () => {
+    it.each([['NotAllowedError', 'share'], ['AbortError', 'share-failed']])('whoever does not share anything then reads that, and the engine is let go (%s)', async (name, problem) => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         model.isCached = false
         fake.engine.disconnect = vi.fn()
-        fake.capture.prepareDisplay = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }) }
+        fake.capture.prepareDisplay = async () => { throw Object.assign(new Error('no'), { name }) }
         await settle(start({ source: 'tab' }))
         model.isCached = true
-        expect(session.problem.value).toBe('share')
+        expect(session.problem.value).toBe(problem)
         expect(fake.engine.disconnect).toHaveBeenCalled()
         expect(fake.capture.isRecording.value).toBe(false)
     })

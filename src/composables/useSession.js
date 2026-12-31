@@ -367,7 +367,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             const microphoneProblem = ['engine', 'microphone'].includes(stage) ? await findMicrophoneProblem(err) : null
             upload?.cancel()
             upload = null
-            problem.value = { monitor: 'screen', window: 'window' }[err?.silentSurface] ?? microphoneProblem ?? (stage === 'engine' ? err?.problem ?? stage : stage)
+            problem.value = { monitor: 'screen', window: 'window' }[err?.silentSurface] ?? (stage === 'share' && ['AbortError', 'NotReadableError'].includes(err?.name) ? 'share-failed' : null) ?? microphoneProblem ?? (stage === 'engine' ? err?.problem ?? stage : stage)
             release()
             state.value = 'failed'
         }
