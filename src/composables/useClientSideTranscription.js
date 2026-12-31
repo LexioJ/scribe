@@ -16,7 +16,7 @@
 import { ref, shallowRef, onBeforeUnmount } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { loadState } from '@nextcloud/initial-state'
-import { generateUrl } from '@nextcloud/router'
+import { generateFilePath, generateUrl } from '@nextcloud/router'
 import { debug, warn, error } from '../utils/logger.js'
 import { dropRepeatedStart } from '../utils/sections.js'
 import { WHISPER_MODEL } from '../utils/whisperModel.js'
@@ -142,7 +142,7 @@ export function useClientSideTranscription() {
             // Note: Vite outputs to js/scribe-transcription.worker.mjs
             // Add cache-busting using build timestamp to force browser to reload
             const buildTime = '__BUILD_TIME__' // Will be replaced by Vite
-            const workerUrl = `${window.location.origin}/apps/scribe/js/scribe-transcription.worker.mjs?v=${Date.now()}`
+            const workerUrl = `${generateFilePath('scribe', 'js', 'scribe-transcription.worker.mjs')}?v=${Date.now()}`
 
             debug('[Scribe] ClientSide: Worker URL:', workerUrl)
             debug('[Scribe] ClientSide: Worker type:', 'module')

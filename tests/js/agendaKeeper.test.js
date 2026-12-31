@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, values = {}) => text.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match) }))
 const http = vi.hoisted(() => ({ get: null }))
 vi.mock('@nextcloud/axios', () => ({ default: http }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path, params = {}) => path.replace(/\{(\w+)\}/g, (match, key) => params[key]) }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, params = {}) => path.replace(/\{(\w+)\}/g, (match, key) => params[key]) }))
 
 import { createAgendaKeeper, createAgendaRules } from '../../src/talk/agendaKeeper.js'
 import { createFakeTiptap } from './fakeTiptap.js'

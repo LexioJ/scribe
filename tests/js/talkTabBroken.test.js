@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { createApp } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path, generateOcsUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path, generateOcsUrl: path => path }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => ({}) }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: async () => ({ data: { transcripts: [], next: null } }) } }))
 vi.mock('@nextcloud/vue', () => ({ NcButton: () => null, NcNoteCard: (props, { slots }) => slots.default?.() }))

@@ -15,7 +15,7 @@ vi.mock('@nextcloud/vue', async () => {
 vi.mock('@nextcloud/vue/composables/useIsDarkTheme', () => ({ useIsDarkTheme: () => ({ value: false }) }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showUndo: vi.fn() }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'me', displayName: 'Mia Ich' }) }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path) => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path) => path }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => fallback }))
 vi.mock('@nextcloud/axios', () => ({ default: { post: vi.fn(async () => ({ data: { contacts: [
     { fullName: 'Anna Huber', isUser: true, uid: 'anna' }, { fullName: 'Extern', isUser: false, uid: 'x' },

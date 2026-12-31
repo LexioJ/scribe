@@ -4,7 +4,7 @@ vi.mock('@nextcloud/initial-state', () => ({ loadState: () => ({ language: 'de' 
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => 'ready' }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 import { showError } from '@nextcloud/dialogs'
 import { useClientSideTranscription } from '../../src/composables/useClientSideTranscription.js'
 import { useTranscriptionEngine } from '../../src/composables/useTranscriptionEngine.js'

@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import axios from '@nextcloud/axios'
-import { generateOcsUrl, generateUrl } from '@nextcloud/router'
+import { generateOcsUrl, generateRemoteUrl, generateUrl } from '@nextcloud/router'
 import { cutToBytes } from '../utils/cutToBytes.js'
 import { error, warn } from '../utils/logger.js'
 import { SHARE_WITH_CONVERSATION, shareWithConversation } from '../utils/shareWithConversation.js'
@@ -35,8 +35,8 @@ export function useTranscriptFiles({ userId, folder }) {
     const files = shallowRef([])
     const isLoading = ref(false)
     const folderPath = folder.replace(/^\/+|\/+$/g, '')
-    const root = `/remote.php/dav/files/${encodeURIComponent(userId)}`
-    const url = (path) => `${window.location.origin}${root}/${encodePath(path)}`
+    const root = `${generateRemoteUrl('dav')}/files/${encodeURIComponent(userId)}`
+    const url = (path) => `${root}/${encodePath(path)}`
 
     async function propfind(path, depth) {
         const { data } = await axios({

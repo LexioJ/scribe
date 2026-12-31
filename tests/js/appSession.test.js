@@ -7,7 +7,7 @@ vi.mock('@nextcloud/dialogs', () => ({ showConfirmation: vi.fn(), showError: vi.
 vi.mock('@nextcloud/l10n', () => ({
     translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (match, key) => vars[key] ?? match),
 }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key]), generateOcsUrl: (path) => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key]), generateOcsUrl: (path) => path }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'anna', displayName: 'Anna' }), getRequestToken: () => 'token' }))
 const axios = vi.hoisted(() => Object.assign(vi.fn(), { put: vi.fn(), get: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: axios }))

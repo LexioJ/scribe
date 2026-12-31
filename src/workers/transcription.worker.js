@@ -37,9 +37,9 @@ let initializationPromise
 
 // Base URL for the model-serving API, passed in from the main thread via the
 // 'init' message (computed there with @nextcloud/router's generateUrl, which
-// workers can't call directly since they have no OC context). Falls back to
-// the index.php-prefixed path, since pretty-URL rewrites can drop query strings.
-let modelServeBaseUrl = `${self.location.origin}/index.php/apps/scribe/api/models/serve`
+// workers can't call directly since they have no OC context). Never guess it:
+// Nextcloud may lie in a subfolder.
+let modelServeBaseUrl = ''
 
 async function initializeTransformers() {
   try {
@@ -658,9 +658,7 @@ self.addEventListener('message', async (event) => {
     switch (type) {
       case 'init':
         const { model, options, modelServeUrl, language } = data
-        if (modelServeUrl) {
-          modelServeBaseUrl = modelServeUrl
-        }
+        modelServeBaseUrl = modelServeUrl
         currentLanguage = language || null
         const result = await initialize(model)
         self.postMessage({ type: 'initialized', data: result })

@@ -6,7 +6,7 @@ vi.mock('@nextcloud/initial-state', () => ({ loadState: () => env.state }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showSuccess: vi.fn() }))
 vi.mock('@nextcloud/dialogs/style.css', () => ({}))
 vi.mock('@nextcloud/axios', () => ({ default: env.axios }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path) => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path) => path }))
 vi.mock('@nextcloud/l10n', () => ({
     getLanguage: () => 'en',
     translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all),

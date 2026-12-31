@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const http = vi.hoisted(() => ({ get: null }))
 vi.mock('@nextcloud/axios', () => ({ default: http }))
-vi.mock('@nextcloud/router', () => ({ generateOcsUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateOcsUrl: path => path }))
 
 import { nameCall } from '../../src/talk/callName.js'
 import { titleAlone, withoutDay } from '../../src/utils/purposes.js'

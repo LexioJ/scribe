@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const axios = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: axios }))
 vi.mock('@nextcloud/auth', () => ({ getRequestToken: () => 'token' }))
-vi.mock('@nextcloud/router', () => ({ generateOcsUrl: (path, vars) => `/ocs/v2.php${path.replace('{token}', vars.token)}` }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateOcsUrl: (path, vars) => `/ocs/v2.php${path.replace('{token}', vars.token)}` }))
 
 import { createFakeTalk, participant, soundTrack } from './fakeTalk.js'
 import { openCall, openConversation, watchTalk } from '../../src/talk/talkCall.js'

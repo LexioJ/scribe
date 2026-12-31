@@ -4,7 +4,7 @@ import { createApp, nextTick } from 'vue'
 // Choosing a service in the admin settings, the same for speech and texts
 const env = vi.hoisted(() => ({ axios: {}, state: {} }))
 vi.mock('@nextcloud/axios', () => ({ default: env.axios }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path) => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path) => path }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => env.state }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, values = {}) => text.replace(/\{(\w+)\}/g, (all, name) => values[name] ?? all) }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn(), showSuccess: vi.fn(), showUndo: vi.fn() }))

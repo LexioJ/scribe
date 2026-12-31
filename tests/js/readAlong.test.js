@@ -4,7 +4,7 @@ import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => fallback }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path, generateOcsUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path, generateOcsUrl: path => path }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: async () => ({ data: {} }), post: async () => ({}) } }))
 vi.mock('@nextcloud/vue', () => ({
     NcButton: defineComponent({ render() { return h('button', this.$slots.default?.()) } }),

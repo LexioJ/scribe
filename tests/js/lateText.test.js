@@ -5,7 +5,7 @@ vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.re
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => ({ platformName: 'Cloud' }) }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: { post: async () => ({ data: { contacts: [] } }) } }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'anna', displayName: 'Anna' }) }))
 vi.mock('../../src/composables/useAiTask.js', () => ({ runTextTask: vi.fn() }))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: vi.fn() }))

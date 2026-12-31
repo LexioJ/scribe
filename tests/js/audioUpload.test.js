@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const axios = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn(), delete: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: axios }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key]) }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key]) }))
 
 import { startAudioUpload } from '../../src/composables/useAudioUpload.js'
 

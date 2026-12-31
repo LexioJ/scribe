@@ -7,7 +7,7 @@ const server = vi.hoisted(() => ({}))
 vi.mock('@nextcloud/axios', () => ({ default: Object.assign(options => server.dav(options), {
     get: (...args) => server.get(...args), put: (...args) => server.put(...args), post: async () => ({}),
 }) }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path, { fileId } = {}) => path.replace('{fileId}', fileId), generateOcsUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, { fileId } = {}) => path.replace('{fileId}', fileId), generateOcsUrl: path => path }))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: () => server.upload }))
 const fake = vi.hoisted(() => ({}))
 vi.mock('../../src/composables/useTranscriptionEngine.js', async original => ({ ...await original(), useTranscriptionEngine: () => fake.engine }))

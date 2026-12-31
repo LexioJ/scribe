@@ -6,7 +6,7 @@ vi.mock('@nextcloud/axios', () => ({ default: http }))
 const env = vi.hoisted(() => ({ config: {} }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => env.config }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all), generateOcsUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, vars = {}) => path.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all), generateOcsUrl: path => path }))
 vi.mock('@nextcloud/vue', async () => {
     const { defineComponent, h } = await import('vue')
     const element = tag => defineComponent({ props: ['href'], setup: (props, { slots, attrs }) => () => h(props.href ? 'a' : tag, { ...attrs, href: props.href }, Object.values(slots).map(slot => slot())) })

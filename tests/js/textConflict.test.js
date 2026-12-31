@@ -4,7 +4,7 @@ import { createApp, ref } from 'vue'
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: {} }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path, generateOcsUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path, generateOcsUrl: path => path }))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({
     startAudioUpload: () => ({ stop() {}, finish: async () => true, cancel() {}, hasEndedEarly: () => false, pause() {}, resume() {} }),
 }))

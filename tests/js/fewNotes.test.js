@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/axios', () => ({ default: {} }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 vi.mock('../../src/composables/useAiTask.js', () => ({ runTextTask: vi.fn() }))
 
 import { createFakeTiptap } from './fakeTiptap.js'

@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-31
+
+### Fixed
+- **Whisper in the browser did not start** where the apps of Nextcloud lie in another folder, as in its Docker image, or where Nextcloud runs in a subfolder, as in `example.org/nextcloud`. In a subfolder, Scribe could not store transcripts either
+
 ## [1.4.0] - 2026-12-31
 
 ### Added

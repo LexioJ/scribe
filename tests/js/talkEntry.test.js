@@ -8,7 +8,7 @@ vi.mock('../../src/talk/talkCall.js', () => ({
 
 const http = vi.hoisted(() => ({ get: null }))
 vi.mock('@nextcloud/axios', () => ({ default: http }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path, params) => path.replace('{token}', params.token) }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, params) => path.replace('{token}', params.token) }))
 
 import { offerScribe } from '../../src/talk/offerScribe.js'
 

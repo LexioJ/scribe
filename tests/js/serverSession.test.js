@@ -4,7 +4,7 @@ import { createApp, watch } from 'vue'
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => ({ provider: 'whisperlivekit', wsUrl: 'ws://host/asr', language: 'de' }) }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (match, key) => vars[key] ?? match) }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => 'ready', canCacheModels: () => false }))
 const upload = vi.hoisted(() => ({ pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), finish: vi.fn(), cancel: vi.fn(), hasEndedEarly: vi.fn(() => false) }))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: () => upload }))

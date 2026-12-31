@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 
 const axios = vi.hoisted(() => Object.assign(vi.fn(), { put: vi.fn(), post: vi.fn(), get: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: axios }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path, vars) => path.replace('{fileId}', vars.fileId), generateOcsUrl: (path) => `/ocs/v2.php${path}` }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, vars) => path.replace('{fileId}', vars.fileId), generateOcsUrl: (path) => `/ocs/v2.php${path}` }))
 
 import { useTranscriptFiles, toFileName } from '../../src/composables/useTranscriptFiles.js'
 

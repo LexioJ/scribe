@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const axios = vi.hoisted(() => ({}))
 vi.mock('@nextcloud/axios', () => ({ default: axios }))
-vi.mock('@nextcloud/router', () => ({ generateOcsUrl: (path) => path, generateUrl: (path) => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateOcsUrl: (path) => path, generateUrl: (path) => path }))
 vi.mock('@nextcloud/auth', () => ({ getRequestToken: () => 'token' }))
 
 import { runTextTask } from '../../src/composables/useAiTask.js'

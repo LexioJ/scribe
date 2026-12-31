@@ -3,7 +3,7 @@ import { createApp, nextTick } from 'vue'
 
 const env = vi.hoisted(() => ({ axios: {}, runTextTask: null }))
 vi.mock('@nextcloud/axios', () => ({ default: env.axios }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path) => path, generateOcsUrl: (path) => path, generateRemoteUrl: (service) => `https://cloud/remote.php/${service}` }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateUrl: (path) => path, generateOcsUrl: (path) => path, generateRemoteUrl: (service) => `https://cloud/remote.php/${service}` }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'anna huber', displayName: 'Anna Huber' }) }))
 vi.mock('@nextcloud/l10n', () => ({
     translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all),

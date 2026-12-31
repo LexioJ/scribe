@@ -4,7 +4,7 @@ import { createApp, h } from 'vue'
 const env = vi.hoisted(() => ({ config: {}, model: 'missing', speech: 'downloadable', user: null }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => key === 'config' ? env.config : fallback }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => env.user }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text, getLanguage: () => 'en' }))
 vi.mock('@nextcloud/vue', async () => { const { h } = await import('vue'); return { NcButton: (props, { slots }) => h('button', slots.default?.()) } })
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => env.model }))

@@ -7,7 +7,7 @@ vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'anna', isAdmi
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn(), showUndo: vi.fn(), getFilePickerBuilder: vi.fn() }))
 vi.mock('@nextcloud/dialogs/style.css', () => ({}))
 vi.mock('@nextcloud/axios', () => ({ default: { put: (...args) => env.put(...args) } }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: (path) => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path) => path }))
 vi.mock('@nextcloud/l10n', () => ({
     translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all),
 }))

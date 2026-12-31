@@ -4,7 +4,7 @@ import { createApp, h, nextTick, reactive } from 'vue'
 const env = vi.hoisted(() => ({ user: null, get: null }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => env.user }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: (...args) => env.get(...args) } }))
-vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
+vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 vi.mock('@nextcloud/vue', async () => {
     const { h } = await import('vue')
