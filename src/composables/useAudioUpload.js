@@ -6,6 +6,8 @@ import { isUpdating } from '../utils/updates.js'
 const CHUNK_MS = 10_000
 const FINISH_TIMEOUT_MS = 30_000
 const ATTEMPTS = 4
+/** If nothing else is left of a recording, it goes on until nothing has moved for so long */
+const PATIENCE_MS = 120_000
 const url = (path = '', params = {}) => generateUrl(`/apps/scribe/api/recordings${path}`, params)
 const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -76,10 +78,13 @@ export function startAudioUpload(stream) {
 
     /**
      * @param {{fileId: number, turns: Array<{from: number, name: string}>, live: Array<{start: number, end: number, text: string}>, hasHeadings: boolean, isEdited: boolean, language: string}} details
+     * @param {{isAllThereIs?: boolean}} options there is no live text, so the recording is lost if this fails
      * @returns {Promise<boolean>} whether the server works on it now
      */
-    async function finish(details) {
+    async function finish(details, { isAllThereIs = false } = {}) {
         stop()
+        let movedAt = Date.now()
+        const isPatient = () => isAllThereIs && Date.now() - movedAt < PATIENCE_MS
         const work = (async () => {
             await recorded
             for (let attempt = 1; !isCancelled;) {
@@ -90,13 +95,21 @@ export function startAudioUpload(stream) {
                     return true
                 } catch (err) {
                     // An update takes some seconds. The time for all of this is limited anyway.
-                    if (!isUpdating(err) && attempt++ === ATTEMPTS) throw err
-                    await wait(1000 * attempt)
+                    if (!isUpdating(err) && attempt++ >= ATTEMPTS && !isPatient()) throw err
+                    await wait(1000 * Math.min(attempt, ATTEMPTS + 1))
                 }
             }
             return false
         })()
-        const isStarted = await Promise.race([work, wait(FINISH_TIMEOUT_MS).then(() => false)]).catch(() => false)
+        const isOver = async () => {
+            if (!isAllThereIs) return wait(FINISH_TIMEOUT_MS)
+            for (let count = sentCount; isPatient();) {
+                await wait(1000)
+                if (sentCount > count) movedAt = Date.now()
+                count = sentCount
+            }
+        }
+        const isStarted = await Promise.race([work, isOver().then(() => false)]).catch(() => false)
         // Nobody waits for that: a server that does not answer would keep the recording from ending
         if (!isStarted) cancel()
         return isStarted

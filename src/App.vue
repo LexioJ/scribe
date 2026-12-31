@@ -635,6 +635,7 @@ async function finish() {
     setReadingSize(isReadAlong)
     const isLonger = lastStart.goesOn
     await session.stop()
+    if (session.hasLostText?.value) tellError(t('scribe', 'The recording could not be turned into text. Please try again or contact your administration.'))
     if (isReadAlong && session.file.value) rememberReadAlong(session.file.value.fileId)
     // Whoever has just finished goes through it: what is new stands at the end
     isLonger ? showEnd() : showBeginning()

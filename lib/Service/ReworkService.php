@@ -26,6 +26,9 @@ use Psr\Log\LoggerInterface;
 class ReworkService {
     private const MAX_ATTEMPTS = 3;
     private const RETRY_AFTER_SECONDS = 300;
+    /** If nothing was recognized while recording, this sound is all there is. So it is tried for about a day, at last every hour. */
+    private const MAX_ATTEMPTS_WITHOUT_TEXT = 31;
+    private const RETRY_AT_LEAST_EVERY_SECONDS = 3600;
     /** Sound is deleted after this time, whatever happened */
     private const KEEP_SECONDS = 7 * 86400;
     /** An aborted background job never reports back */
@@ -123,6 +126,7 @@ class ReworkService {
         if (!$this->mapper->claim($recording, Recording::WAITING, Recording::RUNNING, $this->time->getTime())) {
             return;
         }
+        $isSilent = false;
         try {
             $details = $recording->readDetails();
             $words = $this->settings->getAllWords($recording->getUserId());
@@ -138,6 +142,7 @@ class ReworkService {
                 $segments = $this->writer->endWithSound($segments, (float)$details['duration']);
             }
             if ($segments === []) {
+                $isSilent = true;
                 throw new \RuntimeException('No speech was recognized');
             }
             $segments = $this->writer->fillGaps($segments, $details['live']);
@@ -150,7 +155,7 @@ class ReworkService {
             $this->storage->finish($recording->getId(), $this->writer->write($named, $details['hasHeadings'], $details['accounts'] ?? []));
         } catch (\Throwable $e) {
             $this->logger->warning('[Scribe] Could not improve a transcript: ' . Failure::describe($e));
-            $this->retryOrFail($recording);
+            $this->retryOrFail($recording, $isSilent);
             return;
         }
         // The user may have cancelled in the meantime
@@ -174,18 +179,20 @@ class ReworkService {
         return true;
     }
 
-    private function retryOrFail(Recording $recording): void {
+    /** @param bool $isSilent nobody could be heard. The same sound gives the same answer, so a day does not help. */
+    private function retryOrFail(Recording $recording, bool $isSilent): void {
         if ($this->isOver($recording, Recording::RUNNING)) {
             return;
         }
         $recording->setAttempts($recording->getAttempts() + 1);
         $recording->setUpdated($this->time->getTime());
-        if ($recording->getAttempts() < self::MAX_ATTEMPTS) {
+        $isAllThereIs = !$this->hasLiveText($recording) && !$isSilent && !$this->isImport($recording);
+        if ($recording->getAttempts() < ($isAllThereIs ? self::MAX_ATTEMPTS_WITHOUT_TEXT : self::MAX_ATTEMPTS)) {
             $recording->setStatus(Recording::WAITING);
             $this->mapper->update($recording);
             $this->jobList->scheduleAfter(
                 ReworkRecording::class,
-                $this->time->getTime() + self::RETRY_AFTER_SECONDS * $recording->getAttempts(),
+                $this->time->getTime() + min(self::RETRY_AFTER_SECONDS * $recording->getAttempts(), self::RETRY_AT_LEAST_EVERY_SECONDS),
                 ['id' => $recording->getId()],
             );
             return;
@@ -203,7 +210,7 @@ class ReworkService {
         }
         $file = $this->transcript($recording);
         if ($file !== null) {
-            $this->notify($recording, $file, $this->isImport($recording) ? 'transcription_failed' : 'improvement_failed');
+            $this->notify($recording, $file, $this->isImport($recording) || !$this->hasLiveText($recording) ? 'transcription_failed' : 'improvement_failed');
         }
     }
 
@@ -354,6 +361,10 @@ class ReworkService {
     private function transcript(Recording $recording): ?File {
         $file = $this->rootFolder->getUserFolder($recording->getUserId())->getFirstNodeById((int)$recording->getFileId());
         return $file instanceof File ? $file : null;
+    }
+
+    private function hasLiveText(Recording $recording): bool {
+        return preg_match('/[\p{L}\p{N}]/u', implode(' ', array_column($recording->readDetails()['live'] ?? [], 'text'))) === 1;
     }
 
     private function isImport(Recording $recording): bool {

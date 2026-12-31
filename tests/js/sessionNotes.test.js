@@ -183,6 +183,114 @@ describe('during the recording', () => {
     })
 })
 
+describe('speech recognition is gone before the first word, and the page has promised the text for after the end', () => {
+    let uploads, isTaken
+    beforeEach(() => {
+        app.unmount()
+        uploads = []
+        isTaken = true
+        startAudioUpload.mockImplementation(() => { const own = { stop() {}, pause() {}, resume() {}, cancel: vi.fn(), hasEndedEarly: () => false, finish: vi.fn(async () => isTaken) }; uploads.push(own); return own })
+        mount({ improves: true })
+    })
+    afterEach(() => { startAudioUpload.mockReset() })
+    /** With “Keep: text” this sound is all there is */
+    const isKept = () => {
+        const [{ finish, cancel }] = uploads.slice(-1)
+        expect([files.remove.mock.calls.length, files.discard.mock.calls.length, cancel.mock.calls.length, finish.mock.calls.length]).toEqual([0, 0, 0, 1])
+        expect([session.file.value?.fileId, session.isTextIncomplete.value, session.hasLostText.value]).toEqual([7, true, false])
+        return finish.mock.calls[0]
+    }
+    const breaks = {
+        'it has stopped': () => { fake.engine.hasStopped.value = true; fake.engine.finish = async () => false },
+        'the server is gone at the end': () => { fake.engine.activeProvider.value = 'whisperlivekit'; fake.engine.connectionState.value = 'reconnecting'; fake.engine.finish = async () => false },
+        'its last answer never comes': () => { fake.engine.finish = async () => { throw new Error('gone') } },
+    }
+    describe.each(Object.entries(breaks))('%s', (name, stopsWorking) => {
+        it.each(['meeting', 'dictation'])('%s: the sound goes to the service, and the transcript stays for its text', async (purpose) => {
+            await settle(start({ purpose }))
+            stopsWorking()
+            await pass(60_000)
+            await settle(session.stop())
+            const [details, options] = isKept()
+            expect(details).toMatchObject({ fileId: 7, live: [], isEdited: false, tail: 0, hasHeadings: purpose === 'meeting' })
+            // Nothing else is left of the recording
+            expect(options).toEqual({ isAllThereIs: true })
+        })
+        it('there is no file yet, because the server was slow', async () => {
+            files.create = vi.fn(() => new Promise(() => {}))
+            files.keep = vi.fn(async file => ({ ...file, fileId: 7, title: 'x', path: '/x.md' }))
+            session.start({ purpose: 'meeting', source: 'microphone', keep: 'text', language: 'de', container: document.createElement('div') })
+            await pass(2000)
+            stopsWorking()
+            const stopped = session.stop()
+            await pass(120_000)
+            await stopped
+            isKept()
+        })
+    })
+    it('a dictation goes on: what stands there already is never replaced, the new text becomes a second file', async () => {
+        await settle(start({ purpose: 'dictation' }))
+        await say('Der erste Teil steht schon da.', 2)
+        await settle(session.stop())
+        await settle(start({ purpose: 'dictation', goesOn: true }))
+        breaks['it has stopped']()
+        await settle(session.stop())
+        expect(isKept()[0]).toMatchObject({ live: [], isEdited: true, tail: 0 })
+        expect(doc().getText()).toContain('Der erste Teil steht schon da.')
+    })
+    it('the sound does not reach the service: the page knows it, and nobody waits for a text', async () => {
+        isTaken = false
+        await settle(start())
+        breaks['it has stopped']()
+        await settle(session.stop())
+        expect(session.hasLostText.value).toBe(true)
+        // An empty transcript helps nobody
+        expect([files.remove.mock.calls.length, session.file.value]).toEqual([1, null])
+        await settle(start())
+        expect(session.hasLostText.value).toBe(false)
+    })
+    it('… but the file stays if something was written down, and so does a dictation that should have gone on', async () => {
+        isTaken = false
+        await settle(start())
+        await session.notes.add({ kind: 'decision', text: 'Fest im Stadtpark', person: '', at: 2 })
+        breaks['it has stopped']()
+        await settle(session.stop())
+        expect([session.hasLostText.value, files.remove.mock.calls.length, session.file.value.fileId]).toEqual([true, 0, 7])
+        isTaken = true
+        fake.engine.hasStopped.value = false
+        fake.engine.finish = async () => true
+        await settle(session.close())
+        await settle(start({ purpose: 'dictation' }))
+        await say('Der erste Teil steht schon da.', 2)
+        await settle(session.stop())
+        isTaken = false
+        await settle(start({ purpose: 'dictation', goesOn: true }))
+        breaks['it has stopped']()
+        await settle(session.stop())
+        expect([session.hasLostText.value, files.remove.mock.calls.length, session.file.value.fileId]).toEqual([true, 0, 7])
+    })
+    it('without a service nothing was promised, and an empty file helps nobody', async () => {
+        app.unmount()
+        mount()
+        await settle(start())
+        breaks['it has stopped']()
+        await settle(session.stop())
+        expect([files.remove.mock.calls.length, session.file.value]).toEqual([1, null])
+    })
+    it('silence, and it has listened all the time: as before', async () => {
+        await settle(start())
+        await settle(session.stop())
+        expect([files.remove.mock.calls.length, uploads[0].cancel.mock.calls.length, uploads[0].finish.mock.calls.length]).toEqual([1, 1, 0])
+    })
+    it('somebody was heard: nobody waits longer than before', async () => {
+        await settle(start())
+        await say('Guten Morgen.', 2)
+        breaks['it has stopped']()
+        await settle(session.stop())
+        expect(isKept()[1]).toEqual({ isAllThereIs: false })
+    })
+})
+
 describe('somebody does not want to wait for the speech recognition any longer', () => {
     it('is back at the start, without a problem and without a file', async () => {
         fake.engine.connect = async () => { throw new Cancelled() }

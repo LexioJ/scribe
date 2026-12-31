@@ -118,7 +118,7 @@ Nach dem Installieren gehen Aufnahmen mit dem Mikrofon in Chrome auf einem Compu
 
 *Scribe wurde mit Hilfe von KI entwickelt und getestet, aber nicht von KI allein.*]]></description>
 
-    <version>1.4.1</version>
+    <version>1.4.2</version>
     <licence>agpl</licence>
 
     <author>Scribe Team</author>
@@ -137,16 +137,16 @@ Nach dem Installieren gehen Aufnahmen mit dem Mikrofon in Chrome auf einem Compu
     <bugs>https://github.com/LexioJ/scribe/issues</bugs>
     <repository>https://github.com/LexioJ/scribe.git</repository>
 
-    <screenshot small-thumbnail="https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/overview.png">https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/scribe-in-action.gif</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/look-through.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/recording.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/minutes.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/tidy.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/talk.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/names.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/start.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/captions.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.1/docs/images/admin-ai.png</screenshot>
+    <screenshot small-thumbnail="https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/overview.png">https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/scribe-in-action.gif</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/look-through.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/recording.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/minutes.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/tidy.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/talk.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/names.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/start.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/captions.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.2/docs/images/admin-ai.png</screenshot>
 
     <dependencies>
         <php min-version="8.1"/>

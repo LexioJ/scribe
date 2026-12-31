@@ -100,6 +100,38 @@ describe('audio upload', () => {
         expect(axios.delete).toHaveBeenCalledWith('/apps/scribe/api/recordings/3')
     })
 
+    describe('nothing else is left of the recording', () => {
+        it('a slow line: it goes on as long as pieces arrive', async () => {
+            axios.put.mockImplementation(() => new Promise(resolve => setTimeout(resolve, 20_000, {})))
+            const upload = startAudioUpload({})
+            for (let i = 0; i < 10; i++) recorder.say(`${i}`)
+            const done = upload.finish(details, { isAllThereIs: true })
+            await vi.runAllTimersAsync()
+            expect(await done).toBe(true)
+            expect([sent().length, axios.delete.mock.calls.length]).toEqual([11, 0])
+        })
+        it('the server is away for a minute', async () => {
+            const began = Date.now()
+            axios.put.mockImplementation(async () => { if (Date.now() - began < 60_000) throw new Error('offline'); return {} })
+            const upload = startAudioUpload({})
+            recorder.say('one')
+            const done = upload.finish(details, { isAllThereIs: true })
+            await vi.runAllTimersAsync()
+            expect([await done, axios.delete.mock.calls.length]).toEqual([true, 0])
+        })
+        it('… or for good: that has an end as well', async () => {
+            axios.put.mockRejectedValue(new Error('offline'))
+            const upload = startAudioUpload({})
+            recorder.say('one')
+            const began = Date.now()
+            const done = upload.finish(details, { isAllThereIs: true })
+            let after = null
+            done.then(() => { after = Date.now() - began })
+            await vi.advanceTimersByTimeAsync(200_000)
+            expect([await done, after > 100_000, after < 180_000]).toEqual([false, true, true])
+        })
+    })
+
     it('deletes the sound when cancelled', async () => {
         const upload = startAudioUpload({})
         recorder.say('one')

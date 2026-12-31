@@ -246,7 +246,7 @@ describe.each([35, 34, 33])('a document that does not open (Nextcloud %i)', (ver
         await pass(11_000)
         await say('Guten Morgen.', 12)
         await stop()
-        expect(server.upload.finish).toHaveBeenCalledWith(expect.objectContaining({ isEdited: false, tail: 0, fileId: 7 }))
+        expect(server.upload.finish).toHaveBeenCalledWith(expect.objectContaining({ isEdited: false, tail: 0, fileId: 7 }), { isAllThereIs: false })
         const answer = await session.replaceText(async () => ({ data: { isReplaced: true } }))
         expect(answer.data.isReplaced).toBe(true)
         expect(session.getText()).toContain('Guten Morgen.')

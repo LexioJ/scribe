@@ -107,6 +107,8 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     /** The server still gets a sound recording, maybe one of the transcript before */
     const soundsUnderWay = ref(0)
     const isTextIncomplete = ref(false)
+    /** Speech recognition was gone before the first word, and the service does not have the sound: there will be no text */
+    const hasLostText = ref(false)
     /** What was said stands only on this page: it could not be stored */
     const isTextUnsaved = ref(false)
     /** The Text app locks an open file. While it is renamed or replaced, the page has no text. */
@@ -280,7 +282,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         state.value = 'connecting'
         problem.value = null
         audioFailed.value = false
-        isTextIncomplete.value = false
+        isTextIncomplete.value = hasLostText.value = false
         // What was dictated before may still stand only on this page. close() has looked after everything else.
         if (!settings.goesOn) isTextUnsaved.value = false
         stoppedAt = null
@@ -869,6 +871,8 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         stoppedAt = capture.elapsedSeconds.value
         const endedAt = new Date()
         state.value = 'finishing'
+        let isOnlySound = false
+        let isBare = false // nothing but title and date
         upload?.stop() // before the stream ends
         const recording = capture.stopCapture()
         // The sound gets the title of the text, but does not wait for it any longer than that. Whatever happens to the text, it is stored.
@@ -896,15 +900,18 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             }
             // Opening the document has a limit of its own
             else await opening?.catch(() => {})
+            // The page has promised that the text comes after the end: this sound is all there is
+            isOnlySound = upload !== null && isTextIncomplete.value && !buffer.finalizedSegments.value.length
+            isBare = isOnlySound && !settings.goesOn && editor.isUntouched() && paper.isEmpty() && !isNeeded()
             if (file.value || editor.hasFailed.value) {
                 await writeNewSegments() // a pass already running
                 await writeNewSegments() // what that pass did not see
                 if (hasNotes.value) notes.close({ readsRest: true })
-                if (settings.goesOn && !buffer.finalizedSegments.value.length) {
+                if (settings.goesOn && !buffer.finalizedSegments.value.length && !isOnlySound) {
                     // Nothing was said, so the text stays as it was
                     upload?.cancel()
                     upload = null
-                } else if (!settings.goesOn && editor.isUntouched() && paper.isEmpty() && !isNeeded()) {
+                } else if (!settings.goesOn && editor.isUntouched() && paper.isEmpty() && !isNeeded() && !isOnlySound) {
                     leaveNotes()
                     const [empty, remove] = [file.value, editor.hasFailed.value ? files.discard : files.remove]
                     editor.destroyEditor()
@@ -926,7 +933,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         if (upload && file.value) {
             hasSoundGap ||= upload.hasEndedEarly()
             // Before 'done': from then on any change is an edit by the user
-            await upload.finish({
+            const isTaken = await upload.finish({
                 fileId: file.value.fileId,
                 turns: listTurns(),
                 accounts: Object.fromEntries([
@@ -938,12 +945,23 @@ export function useSession({ user, files, improves = false, getWords = () => [],
                 live: buffer.finalizedSegments.value.map(({ startTime, endTime, text }) => ({ start: startTime, end: endTime, text })),
                 hasHeadings: PURPOSES[settings.purpose].documentFormat !== 'plain',
                 // If it only stands in the file, nobody can have changed it
-                isEdited: !editor.hasFailed.value && editor.isEdited(),
+                // Nothing of this part stands in a dictation that goes on. As its whole text (`tail` 0) the server would replace what was dictated before.
+                isEdited: (settings.goesOn && isOnlySound) || (!editor.hasFailed.value && editor.isEdited()),
                 tail: editor.countPart(),
                 language: settings.language.slice(0, 2),
-            })
+            }, { isAllThereIs: isOnlySound })
+            hasLostText.value = isOnlySound && !isTaken
+            // There will be no text, and an empty transcript helps nobody. Unless somebody has written something meanwhile.
+            if (hasLostText.value && isBare && !isChanged() && paper.isEmpty() && !isNeeded()) {
+                leaveNotes()
+                const [empty, remove] = [file.value, editor.hasFailed.value ? files.discard : files.remove]
+                editor.destroyEditor()
+                file.value = null
+                await limited(remove(empty)).catch(err => warn('Could not remove an empty transcript', err))
+            }
         } else {
             upload?.cancel()
+            hasLostText.value = isOnlySound
         }
         upload = null
         state.value = 'done'
@@ -1289,7 +1307,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         settings = null
         file.value = null
         audioFile.value = null
-        isTextIncomplete.value = isTextUnsaved.value = isTextAway.value = false
+        isTextIncomplete.value = isTextUnsaved.value = isTextAway.value = hasLostText.value = false
         problem.value = null
         showOther()
         stored = null
@@ -1308,7 +1326,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
 
     return {
         state, problem, purpose, title, file, audioFile, audioFailed, soundsUnderWay, isBusy, isTooQuiet, hearing, level,
-        isServerAway, isOverloaded, isTextIncomplete, isTextUnsaved, isTextAway, isDictation, meter,
+        isServerAway, isOverloaded, isTextIncomplete, hasLostText, isTextUnsaved, isTextAway, isDictation, meter,
         step: engine.connectStep, other: engine.other, isTitleComing, isTextComing, isWaitingForUser, hasStopped: engine.hasStopped, goesOnWith, lacksCall, lostMicrophone, hasNoSound: capture.hasNoSound,
         time: capture.formattedTime,
         speakers: people.speakers,

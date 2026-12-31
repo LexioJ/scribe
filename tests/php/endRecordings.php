@@ -59,7 +59,7 @@ namespace {
         public function add(int $id, string $status, bool $isImport = false): Recording {
             $recording = new Recording();
             $recording->setId($id); $recording->setUserId('emma'); $recording->setStatus($status); $recording->setAttempts(0); $recording->setUpdated(1);
-            if ($status !== 'recording') { $recording->setFileId($id * 10); $recording->setDetails(json_encode(['isImport' => $isImport, 'language' => 'de', 'turns' => [], 'live' => []])); }
+            if ($status !== 'recording') { $recording->setFileId($id * 10); $recording->setDetails(json_encode(['isImport' => $isImport, 'language' => 'de', 'turns' => [], 'live' => $isImport || $id === 7 ? [] : [['start' => 1, 'end' => 2, 'text' => 'Guten Morgen']]])); }
             $this->mapper->rows[$id] = clone $recording;
             if ($status !== 'failed') $this->storage->sound[$id] = true;
             return $recording;
@@ -74,7 +74,7 @@ namespace {
     check('no sound and no text stays, and each one has failed', [[], 'failed failed failed failed failed failed failed'], [$world->storage->sound, $world->states()]);
     check('questions to the AI go as well, those of everybody, also if one cannot be deleted', [[12], ['[Scribe] Could not delete an AI task. RuntimeException: refused']], [array_keys($world->tasks), preg_replace('/ \(.*/', '', $world->log)]);
     $world->tasks = [];
-    $told = ['20 improvement_failed', '50 transcription_failed', '30 improvement_failed', '40 improvement_failed', '70 improvement_failed'];
+    $told = ['20 improvement_failed', '50 transcription_failed', '30 improvement_failed', '40 improvement_failed', '70 transcription_failed'];
     check('whoever waits for a text gets to know it, but not again about the old one', $told, $world->told);
     $world->disable();
     check('disabled once more: nobody is told twice', $told, $world->told);

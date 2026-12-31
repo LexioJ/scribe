@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-31
+
+### Fixed
+- **A recording could be lost** if your administrators have set up a service for the more accurate text and speech recognition stopped before the first word, for example because its server was away. The page said that the text comes after the end, but then the empty transcript was deleted, and the sound with it. Now the text comes as promised, also in a dictation. If you had continued a dictation, it comes as a file of its own. If the sound cannot be sent, Scribe tries longer, tells you if it did not work, and leaves no empty transcript behind. If the service is away as well, it is asked again for a day, and no longer for only a quarter of an hour
+
 ## [1.4.1] - 2026-12-31
 
 ### Fixed
