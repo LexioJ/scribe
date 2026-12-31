@@ -52,6 +52,16 @@ class SpeechService {
         $this->settings->update(self::TASK, self::ENDPOINT, $source, $url, $model, $key);
     }
 
+    /** The administrators want none, here or in the AI settings of Nextcloud. Not so if the one they have chosen is away. */
+    public function isOff(): bool {
+        $this->settings->refresh();
+        return match ($this->getSettings()['source']) {
+            self::SERVER => false,
+            self::NEXTCLOUD => $this->tasks->isSwitchedOff(self::TASK_TYPE),
+            default => true,
+        };
+    }
+
     /** Whether recordings can be turned into a better text */
     public function isReady(): bool {
         $settings = $this->getSettings();
@@ -91,10 +101,16 @@ class SpeechService {
      * @param bool $tellVoicesApart Not needed if that was done while recording
      * @param string $extension Of the sound file, for example "mp3"
      * @param string $hint Words that may occur. The interface of Nextcloud has no field for it.
+     * @throws ServiceOffException If there is no service any more. Then nothing was sent.
      * @throws RuntimeException If the service does not deliver text with times
      */
     public function transcribe(File $audio, string $userId, string $language, bool $tellVoicesApart, string $extension = 'webm', #[\SensitiveParameter] string $hint = ''): array {
+        $this->settings->refresh();
         if ($this->getSettings()['source'] === self::NEXTCLOUD) {
+            // Nextcloud only looks at that when it makes a task, and this is none
+            if ($this->tasks->isSwitchedOff(self::TASK_TYPE)) {
+                throw new ServiceOffException('Subtitles are switched off in the AI settings of Nextcloud');
+            }
             try {
                 return $this->askNextcloud($audio, $userId, $language);
             } catch (\Throwable $e) {
@@ -146,6 +162,13 @@ class SpeechService {
     private function nextcloudProvider(): ?ISynchronousProvider {
         try {
             $provider = $this->taskManager->getPreferredProvider(self::TASK_TYPE);
+            $chosen = $this->tasks->chosenProvider(self::TASK_TYPE);
+            if ($chosen !== null && $provider->getId() !== $chosen) {
+                // Changed a moment ago: the sound must not go to the one before
+                foreach ($this->taskManager->getProviders() as $other) {
+                    $provider = $other->getId() === $chosen ? $other : $provider;
+                }
+            }
         } catch (\Throwable) {
             return null; // unknown task type before Nextcloud 35, or no provider
         }
@@ -175,6 +198,8 @@ class SpeechService {
     private function askServer(callable $open, string $fileName, string $language, int $timeout, bool $tellVoicesApart, #[\SensitiveParameter] string $hint = ''): array {
         try {
             $answer = $this->sendSound($open, $fileName, $language, $timeout, $tellVoicesApart, $hint);
+        } catch (ServiceOffException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $reason = preg_match('/cURL error \d+/', $e->getMessage(), $match) ? " ($match[0])" : '';
             throw new RuntimeException('The speech server could not be reached: ' . get_class($e) . $reason);
@@ -184,14 +209,18 @@ class SpeechService {
 
     /** @return array|int The answer, or the status if it is not usable */
     private function sendSound(callable $open, string $fileName, string $language, int $timeout, bool $tellVoicesApart, #[\SensitiveParameter] string $hint): array|int {
-        $settings = $this->getSettings();
-        $url = $settings['url'] . self::ENDPOINT;
-        $key = $this->settings->key(self::TASK);
         $status = 0;
         // Only some servers can tell voices apart; the others refuse this format.
         // The other one has times for single words, better for people chosen by hand.
         foreach ($tellVoicesApart ? ['diarized_json', 'verbose_json'] : ['verbose_json'] as $format) {
-            $response = $this->clientService->newClient()->post($url, [
+            // A recording may have waited for hours, and the administrators may switch the service off at any time. The address stays stored then.
+            $this->settings->refresh();
+            $settings = $this->getSettings();
+            if ($settings['source'] !== self::SERVER || $settings['url'] === '') {
+                throw new ServiceOffException('There is no speech server any more');
+            }
+            $key = $this->settings->key(self::TASK);
+            $response = $this->clientService->newClient()->post($settings['url'] . self::ENDPOINT, [
                 'headers' => $key === '' ? [] : ['Authorization' => 'Bearer ' . $key],
                 'multipart' => [
                     ['name' => 'file', 'contents' => $open(), 'filename' => $fileName],

@@ -36,6 +36,7 @@
         "After the recording, Scribe tries to tell the voices apart, and then you can give them these names. It is more certain if you click whoever is speaking.": "After the recording, Scribe tries to tell the voices apart, and then you can give them these names. It is more certain if you click whoever is speaking.",
         "After the recording, the speech service of your administration writes a more accurate text from the sound. Then Scribe deletes its copy.": "After the recording, the speech service of your administration writes a more accurate text from the sound. Then Scribe deletes its copy.",
         "Agenda": "Agenda",
+        "The recording for \"%s\" could not be turned into text, because the speech service was switched off.": "The recording for \"%s\" could not be turned into text, because the speech service was switched off.",
         "{agenda}: 1 item left": "{agenda}: 1 item left",
         "{agenda}: everything done": "{agenda}: everything done",
         "{agenda}: {count} items left": "{agenda}: {count} items left",

@@ -6,7 +6,7 @@ namespace OCP\Http\Client { interface IClientService {} }
 namespace OCP\TaskProcessing {
     interface IManager {}
     interface ISynchronousProvider {}
-    class Task { public int $id = 5; public function __construct(public string $type, public array $input, public string $app, public ?string $user) {} public function getId(): int { return $this->id; } }
+    class Task { const STATUS_SCHEDULED = 1; const STATUS_RUNNING = 2; public int $status = 1; public int $id = 5; public function __construct(public string $type, public array $input, public string $app, public ?string $user) {} public function getId(): int { return $this->id; } }
 }
 namespace OCP\TaskProcessing\Exception { class Exception extends \Exception {} class NotFoundException extends Exception {} class ProcessingException extends \RuntimeException {} }
 namespace OCP\TaskProcessing\TaskTypes { class TextToText { const ID = 'core:text2text'; } }
@@ -20,6 +20,11 @@ namespace {
     foreach (['Service/ServiceSettings', 'Service/NextcloudTasks', 'Service/ServiceCheck', 'Service/TextService', 'TaskProcessing/OwnServerProvider'] as $file) require REPO . "/lib/$file.php";
 
     $config = new class implements OCP\IAppConfig {
+        /** As in Nextcloud: a process reads the settings once, and what others change later it only sees after clearCache() */
+        public array $stored = [];
+        public bool $isRunning = false;
+        public int $cleared = 0;
+        public function clearCache(bool $reload = false): void { $this->cleared++; if ($this->isRunning) $this->values = $this->stored; }
         public array $values = [];
         public array $sensitive = [];
         public function getValueString(string $app, string $key, string $default = '', bool $lazy = false): string { return $this->values[$key] ?? $default; }
@@ -40,6 +45,9 @@ namespace {
         public array $off = [];
         public function getAvailableTaskTypes(bool $showDisabled = false): array { return $showDisabled ? $this->types : array_diff_key($this->types, $this->off); }
         public function scheduleTask($task): void { $this->tasks[] = $task; }
+        public array $cancelled = [];
+        public function getTasks(?string $userId, ?string $taskTypeId = null, ?string $appId = null, ?string $customId = null, ?int $status = null): array { return $userId === '' && $appId === 'scribe' ? array_filter($this->tasks, fn ($task) => $task->status === $status) : []; }
+        public function cancelTask(int $id): void { foreach ($this->tasks as $task) if ($task->id === $id) { $this->cancelled[] = $task->type; $task->status = 5; } }
     };
     $reply = fn (int $status, mixed $body) => new class($status, is_string($body) ? $body : json_encode($body)) {
         public function __construct(private int $status, private string $body) {}
@@ -54,7 +62,7 @@ namespace {
 
     check('without a choice it is the AI of Nextcloud, as before', ['nextcloud', true], [$service->getSettings()['source'], $service->isReady()]);
     $service->schedule('Hallo', 'anna');
-    check('its tasks go to the person who has asked', ['core:text2text', ['input' => 'Hallo'], 'scribe', 'anna'], array_values(array_diff_key((array)$manager->tasks[0], ['id' => 1])));
+    check('its tasks go to the person who has asked', ['core:text2text', ['input' => 'Hallo'], 'scribe', 'anna'], array_values(array_diff_key((array)$manager->tasks[0], ['id' => 1, 'status' => 1])));
     $manager->types = ['scribe:text' => []];
     check('no other app offers one', [false, 'missing'], [$service->isReady(), $service->nextcloudState()]);
     $manager->types['core:text2text'] = [];
@@ -66,7 +74,10 @@ namespace {
     unset($config->values['ai.taskprocessing_type_preferences']);
     check('there again', 'ready', $service->nextcloudState());
 
+    $service->updateSettings('nextcloud', null, 'other', null);
+    check('another setting: what waits goes on waiting', [], $manager->cancelled);
     $service->updateSettings('off', null, null, null);
+    check('switched off: what still waits for the AI of Nextcloud never gets there', ['core:text2text'], $manager->cancelled);
     check('switched off: nothing is asked, whatever a browser wants', [false, null, 1], [$service->isReady(), $service->schedule('Hallo', 'anna'), count($manager->tasks)]);
 
     $service->updateSettings('server', null, null, null);
@@ -98,6 +109,23 @@ namespace {
     check('wrong key: the status, and nothing of what the server says', 'RuntimeException The server for texts answered with status 401 and no usable text 401', $error(fn () => $service->askServer('x', $yes)));
     $http->answer = function () { throw new LogicException('Mein geheimer Text'); };
     check('an error does not take the text along', 'RuntimeException The server for texts could not be reached: LogicException 0', $error(fn () => $service->askServer('Mein geheimer Text', $yes)));
+
+    // A worker of Nextcloud lives for minutes or longer. Meanwhile the administrators change something.
+    $config->isRunning = true;
+    $known = $config->values;
+    $http->answer = $says('Fertig');
+    $config->stored = ['text_url' => 'https://new.example.org/v1', 'text_key' => 'new secret'] + $known;
+    $service->askServer('Mein Text', $yes);
+    [$url, $options] = end($http->requests);
+    check('another address: nothing goes to the old one, and the old key goes nowhere', ['https://new.example.org/v1/chat/completions', 'Bearer new secret'], [$url, $options['headers']['Authorization']]);
+    foreach (['off', 'nextcloud'] as $source) {
+        [$config->values, $config->stored, $count] = [$known, ['text_source' => $source] + $known, count($http->requests)];
+        check("now it is “{$source}”: no text is sent", ['RuntimeException No server for texts is set up 0', $count], [$error(fn () => $service->askServer('Mein Text', $yes)), count($http->requests)]);
+    }
+    [$config->values, $config->stored] = [['text_source' => 'off'], $known];
+    check('a server was entered after the worker had begun', 'Fertig', $service->askServer('Mein Text', $yes));
+    $config->isRunning = false;
+    $config->values = $known;
 
     $curl = fn (int $number) => function () use ($number) { throw new RuntimeException("cURL error $number: something about Mein geheimer Text for https://ai.example.org"); };
     $list = fn (string ...$names) => [200, json_encode(['data' => array_map(fn ($name) => ['id' => $name], $names)])];

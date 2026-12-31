@@ -37,6 +37,7 @@ OC.L10N.register(
     "After the recording, Scribe tries to tell the voices apart, and then you can give them these names. It is more certain if you click whoever is speaking.": "Nach der Aufnahme versucht Scribe, die Stimmen zu unterscheiden. Dann können Sie ihnen diese Namen geben. Sicherer ist es, wenn Sie anklicken, wer gerade spricht.",
     "After the recording, the speech service of your administration writes a more accurate text from the sound. Then Scribe deletes its copy.": "Nach der Aufnahme schreibt der Sprachdienst Ihrer Administration aus dem Ton einen genaueren Text. Dann löscht Scribe seine Kopie.",
     "Agenda": "Tagesordnung",
+    "The recording for \"%s\" could not be turned into text, because the speech service was switched off.": "Aus der Aufnahme zu „%s“ konnte kein Text gemacht werden, weil der Sprachdienst ausgeschaltet wurde.",
     "{agenda}: 1 item left": "{agenda}: noch 1 Punkt",
     "{agenda}: everything done": "{agenda}: alles erledigt",
     "{agenda}: {count} items left": "{agenda}: noch {count} Punkte",

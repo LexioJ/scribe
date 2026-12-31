@@ -33,6 +33,7 @@ class Notifier implements INotifier {
             'improved' => $l->t('The improved transcript "%s" is ready', [$name]),
             'improvement_failed' => $l->t('The transcript "%s" could not be improved. The text from the recording is unchanged.', [$name]),
             'transcribed' => $l->t('The transcript "%s" is ready', [$name]),
+            'service_off' => $l->t('The recording for "%s" could not be turned into text, because the speech service was switched off.', [$name]),
             'transcription_failed' => $l->t('The recording for "%s" could not be turned into text.', [$name]),
             default => throw new UnknownNotificationException(),
         };

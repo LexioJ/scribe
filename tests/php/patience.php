@@ -15,9 +15,9 @@ namespace OCA\Scribe\Db {
     }
 }
 namespace OCA\Scribe\Service {
-    class ConfigService { public function getAllWords(string $user): array { return []; } }
+    class ConfigService { public function refresh(string $user): void {} public function getAllWords(string $user): array { return []; } }
     class WordList { public function hint(array $words): string { return ''; } public function correct(string $text, array $words): string { return $text; } }
-    class SpeechService { public $answer; public function transcribe(): array { return ($this->answer)(); } }
+    class SpeechService { public $answer; public bool $isOff = false; public function isOff(): bool { return $this->isOff; } public function transcribe(): array { return ($this->answer)(); } }
     class RecordingStorage { public int $deleted = 0; public function audio(int $id): object { return new class implements \OCP\Files\File {}; } public function delete(int $id): void { $this->deleted++; } }
 }
 namespace {
@@ -25,12 +25,13 @@ namespace {
     use OCA\Scribe\Service\{ConfigService, RecordingStorage, ReworkService, SpeechService, TranscriptWriter, WordList};
 
     require __DIR__ . '/stubs/nextcloud.php';
-    foreach (['Db/Recording', 'BackgroundJob/ReworkRecording', 'Service/TranscriptWriter', 'Service/ReworkService'] as $file) require REPO . "/lib/$file.php";
+    foreach (['Db/Recording', 'BackgroundJob/ReworkRecording', 'Service/TranscriptWriter', 'Service/ServiceOffException', 'Service/ReworkService'] as $file) require REPO . "/lib/$file.php";
 
     /** @return array{string, int, null, list<string>, int, int, int} status, new tries, -, what the user is told, sound deleted, lines in the log, seconds until the next try */
-    $run = function (callable $answer, array $details = [], bool $isCancelled = false, int $attempts = 0): array {
+    $run = function (callable $answer, array $details = [], bool $isCancelled = false, int $attempts = 0, bool $isOff = false) use (&$left): array {
         $told = $jobs = $lines = [];
         [$mapper, $storage, $speech] = [new RecordingMapper(), new RecordingStorage(), new SpeechService()];
+        $speech->isOff = $isOff;
         $speech->answer = function () use ($answer, $mapper, $isCancelled) { if ($isCancelled) $mapper->row = null; return $answer(); };
         $rework = (new ReflectionClass(ReworkService::class))->newInstanceWithoutConstructor();
         foreach ([
@@ -48,6 +49,7 @@ namespace {
         $recording->setAttempts($attempts);
         $recording->setDetails(json_encode($details + ['turns' => [], 'live' => [['start' => 1, 'end' => 4, 'text' => 'Das steht im Live-Text und bleibt.']], 'language' => 'de', 'hasHeadings' => true, 'isEdited' => false, 'duration' => 42.2]));
         $rework->run($recording);
+        $left = [$recording->getAttempts(), $recording->readDetails()['isOff'] ?? false];
         return [$recording->getStatus(), count($jobs), null, $told, $storage->deleted, count($lines), ($jobs[0] ?? 1000) - 1000];
     };
     $sentence = fn (float $start, string $text): array => ['start' => $start, 'end' => $start + 1, 'text' => $text, 'speaker' => null];
@@ -60,6 +62,26 @@ namespace {
     check('there is live text: three tries, as before', [3, ['improvement_failed'], [300, 600]], $tries($broken, []));
     check('a recording from elsewhere: its file is still there', 3, $tries($broken, ['live' => [], 'isImport' => true])[0]);
     check('nobody has spoken: the same sound gives the same answer, so nobody waits for a day', 3, $tries(fn () => [], ['live' => []])[0]);
+
+    // The administrators have switched the service off. Nothing was sent, see speechService.php.
+    $off = fn () => throw new OCA\Scribe\Service\ServiceOffException('off');
+    check('switched off, and there is live text: maybe only for a moment, so it waits, and its sound stays', ['waiting', 1, null, [], 0], array_slice($run($off, isOff: true), 0, 5));
+    check('… after three tries it ends, with the usual message', ['failed', ['improvement_failed'], 1], (fn (array $r) => [$r[0], $r[3], $r[4]])($run($off, ['isOff' => true], attempts: 2, isOff: true)));
+    $asked = 0;
+    $run(function () use (&$asked) { $asked++; return []; }, ['isOff' => true], attempts: 2);
+    check('… and if there is one again in time, it gets the sound', 1, $asked);
+    foreach (['its sound is all there is' => ['live' => []], 'a recording from elsewhere' => ['live' => [], 'isImport' => true]] as $name => $details) {
+        check("$name: it waits, and its sound stays", ['waiting', 1, null, [], 0], array_slice($run($off, $details, isOff: true), 0, 5));
+        check('… that is noted', [1, true], $left);
+        for ($n = 0, $waited = 0; ($result = $run($off, ['isOff' => $n > 0] + $details, attempts: $n, isOff: true))[0] === 'waiting'; $n++) $waited += $result[6];
+        check('… for a day, and then somebody is told why', [true, ['service_off'], 1], [$waited > 23 * 3600 && $waited < 26 * 3600, $result[3], $result[4]]);
+        $asked = 0;
+        $run(function () use (&$asked) { $asked++; return []; }, ['isOff' => true] + $details, attempts: 20);
+        check('there is one again: it gets the sound', 1, $asked);
+        $result = $run($broken, ['isOff' => true] + $details, attempts: 20);
+        check('… and if that one is away, its tries begin anew', ['waiting', [1, false]], [$result[0], $left]);
+    }
+    check('another service was chosen in that moment: it goes there next', ['waiting', 1, [], 0], (fn (array $r) => [$r[0], $r[1], $r[3], $r[4]])($run($off, isOff: false)));
     echo $failed ? "\n$failed failed\n" : "\nall good\n";
     exit($failed ? 1 : 0);
 }

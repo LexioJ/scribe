@@ -13,11 +13,16 @@ namespace {
     use OCP\Files\File;
 
     require __DIR__ . '/stubs/nextcloud.php';
-    foreach (['ServiceSettings', 'NextcloudTasks', 'ServiceCheck', 'RecordingStorage', 'WordList', 'TranscriptWriter', 'SpeechService'] as $file) require REPO . "/lib/Service/$file.php";
+    foreach (['ServiceSettings', 'NextcloudTasks', 'ServiceCheck', 'RecordingStorage', 'WordList', 'TranscriptWriter', 'ServiceOffException', 'SpeechService'] as $file) require REPO . "/lib/Service/$file.php";
 
     const SUBTITLES = 'core:audio2text:subtitles';
     const PLAIN = 'core:audio2text';
     $config = new class implements OCP\IAppConfig {
+        /** As in Nextcloud: a process reads the settings once, and what others change later it only sees after clearCache() */
+        public array $stored = [];
+        public bool $isRunning = false;
+        public int $cleared = 0;
+        public function clearCache(bool $reload = false): void { $this->cleared++; if ($this->isRunning) $this->values = $this->stored; }
         public array $values = ['speech_source' => 'nextcloud'];
         public function getValueString(string $app, string $key, string $default = '', bool $lazy = false): string { return $this->values[$key] ?? $default; }
     };
@@ -32,8 +37,14 @@ namespace {
         /** As in Nextcloud: whether the task is switched off does not matter here */
         public function getPreferredProvider(string $type): object {
             if (!in_array($type, $this->offered, true)) throw new Exception('No matching provider found');
-            return $this->isExternal ? new stdClass() : new class($this->process) implements OCP\TaskProcessing\ISynchronousProvider {
-                public function __construct(private $answer) {}
+            return $this->isExternal ? new stdClass() : $this->provider('first', $this->process);
+        }
+        public $other;
+        public function getProviders(): array { return ['first' => $this->provider('first', $this->process), 'second' => $this->provider('second', $this->other)]; }
+        private function provider(string $id, $process): object {
+            return new class($id, $process) implements OCP\TaskProcessing\ISynchronousProvider {
+                public function __construct(private string $id, private $answer) {}
+                public function getId(): string { return $this->id; }
                 public function getOptionalInputShapeDefaults(): array { return ['format' => 'srt']; }
                 public function getOptionalInputShapeEnumValues(): array { return []; }
                 public function process(?string $userId, array $input, callable $report): array { return ['output' => ($this->answer)($userId, $input)]; }
@@ -102,6 +113,19 @@ namespace {
     unset($config->values['ai.taskprocessing_type_preferences']);
     $manager->remembered = null;
 
+    // A recording waits, and the administrators change something in the AI settings of Nextcloud
+    $asked = [];
+    $manager->process = function () use (&$asked) { $asked[] = 'first'; return "1\n00:00:00,000 --> 00:00:02,000\nHallo"; };
+    $send = function () use ($service): string { try { $service->transcribe(new class implements File {}, 'emma', 'de', false); return 'text'; } catch (\Throwable $e) { return (new ReflectionClass($e))->getShortName(); } };
+    check('subtitles are switched on: the sound is sent', ['text', ['first'], false], [$send(), $asked, $service->isOff()]);
+    $config->values['ai.taskprocessing_type_preferences'] = json_encode([SUBTITLES => false]);
+    check('switched off there while it waited: it is not', ['ServiceOffException', ['first'], true], [$send(), $asked, $service->isOff()]);
+    unset($config->values['ai.taskprocessing_type_preferences']);
+    $config->values['ai.taskprocessing_provider_preferences'] = json_encode([SUBTITLES => 'second']);
+    $manager->other = function () use (&$asked) { $asked[] = 'second'; return "1\n00:00:00,000 --> 00:00:02,000\nHallo"; };
+    check('another app was chosen, and Nextcloud still remembers the first one: the new one gets it', ['text', ['first', 'second']], [$send(), $asked]);
+    unset($config->values['ai.taskprocessing_provider_preferences']);
+
     $srt = "1\n00:00:00,000 --> 00:00:02,000\nBeep";
     foreach ([
         ['subtitles', $srt, ['works' => true]],
@@ -123,6 +147,28 @@ namespace {
     $config->values = ['speech_source' => 'server', 'speech_url' => 'https://s.example.org/v1', 'speech_model' => 'large'];
     $http->answer = fn ($options) => isset($options['multipart']) ? $reply(200, '{"segments":[]}') : $reply(404, '');
     check('own server for speech', ['works' => true], $service->check('emma'));
+    // An administrator switches it off, or chooses something else, while a recording waits. The address stays stored.
+    $ask = function (bool $tellsVoices = false) use ($service): string { try { $service->transcribe(new class implements File { public function fopen(string $mode) { return fopen('php://temp', $mode); } }, 'emma', 'de', $tellsVoices); return 'text'; } catch (\Throwable $e) { return (new ReflectionClass($e))->getShortName(); } };
+    $sent = 0;
+    $http->answer = function () use (&$sent, $reply) { $sent++; return $reply(200, '{"segments":[]}'); };
+    foreach (['off' => 'ServiceOffException', 'something unknown' => 'ServiceOffException', 'server' => 'text'] as $source => $expected) {
+        $config->values['speech_source'] = $source;
+        check("the service is “{$source}”: what becomes of the sound", [$expected, $expected === 'text' ? 1 : 0], [$ask(), $sent]);
+    }
+    check('there is no address any more', ['ServiceOffException', 1], (function () use ($config, $ask, &$sent) { $url = $config->values['speech_url']; $config->values['speech_url'] = ''; $result = [$ask(), $sent]; $config->values['speech_url'] = $url; return $result; })());
+    // The first request has asked for the voices, and the server does not know that. In between it is switched off.
+    $sent = 0;
+    $http->answer = function () use (&$sent, $reply, $config) { $sent++; $config->values['speech_source'] = 'off'; return $reply(400, ''); };
+    check('switched off between two requests: the second one is not sent', ['ServiceOffException', 1], [$ask(true), $sent]);
+    // The same in a process that lives long: it only sees that if it reads the settings again
+    $config->values['speech_source'] = 'server';
+    [$config->isRunning, $config->stored, $sent] = [true, ['speech_source' => 'off'] + $config->values, 0];
+    check('switched off since this process has begun: nothing is sent', ['ServiceOffException', 0, true], [$ask(), $sent, $service->isOff()]);
+    $config->values = $config->stored = ['speech_source' => 'server'] + $config->stored;
+    $http->answer = function () use (&$sent, $reply, $config) { $sent++; $config->stored['speech_source'] = 'off'; return $reply(400, ''); };
+    check('… and between two requests', ['ServiceOffException', 1], [$ask(true), $sent]);
+    $config->isRunning = false;
+    $config->values['speech_source'] = 'server';
     $http->answer = fn ($options) => isset($options['multipart']) ? $reply(200, '{"text":"secret"}') : $reply(404, '');
     check('own server without times', ['works' => false, 'problem' => 'answer'], $service->check('emma'));
     $http->answer = fn ($options) => isset($options['multipart']) ? $reply(400, 'secret') : $reply(200, '{"data":[{"id":"small"}]}');

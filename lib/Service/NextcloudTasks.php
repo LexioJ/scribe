@@ -37,8 +37,14 @@ class NextcloudTasks {
     }
 
     /** As Nextcloud reads it, see OC\TaskProcessing\Manager: what nobody has touched is on */
-    private function isSwitchedOff(string $type): bool {
+    public function isSwitchedOff(string $type): bool {
         $chosen = json_decode($this->config->getValueString('core', 'ai.taskprocessing_type_preferences', '', lazy: true), true);
         return is_array($chosen) && isset($chosen[$type]) && !$chosen[$type];
+    }
+
+    /** ID of the app's service the administrators have chosen for it. Nextcloud remembers that for three minutes, and in each process. */
+    public function chosenProvider(string $type): ?string {
+        $chosen = json_decode($this->config->getValueString('core', 'ai.taskprocessing_provider_preferences', '', lazy: true), true);
+        return is_array($chosen) && is_string($chosen[$type] ?? null) ? $chosen[$type] : null;
     }
 }

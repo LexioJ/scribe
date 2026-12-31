@@ -34,6 +34,16 @@ class ServiceSettings {
         ];
     }
 
+    /**
+     * As they are now. Nextcloud reads settings once for each process, and a worker for AI tasks lives for minutes (All-in-One: 5) or for
+     * ever. Without this it goes on sending to an address, with a key, that the administrators have replaced or switched off.
+     *
+     * Ask right before every request that takes a text or a sound along. It costs one or two queries, also for the other apps in this process.
+     */
+    public function refresh(): void {
+        $this->config->clearCache();
+    }
+
     /** Never sent to a browser */
     public function key(string $task): string {
         return $this->config->getValueString(Application::APP_ID, "{$task}_key");

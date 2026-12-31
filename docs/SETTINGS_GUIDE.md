@@ -62,7 +62,7 @@ For the AI of Nextcloud with "OpenAI and LocalAI integration" (other apps may of
 
 An own server is asked by Nextcloud, not by the browser, so only Nextcloud has to reach it. The key is stored encrypted and never sent to a browser. For [Ollama](https://ollama.com), for example, enter `http://<server>:11434/v1` and the name of the model. “OpenAI interface” is only the name of a common standard, nothing goes to the company OpenAI unless you enter its address. *Save and test* says what is wrong: the key, the model, the address, the certificate, or that nobody answers. Scribe sets no limit for the length of an answer there. Models that think do so as much as the server lets them.
 
-Both ways, Nextcloud answers in the background and starts such tasks about once a minute. It is faster with [workers](https://docs.nextcloud.com/server/latest/admin_manual/ai/overview.html#improve-ai-task-pickup-speed). Workers that keep running only notice a new address, key or model after a restart: until then texts still go to the old server. Scribe deletes request and answer as soon as they were used.
+Both ways, Nextcloud answers in the background and starts such tasks about once a minute. It is faster with [workers](https://docs.nextcloud.com/server/latest/admin_manual/ai/overview.html#improve-ai-task-pickup-speed). A worker that is running notices a new address, key or model with the next text. Only if Scribe was installed, switched on or updated since it began, it has to be started again (Nextcloud recommends to do that every minute anyway, `-t 60`). Scribe deletes request and answer as soon as they were used.
 
 ### Which model?
 

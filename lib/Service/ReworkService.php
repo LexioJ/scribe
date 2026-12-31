@@ -129,6 +129,7 @@ class ReworkService {
         $isSilent = false;
         try {
             $details = $recording->readDetails();
+            $this->settings->refresh($recording->getUserId());
             $words = $this->settings->getAllWords($recording->getUserId());
             $segments = $this->speech->transcribe(
                 $this->storage->audio($recording->getId()),
@@ -153,6 +154,10 @@ class ReworkService {
             $l = $this->l10n($recording);
             $named = $this->writer->assignNames($segments, $details['turns'], fn (int $n): string => $l->t('Person %s', [(string)$n]));
             $this->storage->finish($recording->getId(), $this->writer->write($named, $details['hasHeadings'], $details['accounts'] ?? []));
+        } catch (ServiceOffException) {
+            // Another service may have been chosen in this moment
+            $this->retryOrFail($recording, false, $this->speech->isOff());
+            return;
         } catch (\Throwable $e) {
             $this->logger->warning('[Scribe] Could not improve a transcript: ' . Failure::describe($e));
             $this->retryOrFail($recording, $isSilent);
@@ -179,15 +184,30 @@ class ReworkService {
         return true;
     }
 
-    /** @param bool $isSilent nobody could be heard. The same sound gives the same answer, so a day does not help. */
-    private function retryOrFail(Recording $recording, bool $isSilent): void {
+    /**
+     * @param bool $isSilent nobody could be heard. The same sound gives the same answer, so a day does not help.
+     * @param bool $isOff there is no service any more, and nothing was sent. Maybe the administrators are only changing something, so each
+     *   try looks anew: for some minutes if there is live text, for a day if the sound is all there is or somebody waits for an import.
+     */
+    private function retryOrFail(Recording $recording, bool $isSilent, bool $isOff = false): void {
         if ($this->isOver($recording, Recording::RUNNING)) {
             return;
         }
-        $recording->setAttempts($recording->getAttempts() + 1);
+        $details = $recording->readDetails();
+        $wasOff = $details['isOff'] ?? false;
+        if ($wasOff !== $isOff) {
+            $recording->setDetails(json_encode(['isOff' => $isOff] + $details, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        }
+        // Until now there was nobody to ask
+        $recording->setAttempts($wasOff && !$isOff ? 1 : $recording->getAttempts() + 1);
         $recording->setUpdated($this->time->getTime());
         $isAllThereIs = !$this->hasLiveText($recording) && !$isSilent && !$this->isImport($recording);
-        if ($recording->getAttempts() < ($isAllThereIs ? self::MAX_ATTEMPTS_WITHOUT_TEXT : self::MAX_ATTEMPTS)) {
+        $most = match (true) {
+            $isOff => $this->hasLiveText($recording) ? self::MAX_ATTEMPTS : self::MAX_ATTEMPTS_WITHOUT_TEXT,
+            $isAllThereIs => self::MAX_ATTEMPTS_WITHOUT_TEXT,
+            default => self::MAX_ATTEMPTS,
+        };
+        if ($recording->getAttempts() < $most) {
             $recording->setStatus(Recording::WAITING);
             $this->mapper->update($recording);
             $this->jobList->scheduleAfter(
@@ -197,10 +217,10 @@ class ReworkService {
             );
             return;
         }
-        $this->fail($recording);
+        $this->fail($recording, $isOff);
     }
 
-    private function fail(Recording $recording): void {
+    private function fail(Recording $recording, bool $isOff = false): void {
         $recording->setStatus(Recording::FAILED);
         $recording->setUpdated($this->time->getTime());
         try {
@@ -210,7 +230,8 @@ class ReworkService {
         }
         $file = $this->transcript($recording);
         if ($file !== null) {
-            $this->notify($recording, $file, $this->isImport($recording) || !$this->hasLiveText($recording) ? 'transcription_failed' : 'improvement_failed');
+            $hasNoText = $this->isImport($recording) || !$this->hasLiveText($recording);
+            $this->notify($recording, $file, !$hasNoText ? 'improvement_failed' : ($isOff ? 'service_off' : 'transcription_failed'));
         }
     }
 

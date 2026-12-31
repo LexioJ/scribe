@@ -23,7 +23,7 @@ namespace OCA\Scribe\Db {
     }
 }
 namespace OCA\Scribe\Service {
-    class ConfigService { public function getAllWords(string $user): array { return [['word' => 'OWNWORD', 'heard' => []]]; } }
+    class ConfigService { public function refresh(string $user): void {} public function getAllWords(string $user): array { return [['word' => 'OWNWORD', 'heard' => []]]; } }
     class RecordingStorage {
         public function audio(int $id): object { return new class implements \OCP\Files\File { public function fopen(string $mode) { return fopen('php://temp', $mode); } }; }
         public function finish(int $id, string $text): void { if (($GLOBALS['stored'] ?? null) === null) throw new \RuntimeException('The storage is full'); $GLOBALS['stored'] = $text; }
@@ -40,6 +40,7 @@ namespace {
     ini_set('zend.exception_ignore_args', '0');
 
     $nextcloud = new class implements OCP\IAppConfig, OCP\Http\Client\IClientService, OCP\TaskProcessing\IManager {
+        public function clearCache(bool $reload = false): void {}
         public string $source = 'server';
         public array $requests = [];
         public $answer;

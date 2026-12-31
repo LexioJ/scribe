@@ -46,7 +46,25 @@ class TextService {
      * @throws InvalidArgumentException
      */
     public function updateSettings(?string $source, ?string $url, ?string $model, #[\SensitiveParameter] ?string $key): void {
+        $before = $this->getSettings()['source'];
         $this->settings->update(self::TASK, self::ENDPOINT, $source, $url, $model, $key);
+        if ($this->getSettings()['source'] !== $before) {
+            $this->cancelTasks();
+        }
+    }
+
+    /** What still waits would go to the AI of before: Nextcloud does not know what is chosen here. The browser says that there is no answer, and deletes the task. */
+    private function cancelTasks(): void {
+        foreach ([Task::STATUS_SCHEDULED, Task::STATUS_RUNNING] as $status) {
+            // Without a user: the tasks of everybody
+            foreach ($this->taskManager->getTasks('', appId: Application::APP_ID, status: $status) as $task) {
+                try {
+                    $this->taskManager->cancelTask((int)$task->getId());
+                } catch (\Throwable) {
+                    // Deleted in this moment
+                }
+            }
+        }
     }
 
     /** Whether there is an AI for the current user */
@@ -105,8 +123,9 @@ class TextService {
      * @throws RuntimeException
      */
     public function askServer(#[\SensitiveParameter] string $input, callable $isWanted, int $timeout = self::TIMEOUT_SECONDS): ?string {
+        // The administrators may have chosen something else since the task was made, or since this process has begun
+        $this->settings->refresh();
         $settings = $this->getSettings();
-        // The administrators may have chosen something else since the task was made
         if ($settings['source'] !== ServiceSettings::SERVER || $settings['url'] === '') {
             throw new RuntimeException('No server for texts is set up');
         }

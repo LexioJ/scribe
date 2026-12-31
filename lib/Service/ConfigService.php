@@ -5,7 +5,9 @@ namespace OCA\Scribe\Service;
 use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\PathValidator;
 use OCA\Scribe\Service\URLValidator;
+use OCP\Config\IUserConfig;
 use OCP\Files\InvalidPathException;
+use OCP\IAppConfig;
 use OCP\IConfig;
 use InvalidArgumentException;
 
@@ -16,6 +18,8 @@ class ConfigService {
         private URLValidator $urlValidator,
         private ProviderService $providerService,
         private WordList $wordList,
+        private IAppConfig $appConfig,
+        private IUserConfig $userConfig,
     ) {}
 
     /** The speech recognition the administrators have chosen, null as long as nobody has */
@@ -78,6 +82,12 @@ class ConfigService {
 
     public function setShowOverview(bool $show): void {
         $this->config->setAppValue(Application::APP_ID, 'show_overview', $show ? 'true' : 'false');
+    }
+
+    /** For jobs in the background: such a process may have read the settings long ago, see ServiceSettings::refresh() */
+    public function refresh(string $userId): void {
+        $this->appConfig->clearCache();
+        $this->userConfig->clearCache($userId);
     }
 
     /** @return list<array{word: string, heard: list<string>}> Words of the organisation */

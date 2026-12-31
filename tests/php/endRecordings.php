@@ -26,7 +26,7 @@ namespace OCA\Scribe\Service {
         public function audio(int $id): never { if ($this->meanwhile) ($this->meanwhile)(); throw new \RuntimeException('no sound'); }
         public function delete(int $id): void { if (in_array($id, $this->stuck, true)) throw new \RuntimeException('Permission denied'); unset($this->sound[$id]); }
     }
-    class ConfigService { public function getAllWords(): array { return []; } }
+    class ConfigService { public function refresh(string $user): void {} public function getAllWords(): array { return []; } }
     class SpeechService { public function transcribe(): array { return []; } }
 }
 namespace {
