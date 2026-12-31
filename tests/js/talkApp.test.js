@@ -11,7 +11,7 @@ vi.mock('@nextcloud/axios', () => ({ default: axios }))
 vi.mock('@nextcloud/vue', async () => {
     const { defineComponent, h } = await import('vue')
     const element = (tag, defaults) => defineComponent({ props: ['href'], setup: (props, { slots, attrs }) => () => h(props.href ? 'a' : tag, { ...defaults, ...attrs, href: props.href }, Object.values(slots).map(slot => slot())) })
-    return { NcAvatar: element('i'), NcButton: element('button', { type: 'button' }), NcLoadingIcon: element('i'), NcNoteCard: element('div'), NcPopover: { props: ['shown'], emits: ['update:shown'], render() { return h('div', [h('div', { onClick: () => this.$emit('update:shown', !this.shown) }, this.$slots.trigger()), this.shown ? this.$slots.default() : null]) } } }
+    return { NcAvatar: element('i'), NcButton: element('button', { type: 'button' }), NcDialog: element('div'), NcHotkey: { props: ['label'], render() { return h('p', [this.label, this.$slots.hotkey?.()]) } }, NcHotkeyList: { props: ['label'], render() { return h('div', [this.label, this.$slots.default()]) } }, NcKbd: element('kbd'), NcLoadingIcon: element('i'), NcNoteCard: element('div'), NcPopover: { props: ['shown'], emits: ['update:shown'], render() { return h('div', [h('div', { onClick: () => this.$emit('update:shown', !this.shown) }, this.$slots.trigger()), this.shown ? this.$slots.default() : null]) } } }
 })
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn(), showSuccess: vi.fn() }))
 vi.mock('../../src/composables/useCallSession.js', () => ({ useCallSession: () => env.session }))
@@ -21,7 +21,9 @@ vi.mock('../../src/talk/callRecord.js', () => ({ findRecord: () => env.record })
 
 import { createFakeTalk } from './fakeTalk.js'
 import { openCall } from '../../src/talk/talkCall.js'
+import { createTalkKeys } from '../../src/talk/talkKeys.js'
 import TalkApp from '../../src/TalkApp.vue'
+import { announcement } from '../../src/utils/announce.js'
 
 const ROOM = { token: 'abc', displayName: 'Budgetrunde', type: 2, participantType: 1, attributes: 0, objectType: '', liveTranscriptionLanguageId: '' }
 let app
@@ -34,7 +36,8 @@ let notes
 let sent
 
 async function open(room = ROOM, more = {}) {
-    page = { tab: document.createElement('section'), bar: document.createElement('div'), sync: vi.fn(), openTab: vi.fn(), focusCall: vi.fn(), returnToTab: vi.fn(() => { page.isVisible = true }), isTabVisible: () => page.isVisible, isVisible: true, hasTab: () => page.isKnown, isKnown: true }
+    page = { tab: Object.assign(document.createElement('section'), { className: 'scribe-talk-tab' }), bar: document.createElement('div'), sync: vi.fn(), openTab: vi.fn(), focusCall: vi.fn(), returnToTab: vi.fn(() => { page.isVisible = true }), isTabVisible: () => page.isVisible, isVisible: true, hasTab: () => page.isKnown, isKnown: true }
+    page.keys = createTalkKeys(page.tab)
     call = {
         token: 'abc', isRunning: true, isActive: () => call.isRunning,
         loadPeople: async () => {}, listPresent: () => [], sendMessage: vi.fn(async () => {}),
@@ -64,7 +67,7 @@ beforeEach(() => {
     env.record = null
     env.isEncrypted = false
     state = reactive({
-        state: 'idle', problem: null, step: null, file: null, provider: null, switchedFrom: null, isSilent: false, isBusy: false, hasSaveFailed: false, time: '00:00', live: null,
+        state: 'idle', problem: null, step: null, file: null, provider: null, switchedFrom: null, isSilent: false, isBusy: false, hasSaveFailed: false, time: '00:00', live: null, agenda: null, agendaTitle: null,
         audience: 'none', hasAudienceFailed: false, isHelping: false, startedAt: 1000, seconds: 62,
     })
     const stored = new Map()
@@ -84,7 +87,7 @@ beforeEach(() => {
         readRest: vi.fn(),
         handOver: vi.fn(),
         notes: {
-            notes, suggestions: shallowRef([]), unsent: computed(() => notes.value.filter(note => !sent.value.includes(note))),
+            notes, suggestions: shallowRef([]), heldCount: shallowRef(0), showHeld: () => [], unsent: computed(() => notes.value.filter(note => !sent.value.includes(note))),
             hasAi: shallowRef(false), aiState: shallowRef('off'), answeredAt: shallowRef(null), hasFailed: shallowRef(false), isWaiting: shallowRef(false), isRunning: shallowRef(true),
             claim: vi.fn(async (list) => {
                 const before = sent.value
@@ -100,6 +103,8 @@ beforeEach(() => {
 })
 afterEach(() => {
     app.unmount()
+    page.keys.stop()
+    page.tab.remove()
     vi.useRealTimers()
     vi.unstubAllGlobals()
 })
@@ -502,7 +507,7 @@ describe('during a transcript', () => {
 
     it('something can be written down from the full text as well: three of four people had to guess that the overview is for that', async () => {
         const place = () => page.tab.querySelector('.talk__source [role=group]')
-        expect([...place().querySelectorAll('button')].map(b => b.textContent.trim())).toEqual(['Decision', 'Task', 'Open question', 'Note'])
+        expect([...place().querySelectorAll('button')].map(b => b.textContent.replace(/[A-Z]$/, '').trim())).toEqual(['Decision', 'Task', 'Open question', 'Note'])
         env.session.notes.latest = kind => ({ kind, text: 'Wir nehmen den zweiten Februar', person: '', at: 5 })
         place().querySelector('[data-capture=decision]').click()
         await vi.advanceTimersByTimeAsync(0)
@@ -516,7 +521,7 @@ describe('during a transcript', () => {
     it('the way to the buttons of the call is short in both directions: with Shift and Tab it led through every entry, 32 steps', async () => {
         notes.value = [{ kind: 'decision', text: 'Start im März', person: '', at: 5 }]
         const before = (view) => {
-            const all = [...page.tab.querySelectorAll(`${view} :is(button, a, input, select, [tabindex="0"])`)]
+            const all = [...page.tab.querySelectorAll(`${view} :is(button, a, input, select, [tabindex="0"])`)].filter(b => b.dataset.keys === undefined) // the small button about the keys stands beside the four
             return all[all.findIndex(b => b.dataset.capture === 'decision') - 1]
         }
         expect(before('.talk__source').textContent).toBe('Go to the buttons of the call')
@@ -948,16 +953,18 @@ describe('the overview', () => {
         })
     })
 
-    it('leads to the place in the text', async () => {
-        const scrolled = []
+    it('leads to the place in the text, and marks it as in the app', async () => {
+        const marked = []
         const editor = page.tab.querySelector('.talk__editor')
-        editor.innerHTML = '<div class="ProseMirror"><h2>Overview</h2><p>@Anna (00:12:00 - 00:12:10)</p><p>Hallo</p><p>Miriam Kaya (00:12:20 - 00:14:00)</p><p>Gut</p><p>Ben (00:15:00 - 00:15:01)</p></div>'
-        editor.querySelectorAll('p').forEach((p) => { p.scrollIntoView = () => scrolled.push(p.textContent) })
+        editor.innerHTML = '<div class="ProseMirror"><h2>Overview</h2><p data-start="720">@Anna (00:12:00 - 00:12:10)</p><p>Hallo</p><p data-start="740">Miriam Kaya (00:12:20 - 00:14:00)</p><p>Gut</p><p data-start="900">Ben (00:15:00 - 00:15:01)</p></div>'
+        env.session.getSections = () => [{ name: 'Anna', start: 720, end: 730, text: 'Hallo' }, { name: 'Miriam Kaya', start: 740, end: 840, text: 'Gut' }, { name: 'Ben', start: 900, end: 901, text: '' }]
+        env.session.getSectionElement = ({ start }) => editor.querySelector(`[data-start="${start}"]`)
+        editor.querySelectorAll('p').forEach((p) => { p.animate = () => { marked.push(p.textContent); return { cancel() {} } } })
         notes.value = [TASK]
         await press('Overview')
         await press('12:20')
         expect(doc().style.display).toBe('')
-        expect(scrolled).toEqual(['Miriam Kaya (00:12:20 - 00:14:00)'])
+        expect(marked).toEqual(['Gut'])
     })
 })
 
@@ -1467,4 +1474,274 @@ it('whoever only looks at the full text sees that the AI reads along, and can sw
     await nextTick()
     expect(env.session.notes.setAi).toHaveBeenCalledWith(false)
     expect(sign()).toBeNull()
+})
+
+describe('the agenda of a call', () => {
+    const item = (number, title, mark = null, at = null) => ({ number, title, at, mark })
+    const line = () => page.tab.querySelector('.agenda')?.textContent.trim()
+    const record = async (more = {}) => { await open(); Object.assign(state, { state: 'recording', isBusy: true, seconds: 62, ...more }); await vi.advanceTimersByTimeAsync(0) }
+
+    it('says where the meeting is', async () => {
+        await record({ agenda: [item(1, 'Budget', null, 5), item(2, 'Hiring', 'now', 600), item(4, 'Party'), item(null, 'Printer', 'removed', 3)] })
+        expect(line()).toBe('2 of 4: Hiring')
+        state.agenda = [item(1, 'Budget', null, 5), item(2, 'Hiring'), item(3, 'Party')]
+        await nextTick()
+        expect(line()).toBe('Agenda: 2 items left')
+        state.agenda = [item(1, 'Budget', 'done'), item(2, 'Hiring')]
+        await nextTick()
+        expect(line()).toBe('Agenda: 1 item left')
+        state.agenda = [item(1, 'Budget', 'done'), item(2, 'Hiring', null, 7)]
+        await nextTick()
+        expect(line()).toBe('Agenda: everything done')
+    })
+
+    it('names it as the document does, whatever language this page has', async () => {
+        await record({ agenda: [item(1, 'Budget'), item(2, 'Hiring')], agendaTitle: 'Tagesordnung' })
+        expect(line()).toBe('Tagesordnung: 2 items left')
+        state.agenda = [item(1, 'Budget', 'done'), item(2, 'Hiring')]
+        await nextTick()
+        expect(line()).toBe('Tagesordnung: 1 item left')
+        state.agenda = [item(1, 'Budget', 'done')]
+        await nextTick()
+        expect(line()).toBe('Tagesordnung: everything done')
+    })
+
+    it('is not there without an agenda, and not after the end', async () => {
+        await record()
+        expect(line()).toBeUndefined()
+        state.agenda = [item(1, 'Budget', 'now', 5)]
+        await nextTick()
+        expect(line()).toBe('1 of 1: Budget')
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        expect(line()).toBeUndefined()
+    })
+
+    it('comes and goes only while nobody has the mouse there, but its text is always right', async () => {
+        await record()
+        let isPointedAt = true
+        const { matches } = page.tab
+        page.tab.matches = selector => selector === ':hover' ? isPointedAt : matches.call(page.tab, selector)
+        state.agenda = [item(1, 'Budget', 'now', 5)]
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(line()).toBeUndefined()
+        isPointedAt = false
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(line()).toBe('1 of 1: Budget')
+        isPointedAt = true
+        state.agenda = [item(1, 'Budget 2027', 'now', 5)]
+        await nextTick()
+        expect(line()).toBe('1 of 1: Budget 2027')
+        state.agenda = null
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(line()).toBe('1 of 1: Budget 2027')
+        isPointedAt = false
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(line()).toBeUndefined()
+    })
+
+    it('at 200 % it takes the place of the least important line instead of the last bit of text, and leaves the overview alone', async () => {
+        let change
+        const low = { matches: true, addEventListener: (event, callback) => { change = callback }, removeEventListener: vi.fn() }
+        vi.stubGlobal('matchMedia', query => query.includes('max-height') ? low : { matches: false })
+        await record({ agenda: [item(1, 'Budget', 'now', 5)], provider: 'talk-captions' })
+        const places = () => [...page.tab.querySelectorAll('.agenda')].map(found => found.closest('.talk__source') ? 'below the text' : 'elsewhere')
+        expect(places()).toEqual(['below the text'])
+        expect(page.tab.querySelector('.talk__source').textContent).not.toContain('Speech recognition:')
+        // Whoever helps has no such line there
+        state.isHelping = true
+        await nextTick()
+        expect(places()).toEqual(['below the text'])
+        const choose = (label) => { const input = button(label).querySelector('input'); input.checked = true; input.dispatchEvent(new Event('change')) }
+        choose('Overview')
+        await nextTick()
+        expect(places()).toEqual([])
+        choose('Full text')
+        // What went wrong is more important
+        Object.assign(state, { isHelping: false, switchedFrom: 'talk-captions', provider: 'transformers' })
+        await nextTick()
+        expect(page.tab.querySelector('.talk__source').textContent).toContain('No text arrived')
+        low.matches = false
+        change()
+        await nextTick()
+        expect(places()).toEqual(['elsewhere'])
+    })
+
+    describe('with planned minutes', () => {
+        const planned = (minutes, ...rest) => ({ ...item(...rest), planned: minutes })
+        const said = () => announcement.value
+        beforeEach(() => { announcement.value = '' })
+
+        it('says how long the item has run and how long it may', async () => {
+            await record({ agenda: [planned(5, 1, 'Budget', 'took:4', 5), planned(10, 2, 'Hiring', 'now', 600), planned(20, 3, 'Party')], seconds: 600 + 6 * 60 + 59 })
+            expect(line()).toBe('2 of 3: Hiring · 6 of 10 min')
+            state.seconds += 1
+            await nextTick()
+            expect(line()).toBe('2 of 3: Hiring · 7 of 10 min')
+            state.agenda = [planned(5, 1, 'Budget', 'took:4', 5), planned(10, 2, 'Hiring', null, 600), planned(20, 3, 'Party'), planned(5, 4, 'Lunch')]
+            await nextTick()
+            expect(line()).toBe('Agenda: 2 items left · 25 min planned')
+        })
+
+        it.each([['began before the transcript', 'early:3', 0, '1 of 1: Budget · 5 of 10 min'], ['was taken up once more', 'again', 0, '1 of 1: Budget · 10 min planned'],
+            ['has lost its time', 'now', null, '1 of 1: Budget · 10 min planned'], ['has a time that is still to come', 'now', 500, '1 of 1: Budget · 10 min planned']])('an item that %s', async (name, mark, at, expected) => {
+            await record({ agenda: [planned(10, 1, 'Budget', mark, at)], seconds: 125 })
+            expect(line()).toBe(expected)
+        })
+
+        it('is calm when the time is over, and a screen reader hears it once', async () => {
+            await record({ agenda: [planned(10, 1, 'Budget', 'now', 0)], seconds: 659 })
+            const isOver = () => page.tab.querySelector('.agenda').classList.contains('agenda--over')
+            expect([line(), isOver(), said()]).toEqual(['1 of 1: Budget · 10 of 10 min', false, ''])
+            state.seconds = 660
+            await vi.advanceTimersByTimeAsync(0)
+            expect([line(), isOver(), said()]).toEqual(['1 of 1: Budget · 11 of 10 min', true, 'The planned time for “Budget” is over.'])
+            announcement.value = ''
+            for (const minutes of [12, 9, 13]) { state.seconds = minutes * 60; await vi.advanceTimersByTimeAsync(0) }
+            expect(said()).toBe('')
+        })
+
+        it('says nothing if it was over already when the page was loaded', async () => {
+            await record({ agenda: [planned(10, 1, 'Budget', 'now', 0)], seconds: 900 })
+            state.seconds = 960
+            await vi.advanceTimersByTimeAsync(0)
+            expect(line()).toBe('1 of 1: Budget · 16 of 10 min')
+            expect(said()).toBe('')
+        })
+
+        it('at 200 % it stands in the overview as well, above the four buttons, which keep their name', async () => {
+            vi.stubGlobal('matchMedia', query => ({ matches: query.includes('max-height'), addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+            await record({ agenda: [planned(10, 1, 'Budget', 'now', 0)], provider: 'talk-captions' })
+            const label = page.tab.querySelector('.notes .kinds__label')
+            expect(label.querySelector('.agenda').textContent).toContain('1 of 10 min')
+            const group = page.tab.querySelector('.notes .kinds__buttons')
+            expect(page.tab.querySelector(`[id="${group.getAttribute('aria-labelledby')}"]`).textContent).toBe('Write down the following:')
+        })
+    })
+
+    it('leads to the agenda in the full text', async () => {
+        await record({ agenda: [item(1, 'Budget', 'now', 5)] })
+        const overview = button('Overview').querySelector('input')
+        overview.checked = true
+        overview.dispatchEvent(new Event('change'))
+        await nextTick()
+        expect(page.tab.querySelector('.talk__document').style.display).toBe('none')
+        const editor = document.createElement('div')
+        editor.innerHTML = '<div class="ProseMirror"><h1>Runde</h1><h2><a>#</a>\n<span>Agenda</span></h2><ul></ul><h2>Overview</h2></div>'
+        page.tab.querySelector('.talk__editor').append(editor)
+        const heading = editor.querySelector('h2')
+        heading.scrollIntoView = vi.fn()
+        page.tab.querySelector('.agenda').click()
+        await nextTick()
+        await nextTick()
+        expect(heading.scrollIntoView).toHaveBeenCalled()
+        expect(page.tab.querySelector('.talk__document').style.display).toBe('')
+    })
+})
+
+describe('the four letters', () => {
+    const letters = () => [...(page.tab.querySelector('.talk__source') ?? page.tab).querySelectorAll('.kinds__letter')].map(letter => letter.textContent)
+    const press = async (key) => {
+        const event = new KeyboardEvent('keydown', { key, code: `Key${key.toUpperCase()}`, bubbles: true, cancelable: true })
+        ;(document.activeElement ?? document.body).dispatchEvent(event)
+        await vi.advanceTimersByTimeAsync(0)
+        await nextTick()
+    }
+    const begin = async (more = {}) => {
+        document.body.append(page.tab)
+        page.tab.tabIndex = 0
+        Object.assign(state, { state: 'recording', isBusy: true, file: { fileId: 7 }, ...more })
+        await vi.advanceTimersByTimeAsync(0)
+        await nextTick()
+    }
+    const form = () => page.tab.querySelector('form.note')
+    const kind = () => form()?.querySelector('fieldset input:checked').closest('label').textContent.trim()
+
+    it.each([['whoever writes the transcript', false], ['somebody invited', true]])('for %s: on the buttons, and they open the form', async (who, isHelping) => {
+        await open()
+        await begin({ isHelping })
+        expect(letters()).toEqual(['D', 'T', 'O', 'N'])
+        page.tab.focus()
+        await press('t')
+        expect(kind()).toBe('Task')
+        expect(document.activeElement).toBe(form().querySelector('textarea'))
+        // Back to the tab, where the next letter works and the space bar belongs to Talk
+        await press('Escape')
+        expect([form(), document.activeElement === page.tab]).toEqual([null, true])
+    })
+
+    it('only while the transcript runs and its tab is in sight', async () => {
+        await open()
+        document.body.append(page.tab)
+        await press('t')
+        await begin()
+        page.isVisible = false
+        await press('t')
+        expect(form()).toBeNull()
+        page.isVisible = true
+        env.session.notes.isRunning.value = false
+        await nextTick()
+        await press('t')
+        expect([form(), letters()]).toEqual([null, []])
+        Object.assign(state, { state: 'done', isBusy: false })
+        await nextTick()
+        await press('t')
+        expect([form(), letters()]).toEqual([null, []])
+    })
+
+    it('not while it asks for the chat before the end', async () => {
+        await open()
+        await begin()
+        notes.value = [{ kind: 'decision', text: 'Start im März', person: '', at: 0 }]
+        await nextTick()
+        button('Finish').click()
+        await nextTick()
+        await press('t')
+        expect(form()).toBeNull()
+    })
+
+    it('none of them with the setting of Nextcloud, but the button that explains it', async () => {
+        window.OCP = { Accessibility: { disableKeyboardShortcuts: () => true } }
+        await open()
+        await begin()
+        await press('t')
+        expect([form(), letters()]).toEqual([null, []])
+        expect(page.tab.querySelector('[data-keys]')).toBeTruthy()
+        delete window.OCP
+    })
+
+    it('a small button says which keys there are, and not “?”, which could belong to Talk', async () => {
+        await open()
+        await begin()
+        expect(page.tab.querySelector('[data-keys]').hasAttribute('aria-keyshortcuts')).toBe(false)
+        page.tab.querySelector('[data-keys]').click()
+        await vi.advanceTimersByTimeAsync(0)
+        await nextTick()
+        const window = document.querySelector('.keys')
+        expect(window.textContent).toContain('Decision')
+        expect(window.textContent).toContain('The keys of Talk go on working')
+        expect(window.textContent).not.toContain('Show the keyboard shortcuts')
+        expect(window.textContent).not.toContain('Space bar')
+    })
+
+    it('a name that was being typed when the call ended goes on where it was', async () => {
+        await open()
+        await begin()
+        page.tab.focus()
+        await press('t')
+        const who = form().querySelector('[role=combobox]')
+        const words = form().querySelector('textarea')
+        words.value = 'Kuchen backen'
+        words.dispatchEvent(new Event('input'))
+        who.focus()
+        who.value = 'Omar Had'
+        who.dispatchEvent(new Event('input'))
+        await nextTick()
+        Object.assign(state, { state: 'done', isBusy: false })
+        await vi.advanceTimersByTimeAsync(0)
+        await nextTick()
+        const now = page.tab.querySelector('form.note [role=combobox]')
+        expect(now).not.toBe(who)
+        expect([now.value, document.activeElement === now, now.selectionStart, now.selectionEnd]).toEqual(['Omar Had', true, 8, 8])
+    })
 })

@@ -44,10 +44,17 @@ class TranscriptWriter {
     private const LOOK_AHEAD_BYTES = 200;
     /** What may belong to the word before it: ".000", ":30", "-Mail", "'t", "%". No quotation marks and brackets that open. */
     private const PIECE = '/^[^\p{L}\p{N}\s"“„«»‚‘(\[{¿¡]/u';
+    /** Nobody puts spaces between the words of these. Thai and its neighbours have some between parts of a sentence. */
+    private const CHINESE = '\p{Han}\p{Hiragana}\p{Katakana}ー。、！？，：；「」『』（）';
+    private const UNSPACED = self::CHINESE . '\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}';
+    private const SENTENCE_END = '.!?…。！？';
     private const HEADING = '/^.*\(\d\d:\d\d:\d\d - \d\d:\d\d:\d\d\).*$/m';
     /** Headings of the overview in all languages and versions, the same as WRITTEN in src/utils/noteKinds.js */
     private const OVERVIEW = '/^## (?:Overview|Überblick)\s*$/u';
-    private const KIND = '/^\*\*(?:Decisions|Tasks|Open questions|Notes|Key points|Beschlüsse|Aufgaben|Offene Fragen|Notizen|Kernpunkte)\*\*\s*$/u';
+    /** In bold up to 1.3.0, then as a heading */
+    private const KIND = '/^(?<level>#{3,6} )?(?:(?<bold>\*\*)|(?(level)|(?!)))(?:Decisions|Tasks|Open questions|Notes|Key points|Beschlüsse|Aufgaben|Offene Fragen|Notizen|Kernpunkte)(?(bold)\*\*)\s*$/u';
+    /** Above what was said, as soon as there is an overview */
+    private const TRANSCRIPT = '/^## (?:Transcript|Mitschrift)\s*$/u';
     private const LIST_LINE = '/^\s*(?:[-*+]|\d+[.)])\s|^[ \t]+\S/';
 
     /**
@@ -120,15 +127,20 @@ class TranscriptWriter {
             $last = array_key_last($sentences);
             $text = trim($word['word']);
             // "Spoiler-Alarm" comes as "Spoiler" and "-Alarm", sometimes with a wrong gap in between, and "48.000" as "48" and ".000"
-            $isSameWord = $last !== null && ($attached[$i] ?? ($isOpen && $this->looksAttached($sentences[$last]['text'], $text)));
+            $isAttached = $attached[$i];
+            $isSameWord = $last !== null && ($isAttached === null ? $isOpen && $this->looksAttached($sentences[$last]['text'], $text) : $isAttached === true);
             if ($isSameWord || ($isOpen && $speaker === $sentences[$last]['speaker'] && $word['start'] - $sentences[$last]['end'] < self::SENTENCE_GAP_SECONDS)) {
-                $separator = $isSameWord ? '' : ' ';
-                $sentences[$last]['text'] .= $separator . $text;
+                $before = $sentences[$last]['text'];
+                $sentences[$last]['text'] = match (true) {
+                    $isSameWord, $isAttached === 'close' => $before . $text,
+                    $isAttached === false => "$before $text",
+                    default => $this->join($before, $text),
+                };
                 $sentences[$last]['end'] = (float)$word['end'];
             } else {
                 $sentences[] = ['start' => (float)$word['start'], 'end' => (float)$word['end'], 'text' => $text, 'speaker' => $speaker];
             }
-            $isOpen = !preg_match('/[.!?…]["”“»«]?$/u', $text);
+            $isOpen = !preg_match('/[' . self::SENTENCE_END . ']["”“»«」』]?$/u', $text);
         }
         return $sentences;
     }
@@ -137,7 +149,11 @@ class TranscriptWriter {
      * Whisper cuts "48.000" into "48" and ".000", and "20:30" into "20" and ":30". Only a space in front of a word tells where a
      * new one begins. Some servers keep it, others take it away, but nearly all of them send the whole text as well.
      *
-     * @return array<int, bool|null> whether a word belongs to the one before it, null if the server does not tell
+     * Chinese and Thai have no spaces at all between words, so nearly every one is 'close' there, and a sentence may end in between.
+     * The same for "Kolleg(innen)", which comes as "Kolleg" and "(innen)".
+     *
+     * @return array<int, bool|string|null> true: a piece of the word before it. 'close': only without a space in the text.
+     *   null if the server does not tell
      */
     private function findAttached(array $words, array $segments): array {
         $texts = array_map(fn ($word): string => is_array($word) && is_string($word['word'] ?? null) ? $word['word'] : '', $words);
@@ -149,13 +165,20 @@ class TranscriptWriter {
         $isBuilt = trim(preg_replace('/\s+/', ' ', $whole) ?? '') === implode(' ', array_filter(array_map(trim(...), $texts), fn (string $text): bool => $text !== ''));
         $attached = [];
         $at = 0;
+        $wasFound = false;
         foreach ($texts as $i => $text) {
             $word = trim($text);
             // Never far away, otherwise a word that is missing there would be taken for a later one
             $found = $word === '' ? false : strpos(substr($whole, $at, self::LOOK_AHEAD_BYTES), $word);
             $between = $found === false ? null : substr($whole, $at, $found);
             $attached[$i] = match (true) {
-                !preg_match(self::PIECE, $word) => false,
+                !preg_match(self::PIECE, $word) => match (true) {
+                    $hasSpaces && preg_match('/^\s/u', $text) === 1 => false,
+                    // Only if the word before it is there as well
+                    $wasFound && $between === '' => 'close',
+                    $between === ' ' && !$isBuilt => false,
+                    default => null,
+                },
                 // Its own space is certain, also at a border
                 $hasSpaces && preg_match('/^\s/u', $text) === 1 => false,
                 $between !== null && $between !== '' && trim($between, "\n") === '' => null,
@@ -166,6 +189,7 @@ class TranscriptWriter {
                 default => null,
             };
             $at += $found === false ? 0 : $found + strlen($word);
+            $wasFound = $found !== false;
         }
         return $attached;
     }
@@ -174,6 +198,17 @@ class TranscriptWriter {
     private function looksAttached(string $before, string $word): bool {
         return preg_match('/^(?:-[\p{L}\d]|[.,:;!?…]+$|[\'’](?:t|s|re|ve|ll|d|m)(?!\p{L}))/iu', $word) === 1
             || (preg_match('/\d$/', $before) && preg_match('/^[.,:]\d/', $word));
+    }
+
+    /** With a space, except between two words of a language that has none */
+    private function join(string $before, string $after): string {
+        $isChinese = preg_match('/[' . self::CHINESE . ']$/u', $before) === 1 && preg_match('/^[' . self::CHINESE . ']/u', $after) === 1;
+        return $before . ($isChinese ? '' : ' ') . $after;
+    }
+
+    /** Where nobody writes spaces, two signs of Chinese or four of Thai count as a word */
+    private function countWords(string $text): int {
+        return preg_match_all('/[' . self::CHINESE . ']{1,2}|[\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]{1,4}|[^\s' . self::UNSPACED . ']+/u', $text) ?: 0;
     }
 
     private function voiceOf(array $word, array $segments): ?string {
@@ -195,7 +230,7 @@ class TranscriptWriter {
             $segment['text'] = trim($text);
             // Whisper sometimes repeats the last sentence within a moment
             $isEcho = $cleaned !== [] && end($cleaned)['text'] === $segment['text']
-                && substr_count($segment['text'], ' ') + 1 > ($segment['end'] - $segment['start']) * self::IMPOSSIBLE_WORDS_PER_SECOND;
+                && $this->countWords($segment['text']) > ($segment['end'] - $segment['start']) * self::IMPOSSIBLE_WORDS_PER_SECOND;
             if ($segment['text'] !== '' && !$isEcho) {
                 $cleaned[] = $segment;
             }
@@ -241,7 +276,7 @@ class TranscriptWriter {
                 $covered += max(0, min($piece['end'], $segment['end']) - $from);
             }
             $length = $piece['end'] - $piece['start'] + self::LIVE_DELAY_SECONDS;
-            $words = count(preg_split('/\s+/', trim($piece['text']), flags: PREG_SPLIT_NO_EMPTY) ?: []);
+            $words = $this->countWords($piece['text']);
             if ($words >= self::MIN_MISSING_WORDS && $covered < $length / 3) {
                 $missing[] = [...$piece, 'speaker' => null];
             }
@@ -399,10 +434,11 @@ class TranscriptWriter {
         $pieces = $segments;
         while (($segment = array_shift($pieces)) !== null) {
             $last = array_key_last($sections);
-            $continues = $last !== null && !($segment['startsSection'] ?? false) && $sections[$last]['name'] === $segment['name']
+            // Without headings nobody sees a name, and a wrong voice would end the paragraph in the middle of a sentence
+            $continues = $last !== null && !($segment['startsSection'] ?? false) && (!$hasHeadings || $sections[$last]['name'] === $segment['name'])
                 && ($segment['start'] - $sections[$last]['end'] < self::NEW_SECTION_AFTER_SECONDS
                     // Two words behind a border are the end of a talk ("Vielen Dank."), and do not wait for the next speaker
-                    || (count(explode(' ', implode(' ', $sections[$last]['paragraphs']))) < self::MIN_WORDS && !($sections[$last]['startsSection'] ?? false)));
+                    || ($this->countWords(implode(' ', $sections[$last]['paragraphs'])) < self::MIN_WORDS && !($sections[$last]['startsSection'] ?? false)));
             if ($continues && $hasHeadings && ($cut = $this->cutLong($sections[$last], $segment)) !== null) {
                 array_unshift($pieces, ...$cut);
                 continue;
@@ -418,10 +454,10 @@ class TranscriptWriter {
             $sections[$last]['end'] = max($sections[$last]['end'], $segment['end']);
             $paragraph = array_key_last($sections[$last]['paragraphs']);
             $text = $sections[$last]['paragraphs'][$paragraph];
-            if (mb_strlen($text) >= self::PARAGRAPH_LENGTH && preg_match('/[.!?…]$/u', $text)) {
+            if (mb_strlen($text) >= self::PARAGRAPH_LENGTH && preg_match('/[' . self::SENTENCE_END . ']$/u', $text)) {
                 $sections[$last]['paragraphs'][] = $segment['text'];
             } else {
-                $sections[$last]['paragraphs'][$paragraph] = $text . ' ' . $segment['text'];
+                $sections[$last]['paragraphs'][$paragraph] = $this->join($text, $segment['text']);
             }
         }
         $blocks = [];
@@ -488,8 +524,17 @@ class TranscriptWriter {
      */
     public function split(string $content, bool $hasHeadings = false): array {
         if (preg_match(self::HEADING, $content, $match, PREG_OFFSET_CAPTURE)) {
-            [$late, $body] = $this->takeOutOverview(substr($content, $match[0][1]), preg_match(self::OVERVIEW . 'm', $content) === 1);
-            return [substr($content, 0, $match[0][1]) . $late, $body];
+            $above = substr($content, 0, $match[0][1]);
+            [$late, $title, $body] = $this->takeOutOverview(substr($content, $match[0][1]), preg_match(self::OVERVIEW . 'm', $content) === 1);
+            if ($late !== '') {
+                // The heading of the transcript stands once, below everything that was written down
+                $last = (int)strrpos("\n" . rtrim($above), "\n");
+                if (preg_match(self::TRANSCRIPT, substr($above, $last))) {
+                    $title = substr($above, $last);
+                    $above = substr($above, 0, $last);
+                }
+            }
+            return [$above . $late . $title, $body];
         } elseif (preg_match('/^[*_]Scribe - .*[*_]\s*(?:^(?:---+|\*\*\*+|___+)\s*$)?\s*/m', $content, $match, PREG_OFFSET_CAPTURE)) {
             $start = $match[0][1] + strlen($match[0][0]);
             // Nothing was recognized so far, but something may have been written down
@@ -508,7 +553,7 @@ class TranscriptWriter {
      *
      * @param string $body from the first section on
      * @param bool $hasOverview whether its heading stands anywhere
-     * @return array{string, string} these parts, and everything else
+     * @return array{string, string, string} these parts, the heading of the transcript if it stands behind one, and everything else
      */
     private function takeOutOverview(string $body, bool $hasOverview): array {
         $lines = preg_split('/(?<=\n)/', $body) ?: [];
@@ -520,11 +565,13 @@ class TranscriptWriter {
             return $i;
         };
         $late = '';
+        $title = '';
         $rest = '';
         for ($i = 0; $i < $count;) {
             $hasHeading = preg_match(self::OVERVIEW, $lines[$i]) === 1;
             $end = null;
             $next = $hasHeading ? $skipEmpty($i + 1) : $i;
+            $isInBold = $next < $count && !str_starts_with($lines[$next], '#');
             while ($next < $count && preg_match(self::KIND, $lines[$next])) {
                 $list = $skipEmpty($next + 1);
                 $next = $list;
@@ -532,26 +579,34 @@ class TranscriptWriter {
                     $next = $skipEmpty($next + 1);
                 }
                 if ($next === $list) {
+                    // Somebody may have removed a list while others were writing: its name is left behind
+                    if ($hasHeading && $next < $count && preg_match(self::KIND, $lines[$next])) {
+                        continue;
+                    }
                     break;
                 }
                 $end = $next;
             }
             $part = $end === null ? '' : implode('', array_slice($lines, $i, $end - $i));
+            if ($hasHeading && $end !== null && $end < $count && preg_match(self::TRANSCRIPT, $lines[$end])) {
+                $title = rtrim($lines[$end]) . "\n\n";
+                $end = $skipEmpty($end + 1);
+            }
             $isBetween = $end === $count || ($end !== null && (preg_match(self::HEADING, $lines[$end]) || preg_match(self::OVERVIEW, $lines[$end])));
-            // Without its heading only if there is an overview elsewhere, or an entry has a time
-            if ($end !== null && ($hasHeading || ($isBetween && ($hasOverview || preg_match('/\(\d\d:\d\d:\d\d\)[*_]?\s*$/m', $part))))) {
+            // Without its heading only if there is an overview elsewhere, or an entry has a time. An item of an agenda may be called "Notes".
+            if ($end !== null && ($hasHeading || ($isBetween && (($hasOverview && $isInBold) || preg_match('/\(\d\d:\d\d:\d\d\)[*_]?\s*$/m', $part))))) {
                 $late .= rtrim($part) . "\n\n";
                 $i = $end;
                 continue;
             }
             $rest .= $lines[$i++];
         }
-        return [$late, $rest];
+        return [$late, $title, $rest];
     }
 
     /**
-     * How far the overview reaches, as written by src/utils/notesDocument.js: a heading, then a bold line and a list for
-     * each kind of entry. Line by line, because an expression for all of it gives up on long lists.
+     * How far the overview reaches, as written by src/utils/notesDocument.js: a heading, then a heading or a bold line and a
+     * list for each kind of entry, and at last the heading of the transcript. Line by line, because an expression for all of it gives up on long lists.
      */
     private function overviewLength(string $text): int {
         $length = 0;
@@ -567,9 +622,9 @@ class TranscriptWriter {
                     return 0;
                 }
                 $isInside = true;
-            } elseif (preg_match(self::LIST_LINE, $line)) {
+            } elseif (preg_match(self::LIST_LINE, $line) || preg_match(self::TRANSCRIPT, $line)) {
                 $length = $position;
-            } elseif (!preg_match('/^\*\*.+\*\*\s*$/', $line)) {
+            } elseif (!preg_match('/^\*\*.+\*\*\s*$/', $line) && !preg_match(self::KIND, $line) && !($length > 0 && preg_match(self::OVERVIEW, $line))) {
                 break;
             }
         }

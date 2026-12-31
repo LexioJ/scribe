@@ -82,7 +82,16 @@ const props = defineProps({
 })
 /** typing: the name as it stands in the field, before anybody has taken it; null: nobody is typing */
 const emit = defineEmits(['update:modelValue', 'typing'])
-defineExpose({ focus: options => input.value.focus(options) })
+defineExpose({
+    focus: options => input.value.focus(options),
+    /** Somebody was typing here when the form had to be made anew */
+    goOn() {
+        isTyped.value = true
+        input.value.focus({ preventScroll: true })
+        input.value.setSelectionRange(text.value.length, text.value.length)
+        follow()
+    },
+})
 
 const plain = { escape: false, sanitize: false }
 const id = useId()

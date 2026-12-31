@@ -1,6 +1,7 @@
 import { ref, shallowRef, markRaw, onBeforeUnmount } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { debug, warn, error } from '../utils/logger.js'
+import { renewBubbles } from '../utils/nameBubbles.js'
 import { listSaid, renameInNotes } from '../utils/notesDocument.js'
 import { PARAGRAPHS, cutLong, groupSections, joinText } from '../utils/sections.js'
 import { appendSection, assignPerson, continueSection, countWord, currentSection, findBeginning, hasSection, linkAccounts, listCuts, listSections, listSpoken, renameSections, replaceWord, selectedWord, splitSection, textWithOverviewAbove, timeRange, withoutUndo, writeEnd } from '../utils/transcriptDocument.js'
@@ -163,6 +164,16 @@ export function useTextEditor() {
     function findCurrentTiptap() {
         const visible = editorContainer.value?.querySelector('.ProseMirror')?.editor
         if (visible && visible !== brokenTiptap && visible !== tiptapEditor) tiptapEditor = markRaw(visible)
+        showNames()
+    }
+
+    /** Only a matter of the look: whatever goes wrong there, the transcript goes on */
+    function showNames() {
+        try {
+            renewBubbles(tiptapEditor)
+        } catch (err) {
+            debug('Could not take over the names in the text', err)
+        }
     }
 
     /** Run a change on the live document; false if there is no working TipTap editor */
@@ -370,6 +381,7 @@ export function useTextEditor() {
             if (isClosed()) return
             if (!foundTiptapEditor) throw new Error('Text says that it has loaded, but there is no editor')
             tiptapEditor = markRaw(foundTiptapEditor)
+            showNames()
 
             // Text gives it no name, and a screen reader only says "edit"
             container.querySelector('.ProseMirror')?.setAttribute('aria-label', t('scribe', 'Text of the transcript'))
@@ -449,7 +461,8 @@ export function useTextEditor() {
         }
 
         writeSegment({
-            speaker: segment.speaker,
+            // One person dictates, and nobody sees a name: another voice must not end the paragraph. The same in TranscriptWriter
+            speaker: format === 'plain' ? null : segment.speaker,
             text: textValidation.sanitized,
             startTime: segment.startTime,
             endTime: segment.endTime,
@@ -623,13 +636,13 @@ export function useTextEditor() {
         return sections.flatMap(({ isCorrected, ...section }, i) => isCorrected ? [{ ...section, until: sections[i + 1]?.from ?? null }] : [])
     }
 
-    /** Replace the text of the leading heading, leaving everything else as is. */
+    /** Replace the text of the leading heading, leaving everything else as is. A tidied dictation has no title, and its first heading is a part of the text. */
     function setTitle(title) {
         findCurrentTiptap()
         headerHtml = headerHtml.replace(`<h1>${escapeHTML(headerTitleText)}</h1>`, () => `<h1>${escapeHTML(title)}</h1>`)
         headerTitleText = title
         const heading = tiptapEditor?.state?.doc.firstChild
-        if (heading?.type.name === 'heading' && heading.textContent !== title) {
+        if (heading?.type.name === 'heading' && heading.attrs.level === 1 && heading.textContent !== title) {
             const { tr } = tiptapEditor.state
             tiptapEditor.view.dispatch(tr.insertText(title, 1, 1 + heading.content.size))
         }

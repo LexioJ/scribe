@@ -90,6 +90,7 @@ const RULES = [
     ['(?:heute|today)', today => inDays(today, 0)],
     [`${NEXT_WEEK} ${WEEKDAY}`, dayNextWeek],
     [`${WEEKDAY} (?:${NEXT_WEEK}|(?:of )?next week)`, dayNextWeek],
+    [`(?:diesen )?${WEEKDAY} (?:diese[rs]? woche|(?:of )?this week)`, (today, weekday) => nextWeekday(today, weekday, 'this')],
     [`(?:(kommenden|nächsten|diesen|this coming|coming|next|this) )?${WEEKDAY}`, (today, which, weekday) => nextWeekday(today, weekday, which)],
     ['(?:ende (?:der|dieser) woche|wochenende|end of (?:the |this )?week)', today => weekdayOf(today) < 5 ? inDays(today, 4 - weekdayOf(today)) : null],
     [`(?:ende ${NEXT_WEEK}|end of next week)`, today => inDays(today, 11 - weekdayOf(today))],
@@ -103,7 +104,7 @@ const WITHIN = [new RegExp(`^(\\d{1,2}|${oneOf(COUNTS)}) (tag|woche|day|week)(?:
 const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}])'
 const OPENING = new RegExp(`${NO_LETTER_BEFORE}(?:(innerhalb(?: von| der nächsten| der kommenden)?|in den (?:nächsten|kommenden)|bis in|within(?: the)?(?: next)?)|(?:spätestens bis|bis spätestens|bis|spätestens)(?: (?:zum|am|den|dem))?|(?:no later than|by)(?: the)?) `, 'giu')
 /** Means a deadline without "bis". Not "die heute noch funktionieren" and "heute noch nicht": there it means "still". */
-const STILL_TODAY = new RegExp(`${NO_LETTER_BEFORE}(?<!, (?:die|der|das|den|dem|was|wo) )(?:heute noch|noch heute|later today|(?:by|before) the end of the day)(?![\\p{L}\\p{N}])(?! (?:nicht|kein\\p{L}*|immer) )`, 'giu')
+const STILL_TODAY = new RegExp(`${NO_LETTER_BEFORE}(?<!, (?:die|der|das|den|dem|was|wo) )(?:heute noch|noch heute|later today|(?:by|before) the end of the day)(?![\\p{L}\\p{N}])(?! (?:nicht|kein\\p{L}*|immer|after|before) )`, 'giu')
 /** "Ich melde das morgen": a promise for that day. In "Sitzung morgen vorbereiten" it may be the day of the meeting, and "auf morgen" is what happens to it. */
 const NOT_THEN = `am|bis|bis spätestens|spätestens|guten|jeden|diesen|nächsten|heute|gestern|von|vor|nach|seit|ab|auf|für|zu|${oneOf(WEEKDAYS)}`
 const PROMISED = new RegExp(`(?<=${NO_LETTER_BEFORE}ich (?:[^.,;!?]* )?)(?<!(?:${NOT_THEN}) )(?:gleich |schon |noch )?(über)?morgen(?![\\p{L}\\p{N}])`, 'giu')
@@ -114,6 +115,20 @@ const NO_PROMISE = new RegExp(`${NO_LETTER_BEFORE}(?:ich (?:${NOTHING_TO_DO})|(?
 const RANGE = new RegExp(`${NO_LETTER_BEFORE}(?:${oneOf(WEEKDAYS, MONTHS)}|\\d{1,2}\\.|heute|morgen|jetzt) $`, 'iu')
 /** "Mittwoch oder so", "Mittwoch und Freitag", "Mittwoch in einer Woche", "Ende Jänner, Anfang Februar" */
 const GOES_ON = new RegExp(`^,? ?(?:(?:oder|bzw\\.|or) |(?:(?:und|and) )?(?:${oneOf(WEEKDAYS)}|(?:anfang|mitte|ende|end of|in \\S+) (?:${oneOf(MONTHS)}|wochen?|weeks?)))`, 'iu')
+const ARTICLE = '(?:de[mnrs]|einem|einer|eine[ns]|unsere[mnr]|diese[mnr]|the|our|an?|this|that)'
+const FEAST = '(?:advent|ostern|pfingsten|weihnachten|neujahr|silvester|allerheiligen|fronleichnam|fasching|karneval|easter|christmas|new year|thanksgiving|halloween|lent)'
+/**
+ * "Freitag vor der Premiere", "the end of the week after the holidays", "Montag in der Woche darauf", "Montag im Advent": nobody knows
+ * from these words which day that is, and the one of this week would be wrong. A wrong date is worse than none, so the words stay.
+ */
+const IS_TIED = new RegExp(`^,? ?(?:(?:vor|nach|before|after) (?:${ARTICLE}|next|tomorrow|${FEAST})|danach|davor|darauf|drauf|des|(?:im|zu|an|at|in|during) (?:${FEAST}|${oneOf(MONTHS)})|(?:in |of )?(?:${ARTICLE} (?:\\p{L}+ )?)?(?:\\p{L}*woche|week|kw|kalenderwoche))(?!\\p{L})`, 'iu')
+/** Not a day with its month, nor tomorrow: these are the same, whatever follows. "Bis morgen vor dem Haus kehren" */
+const CAN_BE_TIED = new RegExp(`(?:${oneOf(WEEKDAYS)}|woche|week|month|monats?|monatsende)$`, 'iu')
+const HAS_MONTH = new RegExp(`\\d|(?<!\\p{L})(?:${oneOf(MONTHS, SHORT_MONTHS)})(?!\\p{L})`, 'iu')
+/** "Bis Freitag nach dem Schlüssel suchen": here "nach" belongs to what has to be done */
+const IS_SEARCH = /^,? ?nach [^.,;]*(?<!\p{L})(?:nach)?(?:suchen?t?|fragen?|fragt|schauen?|schaut|sehen|sieht|gucken|forschen|bestellen|erkundigen)(?!\p{L})/iu
+/** "Nach der Begehung innerhalb von 14 Tagen": the days count from there */
+const STARTS_LATER = new RegExp(`${NO_LETTER_BEFORE}(?:nach|ab|seit|after|from|since|upon) ${ARTICLE}(?!\\p{L})[^;.]*$`, 'iu')
 /** More than a day: "Dienstag Mittag", "Dienstagmittag", "morgen um 17 Uhr" */
 const TIME = /^(?:,? (?:um |gegen |at )?(?:\d{1,2}(?:[:.]\d\d)? ?(?:uhr|am|pm|o'clock)|\d{1,2}:\d\d)| ?(?:früh|morgen|vormittags?|mittags?|nachmittags?|abends?|nachts?|(?:at )?noon|(?:at )?midnight|morning|afternoon|evening|night))(?![\p{L}\p{N}])/iu
 
@@ -129,7 +144,8 @@ function readPhrase(text, { 0: opening, 1: within, index: start }, today) {
         if (!hasTime && /^[\p{L}\p{N}]/u.test(rest)) continue // only the beginning of another word
         // "Not paid until today" is no deadline
         if (/^(heute|today)$/i.test(match[0]) && rest && !hasTime) return null
-        const date = GOES_ON.test(rest) ? null : read(today, ...match.slice(1))
+        const isTied = (CAN_BE_TIED.test(match[0]) && !HAS_MONTH.test(match[0]) && IS_TIED.test(rest) && !IS_SEARCH.test(rest)) || (within && STARTS_LATER.test(text.slice(0, start)))
+        const date = GOES_ON.test(rest) || isTied ? null : read(today, ...match.slice(1))
         return { start, end: start + opening.length + match[0].length, date, hasTime }
     }
     return null

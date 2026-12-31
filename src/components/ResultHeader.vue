@@ -61,7 +61,7 @@
                     <template #icon><CorrectIcon :size="20" /></template>
                     {{ t('scribe', 'Correct a word') }}
                 </NcButton>
-                <NcButton v-if="canChange && hasPeople" variant="secondary" :disabled="!canCorrect" @click="$emit('person')">
+                <NcButton v-if="canChange && (hasPeople || isDictation === null)" variant="secondary" :class="{ 'result__later': !hasPeople }" :disabled="!canCorrect" @click="$emit('person')">
                     <template #icon><PersonIcon :size="20" /></template>
                     {{ t('scribe', 'Check names') }}
                 </NcButton>
@@ -78,6 +78,8 @@
                     {{ t('scribe', 'Audio recording') }}<span class="hidden-visually"> {{ t('scribe', '(new tab)') }}</span>
                 </NcButton>
             </div>
+            <!-- Where they are grey: what the text below says about it was not read by whoever wondered -->
+            <p v-if="canChange && hadToWait" class="result__wait" :class="{ 'result__later': canCorrect }">{{ waitText }}</p>
         </template>
     </header>
 </template>
@@ -138,6 +140,21 @@ const canChange = computed(() => Boolean(props.file) && !props.hasOnlyText)
 const draft = ref(props.title)
 watch(() => props.title, (title) => { draft.value = title })
 
+/** The line keeps its place when the buttons work again, otherwise everything below would move away from under the mouse */
+const hadToWait = ref(false)
+watch(() => props.canCorrect, (can) => { if (!can) hadToWait.value = true }, { immediate: true })
+/** Which buttons are grey, and until when. A changed transcript would not be replaced by the more accurate text. */
+const waitText = computed(() => {
+    const names = [
+        props.isDictation && t('scribe', 'Continue dictating'),
+        props.isDictation && props.hasAi && t('scribe', 'Tidy up'),
+        t('scribe', 'Correct a word'),
+        props.hasPeople && t('scribe', 'Check names'),
+    ].filter(Boolean).map(name => t('scribe', '“{quote}”', { quote: name }))
+    const buttons = new Intl.ListFormat(document.documentElement.lang || undefined, { type: 'conjunction' }).format(names)
+    return t('scribe', 'Available again as soon as Scribe is done with the text: {buttons}.', { buttons }, undefined, { escape: false, sanitize: false })
+})
+
 const emptyText = computed(() => props.audioFailed
     ? t('scribe', 'Please check whether your storage is full and try again.')
     : t('scribe', 'No speech was recognized, or you chose not to keep the text.'))
@@ -183,6 +200,10 @@ const emptyText = computed(() => props.audioFailed
     .result__title input {
         font-size: 17px;
     }
+}
+.result__wait {
+    margin: 6px 0 0;
+    color: var(--color-text-maxcontrast);
 }
 .result__later {
     visibility: hidden;

@@ -670,7 +670,7 @@ self.addEventListener('message', async (event) => {
         const { audio, startTime, stitchFrom, goesOn } = data
         if (isTranscribing) {
           if (pendingWindow) {
-            reportProgress(0, 'Dropped a queued transcription window: inference is still busy with an earlier window')
+            self.postMessage({ type: 'dropped' })
           }
           pendingWindow = { audio, startTime, stitchFrom, goesOn }
           break

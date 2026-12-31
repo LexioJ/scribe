@@ -40,7 +40,7 @@
 
 - **Meeting**: Several people speak, and the transcript shows who said what
 - **Dictation**: Only you speak, and the text writes itself. Continue a finished one whenever you like
-- **Read along**: Large text for lectures and for people who are hard of hearing. It tells whether nobody speaks or the text is only late. Only text you keep is saved, no sound, and Scribe asks before the rest is gone
+- **Read along**: Large text for lectures and for people who are hard of hearing. You can look back at any time while somebody goes on speaking, with ← and → from passage to passage. It tells whether nobody speaks or the text is only late. Nothing is saved until you choose "Keep text", and no sound, and Scribe asks before the rest is gone
 
 Record the microphone, a browser tab, a video call, or both together. You can keep the audio, too, except when reading along, or record audio only. Pause whenever you like. A small meter shows whether the microphone hears you well.
 
@@ -58,10 +58,13 @@ Record the microphone, a browser tab, a video call, or both together. You can ke
 
 - **Beside the text**: Write down with one click what counts. Scribe proposes the latest sentence that sounds like it, for a task also who does it and by when. If it does not know who is speaking, it proposes nobody
 - **Suggested by the AI, if you like**: Only after you have switched it on, which also counts for later recordings, and only what you accept gets into the transcript. A sign shows that the AI is reading along
+- **Nothing written down? Look through the text afterwards**: The AI reads a finished transcript once, also an old one or that of a call, and suggests decisions, tasks, open questions and notes. This takes some minutes, and you can go on with something else in Scribe. [Which AI models are good enough](docs/SETTINGS_GUIDE.md#which-model)
 - **Without the mouse**: One key each for a decision, a task, an open question and a note, more for the people and the pause. Press `?` to see them. Whoever has switched keyboard shortcuts off in Nextcloud has none here either
 - **Afterwards as well**: The overview stands beside every finished transcript with names. A click on the time shows what was said
 - **Into the minutes**: Word for word. Or copy the overview into an e-mail or the chat of another program
 - **For every meeting**: On site, or a video call. In calls in Talk it stands next to the chat, see below
+
+![The AI has looked through a finished transcript: suggestions on the right, and the sentence that was said about one of them in yellow](docs/images/look-through.png)
 
 ### 👥 Who Speaks When
 
@@ -85,6 +88,7 @@ Record the microphone, a browser tab, a video call, or both together. You can ke
 - **A tab next to the chat**: Moderators let Scribe write along with one click. The name above every sentence comes from Talk
 - **Shared right away**: Everyone in the conversation reads along and can correct the text
 - **Decisions, tasks, open questions and notes at a glance**: Write them down with one click, tasks with a person and a date if you like, or let the AI suggest some, with who and by when, and correct what it got wrong. After the call you go through what is still open. They go into the chat one by one or all together, also for the [Call Summary Bot](https://github.com/nextcloud/call_summary_bot)
+- **The agenda at the top**: If the [Agenda Bot](https://apps.nextcloud.com/apps/agenda_bot) is switched on in the conversation, its agenda stands above the transcript, with the time at which each item began, and the tab says where the meeting is and how its time stands: "2 of 4: Hiring · 6 of 10 min"
 - **Work on it together**: Let the moderators or everyone review, correct and post them. You see who is writing down what, and Scribe says if it stands there already
 - **All meetings of a conversation in one place**: The tab lists every transcript with its minutes, named after the appointment in the calendar. Minutes go into the chat with one click
 - **No recording**: The sound of a call is not stored anywhere
@@ -150,9 +154,10 @@ See [docs/SETTINGS_GUIDE.md](docs/SETTINGS_GUIDE.md) for every option and all pl
 | Transcripts and minutes | Your Nextcloud files |
 | Text for the minutes | To the AI your administrator has chosen, only if you click "Draft with AI". That can be the one of your Nextcloud, an own server or a cloud service. Scribe deletes request and answer right afterwards, after about a day at the latest |
 | A dictation you want tidied up | To the same AI, only if you ask for it |
+| Text of a finished transcript, if you let the AI look through it | To the same AI, once each time you press the button |
 | Text of a call or a meeting for suggestions | To the same AI, only if you switch the suggestions on. They then stay on for later calls or meetings, until you switch them off. During a recording a sign shows that the AI is reading along |
 
-- **Consent**: Before meetings, reading along and transcripts of calls, Scribe asks whether everyone has agreed. Administrators can turn this off
+- **Consent**: Before meetings and transcripts of calls, Scribe asks whether everyone has agreed, and before reading along whether whoever is speaking has: in a hall nobody can ask everyone, and nothing is saved there by itself. Administrators can turn this off
 - **No telemetry**: Scribe sends nothing to its authors
 - **Downloads**: Chrome loads its language pack from Google, once for each computer and language. Firefox loads its speech recognition from Mozilla (model-hub.mozilla.org), after asking. Until it is there, Firefox also looks at Mozilla whether it exists when you begin a recording, or when Scribe looks whether it has arrived. Brave loads its speech recognition for English from Brave, after asking. The Whisper model (80 MB) comes from huggingface.co once, to your server, and browsers get it from there. No sound goes to any of them, it stays on the device
 - **The administrator's choice counts**: For the text afterwards and the minutes, any compatible service can be connected. Whether it runs in your organization or in a cloud is up to you, and so is what it keeps: Scribe can only delete its own copies

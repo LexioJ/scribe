@@ -91,14 +91,14 @@ describe('while the language pack is loading', () => {
         root.querySelector('button').click()
         expect(cancelled).toHaveBeenCalledOnce()
     })
-    it.each(['language-pack', 'language-pack-slow'])('in Firefox it says that Firefox is asking (%s), and names no size of another browser', async (step) => {
+    it.each(['language-pack', 'language-pack-slow', 'language-pack-long'])('in Firefox it says that Firefox is asking (%s), and names no size of another browser', async (step) => {
         vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0')
         const root = await show(RecordingBar, { state: 'connecting', step })
         vi.restoreAllMocks()
         expect(root.querySelector('[role=status]').textContent).toMatch(/Firefox is asking.*Choose "Continue" there/)
         expect(root.textContent).not.toMatch(/\d MB|Downloading/)
     })
-    it.each(['language-pack', 'language-pack-slow'])('Brave asks as well, so in other browsers nothing says that it is loading already (%s)', async (step) => {
+    it.each(['language-pack', 'language-pack-slow', 'language-pack-long'])('Brave asks as well, so in other browsers nothing says that it is loading already (%s)', async (step) => {
         Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { brands: [{ brand: 'Brave', version: '159' }, { brand: 'Chromium', version: '159' }] } })
         const root = await show(RecordingBar, { state: 'connecting', step })
         delete navigator.userAgentData
@@ -185,6 +185,7 @@ it.each([
     ['ready', async () => ({ data: { data: { status: 'available' } } })],
     ['missing', async () => ({ data: { data: { status: 'not_downloaded' } } })],
     ['missing', async () => ({ data: { data: { status: 'partial' } } })],
+    ['missing', async () => ({ data: { data: { status: 'loading' } } })],
     ['unknown', async () => ({ data: { data: { status: 'error' } } })],
     ['unknown', async () => { throw Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }) }],
     ['unknown', async () => { throw Object.assign(new Error('503'), { response: { status: 503 } }) }],

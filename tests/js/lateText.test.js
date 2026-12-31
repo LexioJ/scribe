@@ -70,7 +70,7 @@ beforeEach(async () => {
         connect: async (options) => { handlers = options }, finish: async () => true, disconnect() {}, pause() {}, resume() {}, sendAudio() {},
     }
     fake.capture = {
-        isRecording: ref(false), micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), formattedTime: ref('00:00'),
+        isRecording: ref(false), micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), exactSeconds() { return this.elapsedSeconds.value }, formattedTime: ref('00:00'),
         startCapture: async () => { fake.capture.isRecording.value = true }, stopCapture() {}, discardPrepared() {}, pauseCapture() {}, resumeCapture() {}, getStream: () => null, changeFormat: async () => {},
     }
     window.OCA = { Text: { createEditor: async ({ el, onLoaded }) => {

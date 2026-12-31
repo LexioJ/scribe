@@ -316,10 +316,6 @@ export function useWebSpeechAdapter(config = {}) {
     function sendAudio(data) { // eslint-disable-line no-unused-vars
     }
 
-    function clearSegments() {
-        segments.value = []
-    }
-
     function manualReconnect() {
         disconnect()
         return connect(callbacks || {})
@@ -345,7 +341,6 @@ export function useWebSpeechAdapter(config = {}) {
         finish,
         disconnect,
         sendAudio,
-        clearSegments,
         manualReconnect,
         configReady: getConfigReady,
         ConnectionState

@@ -18,6 +18,7 @@
                             :is-suggestion="editing.isNew"
                             :takes-focus="!editing.unsaved || !isBusyElsewhere"
                             :note="editing.unsaved ?? note"
+                            :starts-at="editing.unsaved ? props.unsaved?.field : undefined"
                             :people="people"
                             :day="day"
                             :is-saving="isSaving"
@@ -178,7 +179,9 @@ function follow(note, about) {
 const twin = computed(() => editing.value?.isNew && typed.value?.text ? findTwin(typed.value, props.notes) : null)
 watch(() => editing.value?.key, () => {
     typed.value = null
-    emit('writing', editing.value ? editing.value.unsaved ?? editing.value.note : null)
+    // Maybe only half a name was typed before the end, and nobody shall read that
+    const { unsaved, note } = editing.value ?? {}
+    emit('writing', unsaved ? { kind: unsaved.kind, person: '' } : note ?? null)
 }, { flush: 'sync' })
 onBeforeUnmount(() => emit('writing', null))
 if (props.unsaved) {

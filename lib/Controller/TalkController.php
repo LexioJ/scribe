@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace OCA\Scribe\Controller;
 
 use OCA\Scribe\AppInfo\Application;
+use OCA\Scribe\Service\CallAgenda;
 use OCA\Scribe\Service\CallDocumentsService;
 use OCA\Scribe\Service\CallNotesService;
 use OCA\Scribe\Service\TalkRooms;
@@ -20,6 +21,7 @@ class TalkController extends Controller {
         private CallNotesService $notes,
         private CallDocumentsService $documents,
         private TextService $text,
+        private CallAgenda $agenda,
         private ?string $userId,
     ) {
         parent::__construct(Application::APP_ID, $request);
@@ -50,5 +52,13 @@ class TalkController extends Controller {
     #[NoAdminRequired]
     public function transcripts(string $token, int $offset = 0): JSONResponse {
         return new JSONResponse($this->documents->list($token, (string)$this->userId, max(0, $offset)));
+    }
+
+    /** What the Agenda Bot knows, see CallAgenda. It stands in the chat as well, so everybody in the conversation may read it. */
+    #[NoAdminRequired]
+    public function agenda(string $token): JSONResponse {
+        return $this->rooms->roleOf($token, (string)$this->userId) === null
+            ? new JSONResponse(['isActive' => false, 'items' => []])
+            : new JSONResponse($this->agenda->show($token));
     }
 }

@@ -45,6 +45,19 @@ describe('the worker', () => {
         expect(texts()).toEqual(['Es bleiben', '970 Euro.'])
     })
 
+    it('tells the page about a window that nobody recognizes, because it is too slow', async () => {
+        let goOn
+        answers.push(() => new Promise((resolve) => { goOn = () => resolve(FIRST) }), say(['Danke.', 9, 9.4]))
+        const work = ask('transcribe', window(0, 12, 0, true))
+        await ask('transcribe', window(7, 19, 12, true))
+        expect(sent.some(({ type }) => type === 'dropped')).toBe(false)
+        await ask('transcribe', window(14, 26, 19, true))
+        expect(sent.filter(({ type }) => type === 'dropped')).toHaveLength(1)
+        await vi.waitFor(() => expect(goOn).toBeTypeOf('function'))
+        goOn()
+        await work
+    })
+
     it('has written everything before it says so at the end, also while it is still busy', async () => {
         answers.push(FIRST)
         await ask('transcribe', window(0, 12, 0, true))

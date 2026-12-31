@@ -33,7 +33,8 @@
         </template>
         <div v-if="hasFailed" class="note" role="alert">
             <p>{{ t('scribe', 'Your transcripts could not be loaded.') }}</p>
-            <NcButton @click="$emit('retry')">{{ t('scribe', 'Try again') }}</NcButton>
+            <!-- Not "Try again": that also stands at a text that could not be saved, and somebody may take the one for the other -->
+            <NcButton @click="$emit('retry')">{{ t('scribe', 'Load the list again') }}</NcButton>
         </div>
         <p v-else-if="query && !shown.length && !isLocked" class="note">{{ t('scribe', 'No transcript with this title.') }}</p>
         <p v-else-if="!files.length && !isLoading" class="note">{{ t('scribe', 'Your transcripts will appear here.') }}</p>

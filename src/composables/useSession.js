@@ -10,6 +10,7 @@ import { useTranscriptionEngine, ConnectionState, Provider } from './useTranscri
 import { useAudioCapture } from './useAudioCapture.js'
 import { startAudioUpload } from './useAudioUpload.js'
 import { useLiveNotes } from './useLiveNotes.js'
+import { useLookThrough } from './useLookThrough.js'
 import { useSpeakers } from './useSpeakers.js'
 import { useTextEditor } from './useTextEditor.js'
 import { useTranscriptBuffer } from './useTranscriptBuffer.js'
@@ -17,17 +18,20 @@ import { useHearing } from './useHearing.js'
 import { useLookAgain } from './useLookAgain.js'
 import { useLevelHint } from './useLevelHint.js'
 import { useMicMeter } from './useMicMeter.js'
-import { hasOverview, renamePerson } from '../utils/notesDocument.js'
+import { hasOverview, renamePerson, textForMinutes } from '../utils/notesDocument.js'
 import { createPaper } from '../utils/notesOnPaper.js'
 import { dropRepeatedStart } from '../utils/sections.js'
-import { createCorrection } from '../utils/words.js'
+import { followWords } from '../utils/words.js'
 import { Purpose, PURPOSES, defaultTitles } from '../utils/purposes.js'
 import { createServerText } from '../utils/serverText.js'
 import { soundToKeep } from '../utils/startChoice.js'
+import { certainLanguage } from '../utils/textLanguage.js'
 import { personKey } from '../utils/transcriptDocument.js'
 import { validateSpeakerName } from '../utils/validation.js'
 import { ANSWER_MS, limited } from '../utils/limited.js'
 import { storeDocument } from '../utils/storeDocument.js'
+import { createDivider } from '../utils/personAt.js'
+import { spread } from '../utils/whisperWords.js'
 import { debug, warn, error } from '../utils/logger.js'
 
 // Continuous speech is written to the document in portions of this size, so
@@ -36,6 +40,12 @@ const MAX_LIVE_CHARS = 300
 
 // The server is often back before anybody could read a warning, and nothing is lost
 const WARN_AFTER_MS = 3000
+
+/** Whoever reads the warning about a busy computer needs some time for it, and it may go on */
+const BUSY_MS = 60_000
+
+/** A click that is replaced so quickly was the wrong key: nobody has said a sentence in that time */
+const SLIP_S = 0.8
 
 // People click a little after somebody has begun to speak
 const REACTION_S = 0.7
@@ -81,11 +91,12 @@ const ENOUGH_SENTENCES = 3
  * @param {boolean} options.improves Whether a service writes a more accurate text afterwards
  * @param {() => Array<{word: string, heard: string[]}>} options.getWords Right spellings
  * @param {boolean} options.hasAi Whether an AI can suggest what to write down
+ * @param {(run: object) => void} options.onLooked The AI has looked through a transcript, or could not, see useLookThrough(). `count` is null if another one is open.
  * @param {(what: 'title'|'text') => boolean} options.isOccupied Whether something is open on the page that needs the document or its file,
  *   so that a new title or the more accurate text has to wait
  * @param {() => boolean} options.isNeeded Whether somebody is still typing something for this transcript, so that it has to stay
  */
-export function useSession({ user, files, improves = false, getWords = () => [], hasAi = false, isNeeded = () => false, isOccupied = () => false }) {
+export function useSession({ user, files, improves = false, getWords = () => [], hasAi = false, onLooked = () => {}, isNeeded = () => false, isOccupied = () => false }) {
     const state = ref('idle')
     const problem = ref(null)
     const purpose = ref(null)
@@ -119,7 +130,8 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     const people = useSpeakers()
     const editor = useTextEditor()
     const buffer = useTranscriptBuffer()
-    let correct = createCorrection()
+    /** The list may come only after the start, see loadOwnWords() */
+    const correct = followWords(getWords)
 
     const isBusy = computed(() => ['connecting', 'recording', 'paused', 'finishing'].includes(state.value))
     const level = computed(() => Math.max(capture.micLevel.value, capture.screenLevel.value))
@@ -144,6 +156,15 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     })
     const detectsSpeakers = computed(() => engine.getProviderInfo().supportsDiarization)
     const isServerAway = ref(false)
+    /** This computer was too slow for Whisper just now, so some seconds were left out */
+    const isOverloaded = ref(false)
+    let overloadTimer
+    function onDropped() {
+        hasGap = isOverloaded.value = true
+        clearTimeout(overloadTimer)
+        overloadTimer = setTimeout(() => { isOverloaded.value = false }, BUSY_MS)
+    }
+    onScopeDispose(() => clearTimeout(overloadTimer))
     /** Microphone and video call were wanted, but only the microphone can be recognized */
     const lacksCall = ref(false)
     /** What there will be if speech recognition stops in the middle: 'text' (a more accurate one), 'sound' or null */
@@ -177,6 +198,10 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         aiKey: `scribe-notes-ai-app ${user.uid}`,
     })
     notes.hasAi.value = hasAi
+    const look = useLookThrough({ onEnd: async (fileId) => {
+        if (fileId === notesOf.value) await showFound()
+        onLooked(look.find(fileId))
+    } })
     /** Whose entries these are: the ID of their file, unless that comes later */
     const notesOf = ref(null)
     let seenText = null // the document as it was a second ago
@@ -200,7 +225,8 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     let hasGap = false // nobody listened for a while
     let hasSoundGap = false // … and it is missing in the sound for the more accurate text as well
     let lastText = ''
-    let selections = [] // [{ id, from, isClick }]: who was selected since when, and whether somebody has clicked for that
+    let selections = [] // [{ id, from, isClick, since }]: who was selected since when, whether somebody has clicked for that, and from when on they were really speaking
+    let divide = createDivider()
     /** IDs of those who were chosen while nothing recognized speech: what they have said is only in the sound */
     const onlyInSound = new Set()
     watch([engine.hasStopped, people.selectedId], ([hasStopped, id]) => { if (hasStopped && id) onlyInSound.add(id) }, { flush: 'sync' })
@@ -246,7 +272,6 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         }
         showOther()
         settings = { keepCaptions: false, goesOn: false, ...options, keep: soundToKeep(options.purpose, options.keep) }
-        correct = createCorrection(getWords())
         purpose.value = settings.purpose
         lacksCall.value = settings.lacksCall === true
         if (!settings.goesOn) title.value = ''
@@ -265,9 +290,11 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         voicesUntil = 0
         hasLostVoices.value = false
         hasGap = hasSoundGap = false
+        isOverloaded.value = false
         lostMicrophone.value = null
         lastText = ''
         selections = []
+        divide = createDivider()
         onlyInSound.clear()
         container = settings.container
         paper.begin()
@@ -298,6 +325,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
                     needsClick: () => sharesLater && navigator.userActivation?.isActive === false,
                     onBuffer: handleInterim,
                     onSegments: handleSegments,
+                    onDropped,
                     onConnectionLost: serverText.finish,
                     onReconnected: serverText.restart,
                 })
@@ -353,7 +381,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     async function takeOver(from) {
         if (!capture.isRecording.value) return
         hasGap = true
-        engineBegan = seconds()
+        engineBegan = capture.exactSeconds()
         hasLostVoices.value ||= from === Provider.WHISPERLIVEKIT
         const nobody = from === Provider.WHISPERLIVEKIT ? endVoices() : null
         if (!detectsSpeakers.value && people.selectedId.value === null) {
@@ -402,6 +430,21 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         }
     }
 
+    /** Without the wrong keys */
+    const listChosen = () => selections.filter(({ from, isClick }, i, all) => !isClick || !all[i + 1] || all[i + 1].from - from >= SLIP_S)
+
+    /**
+     * With the moment from which on they were really speaking. Nobody comes back behind the one who was chosen after them. Where
+     * Whisper does not tell it, the click counts, rounded down because it comes after the voice.
+     */
+    function listClicks() {
+        let next = Infinity
+        return listChosen().toReversed().map((click) => {
+            next = Math.min(next, click.since ?? Math.floor(click.from))
+            return { ...click, since: next }
+        }).reverse()
+    }
+
     /**
      * Who was speaking from when on, with the names as shown in the document. kind says how certain that is, see
      * TranscriptWriter::assignNames(): 'heard' by a server that tells voices apart, 'clicked' during the recording, 'given' to a
@@ -415,7 +458,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             : [
                 ...spoken.filter(({ from }) => from <= voicesUntil),
                 // Clicks while the server told the voices apart say nothing about the time after it
-                ...selections.map(({ id, from, isClick, isHeard }) => ({ id, from: Math.max(from, voicesUntil), kind: isHeard ? 'heard' : isClick && from >= voicesUntil ? 'clicked' : 'added' })),
+                ...listClicks().map(({ id, from, since, isClick, isHeard }) => ({ id, from: Math.max(since, voicesUntil), kind: isHeard ? 'heard' : isClick && from >= voicesUntil ? 'clicked' : 'added' })),
             ]
         const recognized = turns
             .filter(({ id }) => id !== null && people.find(id))
@@ -467,6 +510,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             seenText = null
             notes.open(notesOf.value)
             if (isOver) notes.close()
+            look.find(notesOf.value) // what this browser tab still knows
         }
         hasNotes.value = true
     }
@@ -506,11 +550,27 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         if (own === shown) await saveAgain()
     }
 
+    /** The AI looks through the whole transcript. Only when somebody has pressed the button: before that it gets nothing. */
+    function lookThrough() {
+        notes.hear()
+        const passages = notes.listSpoken()
+        look.start(notesOf.value, { title: title.value, passages, language: certainLanguage(passages.map(({ text }) => text).join('\n')) })
+    }
+    /** Its answers may have come while another transcript was open */
+    async function showFound() {
+        const fileId = notesOf.value
+        const read = isBusy.value || isReadonly.value || !notes.listSpoken().length ? null : look.take(fileId)
+        if (!read) return
+        const found = await notes.addFound(read)
+        if (fileId === notesOf.value) look.finish(fileId, found)
+    }
+
     /** A voice gets its name. Then its tasks have to get it as well. */
     function followName(from, to) {
         if (!from || from === to || people.speakers.value.some(({ name }) => name === from)) return
         inDocument(renamePerson, from, to)
         notes.rename(from, to)
+        look.rename(notesOf.value, from, to)
     }
 
     /** For a new file. Once there is one, its name counts, also for the sound. */
@@ -576,7 +636,8 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     const serverText = createServerText({
         now: heardUntil,
         delay: () => engine.transcriptionLag.value,
-        chosenPerson: at => selections.findLast(({ from }) => from <= at + REACTION_S)?.id ?? null,
+        // REACTION_S was tried with whole seconds
+        chosenPerson: at => selections.findLast(({ from }) => Math.floor(from) <= at + REACTION_S)?.id ?? null,
         onText({ speaker, text, start, end }) {
             people.add({ id: speaker, isNew: true })
             buffer.addFinalized({ speaker, text: correct(text), startTime: start, endTime: end })
@@ -597,37 +658,54 @@ export function useSession({ user, files, improves = false, getWords = () => [],
 
     function setSelected(id, isClick = false) {
         people.selectedId.value = id
-        selections.push({ id, from: seconds(), isClick })
+        selections.push({ id, from: stoppedAt ?? capture.exactSeconds(), isClick })
     }
 
-    /** Transformers.js reports speech many seconds later, so look back. */
-    function selectedAt(time) {
-        return selections.findLast(selection => selection.from <= time)?.id ?? selections[0]?.id
+    /** Whisper delivers some seconds of speech at once, many seconds later. Several people may have spoken in them. */
+    function dividePiece({ text, start, end, words }) {
+        const chosen = listChosen().filter(({ id }) => id !== null)
+        const at = Math.max(0, chosen.findLastIndex(({ from, since }) => since !== undefined || from <= engineBegan))
+        // The same person once more is no change
+        const clicks = chosen.slice(at + 1).filter(({ id }, i, all) => id !== (all[i - 1] ?? chosen[at]).id)
+        const timed = words?.map(word => ({ ...word, start: word.start + engineBegan, end: word.end + engineBegan })) ?? spread(text.split(/\s+/), start, end)
+        const { runs, settled } = divide(timed, { id: chosen[at]?.id }, clicks)
+        settled.forEach((time, i) => {
+            const click = clicks[i]
+            // After a long silence nobody has heard them any earlier, but the click is what is certain
+            click.since = time <= click.from + 1 ? time : click.from
+        })
+        return runs.map((run, i) => {
+            const from = Math.min(end, Math.max(start, run.from ?? start))
+            return { id: run.id, text: runs.length > 1 ? run.words.map(word => word.text).join(' ') : text, start: from, end: i < runs.length - 1 ? Math.max(from, run.words.at(-1).end) : Math.max(from, end) }
+        })
     }
 
     function handleSegments(segments) {
         // WhisperLiveKit sends everything said so far, all others only ever append
         if (usesServer()) return serverText.read(segments)
         const isDelayed = engine.activeProvider.value === Provider.TRANSFORMERS
-        const incoming = segments.slice(segments.lastIndexOf(lastHandled) + 1)
-            .map(segment => segment.text ? { ...segment, text: correct(segment.text) } : segment)
+        const incoming = segments.slice(segments.lastIndexOf(lastHandled) + 1).filter(segment => segment.text)
         lastHandled = segments.at(-1) ?? lastHandled
 
-        for (const segment of incoming) {
-            const [start, end] = [segment.start + engineBegan, segment.end + engineBegan]
-            const id = isDelayed
-                ? selectedAt((start + end) / 2)
-                : currentSpeaker(segment.speaker ?? 'A')
+        const beginWith = (id) => {
             const active = buffer.activeSegment.value.speaker
             if (active && active !== id) buffer.finalizeBuffer()
             people.add({ id })
-            if (isDelayed) {
-                // With times, nothing stands there twice. "Ja, mach ich. Ich habe …" is no repetition.
-                const text = segment.words ? segment.text : dropRepeatedStart(lastText, segment.text)
-                lastText = segment.text
-                if (text) buffer.appendSegment({ ...segment, text, speaker: id }, end, start)
-            } else {
-                buffer.appendSegment({ ...segment, speaker: id }, seconds())
+        }
+        for (const segment of incoming) {
+            if (!isDelayed) {
+                const id = currentSpeaker(segment.speaker ?? 'A')
+                beginWith(id)
+                buffer.appendSegment({ ...segment, text: correct(segment.text), speaker: id }, seconds())
+                continue
+            }
+            // With times, nothing stands there twice. "Ja, mach ich. Ich habe …" is no repetition.
+            const text = segment.words ? segment.text : dropRepeatedStart(lastText, segment.text)
+            lastText = segment.text
+            if (!text) continue
+            for (const piece of dividePiece({ ...segment, text, start: segment.start + engineBegan, end: segment.end + engineBegan })) {
+                beginWith(piece.id)
+                buffer.appendSegment({ ...segment, words: undefined, text: correct(piece.text), speaker: piece.id }, piece.end, piece.start)
             }
         }
         if (buffer.activeSegment.value.text.length > MAX_LIVE_CHARS) buffer.finalizeBuffer()
@@ -668,16 +746,24 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     }
 
     /**
+     * @returns {'text'|'only'|null} why somebody cannot be removed. Giving all their text to somebody else does not change that:
+     *   it is the voice that stands in the list, and it may go on speaking.
+     */
+    function whyStays(id) {
+        const speaker = people.find(id)
+        if (!speaker || mayHaveSpoken(speaker)) return 'text'
+        // Without voices told apart, everything belongs to somebody
+        return !detectsSpeakers.value && people.speakers.value.length < 2 ? 'only' : null
+    }
+
+    /**
      * Somebody was added by mistake.
      *
      * @returns {(() => boolean)|null} takes it back, false if it is too late for that. null: this one has to stay.
      *   Whoever is chosen by then stays chosen: nobody has said that the one who comes back is speaking.
      */
     function removeSpeaker(id) {
-        const speaker = people.find(id)
-        if (!isBusy.value || !speaker || mayHaveSpoken(speaker)) return null
-        // Without voices told apart, everything belongs to somebody
-        if (!detectsSpeakers.value && people.speakers.value.length < 2) return null
+        if (!isBusy.value || whyStays(id)) return null
         const own = selections.filter(selection => selection.id === id)
         // What comes late belongs to whoever was chosen before
         selections = selections.filter(selection => selection.id !== id)
@@ -730,10 +816,10 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         const from = before.find(section => section.key === key)?.name
         const to = validateSpeakerName(name).sanitized
         if (!hasNotes.value || !from || from === to || before.some(other => other.name === from && other.key !== key)) return takeBack
-        const takeBackNotes = notes.rename(from, to)
+        const takeBackNotes = [notes.rename(from, to), look.rename(notesOf.value, from, to)]
         return () => {
             const isDone = takeBack()
-            if (isDone) takeBackNotes()
+            if (isDone) takeBackNotes.forEach(undo => undo())
             return isDone
         }
     }
@@ -1160,7 +1246,10 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         stored = { doc: readDocument(), text: editor.getWords() }
         const hasNames = editor.getSections().length > 0 || Boolean(editor.inDocument(hasOverview))
         isDictation.value = editor.isChangeable() && !hasNames
-        if (hasNames) openNotes(true)
+        if (hasNames) {
+            openNotes(true)
+            await showFound()
+        }
     }
 
     /** After a problem: back to the dictation that should have gone on, otherwise to the start */
@@ -1219,13 +1308,15 @@ export function useSession({ user, files, improves = false, getWords = () => [],
 
     return {
         state, problem, purpose, title, file, audioFile, audioFailed, soundsUnderWay, isBusy, isTooQuiet, hearing, level,
-        isServerAway, isTextIncomplete, isTextUnsaved, isTextAway, isDictation, meter,
+        isServerAway, isOverloaded, isTextIncomplete, isTextUnsaved, isTextAway, isDictation, meter,
         step: engine.connectStep, other: engine.other, isTitleComing, isTextComing, isWaitingForUser, hasStopped: engine.hasStopped, goesOnWith, lacksCall, lostMicrophone, hasNoSound: capture.hasNoSound,
         time: capture.formattedTime,
         speakers: people.speakers,
         selectedSpeakerId: people.selectedId,
         detectsSpeakers, hasLostVoices, liveText, liveSpeaker, spokenSegments, saidBy,
         notes, notesOf, hasNotes, expectsNotes, isReadonly, listPeople,
+        /** See useLookThrough() */
+        look, lookThrough,
         /** The AI reads what was said since its last answer */
         readRest() {
             notes.hear()
@@ -1235,7 +1326,8 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         selectSpeaker, renameSpeaker,
         addSpeaker,
         removeSpeaker,
-        getText: () => editor.getContent(paper.getText()),
+        whyStays,
+        getText: ({ isForMinutes = false } = {}) => (isForMinutes && editor.inDocument(textForMinutes)) || editor.getContent(paper.getText()),
         /** The document did not open: there is only the text, and nobody can change it here */
         hasOnlyText: editor.hasFailed,
         collectedText: editor.collectedText,

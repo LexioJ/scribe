@@ -1,3 +1,5 @@
+import { createTalkKeys } from './talkKeys.js'
+
 /**
  * Where Scribe appears on the page of Talk: a tab in the right sidebar and a
  * place in the bar above the call.
@@ -31,6 +33,7 @@ export function createTalkPage() {
     parking.append(tab, bar)
     document.body.append(parking)
 
+    const keys = createTalkKeys(tab, bar)
     let tabs = null
     let isHidden = false
     const observer = new MutationObserver(sync)
@@ -91,12 +94,14 @@ export function createTalkPage() {
 
     function remove() {
         hide()
+        keys.stop()
         parking.remove()
     }
 
     return {
         tab,
         bar,
+        keys,
         sync,
         openTab,
         returnToTab,

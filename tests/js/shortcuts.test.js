@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
-import { areKeysOff, isShortcut, kindLetters, readKey } from '../../src/utils/shortcuts.js'
+import { areKeysOff, isShortcut, kindLetters, lettersForTalk, readKey } from '../../src/utils/shortcuts.js'
 import { KINDS } from '../../src/utils/noteKinds.js'
 
 const ENGLISH = { decision: 'd', task: 't', question: 'o', point: 'n' }
@@ -37,6 +37,20 @@ describe('the four letters', () => {
         ['a missing one never takes the letter of another one', { decision: '??', task: 'd' }, { ...ENGLISH, decision: null, task: 'd' }],
     ])('a wrong translation does no harm: %s', (what, letters, expected) => {
         expect(kindLetters(translated(letters))).toEqual(expected)
+    })
+})
+
+describe('the letters in Talk', () => {
+    it.each([
+        ['Italian “compito”', { task: 'c' }, ENGLISH],
+        ['French “remarque”', { point: 'r', decision: 'd' }, ENGLISH],
+        ['every key of Talk', { decision: 'f', task: 'm', question: 'v', point: 'r' }, ENGLISH],
+        ['no letter of a to z: nobody knows where it lies on the keyboard', { decision: 'μ', task: 'ü' }, ENGLISH],
+        ['all others stay', { decision: 'b', task: 'a' }, { ...ENGLISH, decision: 'b', task: 'a' }],
+    ])('%s', (what, letters, expected) => expect(lettersForTalk(translated(letters))).toEqual(expected))
+    it.each(readdirSync('l10n').filter(file => file.endsWith('.json')))('%s: the same ones as in the app', (file) => {
+        const { translations } = JSON.parse(readFileSync(`l10n/${file}`, 'utf8'))
+        expect(lettersForTalk((app, text) => translations[text] ?? text)).toEqual(kindLetters((app, text) => translations[text] ?? text))
     })
 })
 

@@ -3,10 +3,10 @@ import { createApp, h, nextTick, shallowReactive } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
-const auth = vi.hoisted(() => ({ user: null }))
+const auth = vi.hoisted(() => ({ user: null, contacts: [], answer: null }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => auth.user }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => fallback }))
-vi.mock('@nextcloud/axios', () => ({ default: { post: async () => ({ data: { contacts: [] } }) } }))
+vi.mock('@nextcloud/axios', () => ({ default: { post: async () => { await auth.answer; return { data: { contacts: auth.contacts } } } } }))
 vi.mock('@nextcloud/vue', async () => {
     const { h } = await import('vue')
     return { NcAvatar: () => h('i'), NcButton: (props, { slots, attrs }) => h('button', { type: 'button', ...attrs }, Object.values(slots).map(slot => slot())) }
@@ -21,7 +21,7 @@ const show = async (props) => {
     events = []
     const state = shallowReactive({ people: PEOPLE, detectsSpeakers: true, selectedId: null, speakingId: null, ...props })
     root = document.body.appendChild(document.createElement('div'))
-    app = createApp({ render: () => h(PeoplePanel, { onRename: (...args) => events.push(args), ...state, onSelect: id => events.push(id), onMe: id => events.push(['me', id]) }) })
+    app = createApp({ render: () => h(PeoplePanel, { onRename: (...args) => events.push(args), ...state, onSelect: (id, options) => events.push(options ? [id, options] : id), onMe: id => events.push(['me', id]) }) })
     app.mount(root)
     await nextTick()
     return state
@@ -340,5 +340,160 @@ describe('another engine has taken over from the server', () => {
         await show({ ...lost, people: [PEOPLE[0]], selectedId: 'a' })
         expect(text()).toContain('Voices are not told apart now. Add everyone, and click whoever is speaking.')
         expect(text()).not.toContain('You do not have to do anything')
+    })
+})
+
+describe('nobody is added twice', () => {
+    const anna = { id: 'a', name: 'Anna Berger', color: '#000', assignedUser: { id: 'anna', displayName: 'Anna Berger' } }
+    const jonas = { id: 'b', name: 'Jonas Wolf', color: '#000', assignedUser: null }
+    const account = (uid, fullName) => ({ isUser: true, uid, fullName })
+    const settle = async () => { await new Promise(resolve => setTimeout(resolve)); await nextTick() }
+    const offered = () => [...root.querySelectorAll('.person-form li button > span:last-child')].map(span => span.textContent.trim())
+    const type = async (name) => { const input = root.querySelector('.person-form input'); input.value = name; input.dispatchEvent(new Event('input')); await nextTick() }
+    const enter = async () => { root.querySelector('.person-form').dispatchEvent(new Event('submit', { cancelable: true })); await settle() }
+    const says = () => root.querySelector('.person-form [role=status]').textContent
+    let added
+    const open = async (props = {}) => {
+        added = []
+        const state = await show({ people: [anna, jonas], detectsSpeakers: false, onAdd: (name, user) => added.push([name, user?.id ?? null]), ...props })
+        button('Add person').click()
+        await settle()
+        return state
+    }
+    beforeEach(() => { auth.contacts = [account('anna', 'Anna Berger'), account('ben', 'Ben Kaya'), { isUser: false, fullName: 'Jonas Wolf' }] })
+    afterEach(() => { auth.user = null; auth.contacts = []; auth.answer = null })
+
+    it('whoever is there is not offered: by their account, otherwise by their name, and the user neither', async () => {
+        auth.user = { uid: 'mia', displayName: 'Mia Ich' }
+        const state = await open()
+        expect(offered().map(name => name.split('  ')[0])).toEqual(['Mia Ich', 'Ben Kaya'].map(name => expect.stringContaining(name)))
+        state.people = [...state.people, { id: 'c', name: 'Mia Ich', color: '#000', assignedUser: { id: 'mia', displayName: 'Mia Ich' } }]
+        await nextTick()
+        expect(offered()).toEqual(['Ben Kaya'])
+        // Whoever was removed can be added again
+        state.people = [jonas]
+        await nextTick()
+        expect(offered()).toContain('Anna Berger')
+    })
+
+    it('also when the contacts come late', async () => {
+        let answer
+        auth.answer = new Promise(resolve => { answer = resolve })
+        await open()
+        expect(offered()).toEqual([])
+        answer()
+        await settle()
+        expect(offered()).toEqual(['Ben Kaya'])
+    })
+
+    it('says where somebody is whom one misses in the list', async () => {
+        await open()
+        expect(says()).toBe('')
+        await type('ber')
+        expect(says()).toBe('There already: Anna Berger')
+        await type('Ben')
+        expect(says()).toBe('')
+    })
+
+    it.each(['Jonas Wolf', '  jonas  wolf '])('a typed name chooses the one who is there, instead of a second one: “%s”', async (name) => {
+        await open()
+        await type(name)
+        expect(says()).toBe('There already: Jonas Wolf')
+        // Nobody could tell two people without an account apart
+        expect(button('Add somebody else with this name')).toBeUndefined()
+        await enter()
+        expect(added).toEqual([])
+        expect(events).toEqual([['b', { isClick: false }]])
+        expect(root.querySelector('.person-form')).toBeNull()
+    })
+
+    it('but takes nobody back who is chosen already, and chooses nobody where the server knows who speaks', async () => {
+        await open({ selectedId: 'b' })
+        await type('Jonas Wolf')
+        await enter()
+        expect(events).toEqual([])
+        app.unmount()
+        root.remove()
+        await open({ detectsSpeakers: true })
+        await type('Jonas Wolf')
+        await enter()
+        expect([events, added]).toEqual([[], []])
+    })
+
+    it('two people with the same name stay possible, and one sees which is which', async () => {
+        auth.contacts.push(account('anna.b', 'Anna Berger'))
+        const state = await open()
+        // The other account is offered as always
+        expect(offered()).toEqual(['Ben Kaya', 'Anna Berger'])
+        await type('Anna Berger')
+        button('Add somebody else with this name').click()
+        await settle()
+        expect(added).toEqual([['Anna Berger', null]])
+        expect(row('Anna Berger').textContent).not.toContain('(anna)')
+        state.people = [anna, { id: 'c', name: 'Anna Berger', color: '#000', assignedUser: null }, jonas]
+        await nextTick()
+        expect([...root.querySelectorAll('.person__name')].map(name => name.textContent)).toEqual(['Anna Berger (anna)', 'Anna Berger (without an account)', 'Jonas Wolf'])
+    })
+
+    it('naming a voice is something else: the server often takes one person for two, and the name joins them', async () => {
+        await show({ people: [anna, { id: 'c', name: 'Person 2', color: '#000', isNew: true }] })
+        button('New voice').click()
+        await settle()
+        expect(offered()[0]).toBe('Anna Berger')
+        expect(root.querySelector('.person-form__there')).toBeNull()
+    })
+
+    it('one voice twice under the same name is no other person', async () => {
+        await show({ people: [anna, { ...anna, id: 'c' }] })
+        expect(root.textContent).not.toContain('(anna)')
+    })
+})
+
+describe('somebody was added by mistake', () => {
+    const settle = async () => { for (let i = 0; i < 6; i++) await nextTick() }
+    const openForm = async (name) => { root.querySelector(`[aria-label="Change name of ${name}"]`).click(); await settle() }
+    const removeButton = () => root.querySelector('[data-remove]')
+
+    it('and can be removed in the form behind the pencil, whoever it is, not only the last one', async () => {
+        const removed = []
+        const state = await show({ onRemove: (id) => { removed.push(id); state.people = state.people.filter(person => person.id !== id) } })
+        // Nothing new in the rows: there people click while somebody speaks
+        expect(removeButton()).toBeNull()
+        await openForm('Anna Berger')
+        expect(removeButton().textContent).toContain('Remove from the list')
+        removeButton().click()
+        await settle()
+        expect(removed).toEqual(['a'])
+        expect(root.querySelector('.person-form')).toBeNull()
+        // Whoever has no mouse is at the next one
+        expect(document.activeElement.closest('li').textContent).toContain('Jonas Wolf')
+        await openForm('Jonas Wolf')
+        removeButton().click()
+        await settle()
+        expect(document.activeElement.textContent).toContain('Add person')
+    })
+
+    it.each([['text', 'Anna Berger stays in this list, because there is text already'], ['only', 'At least one person has to stay.']])('otherwise it says why not, in the same place: %s', async (why, words) => {
+        await show({ whyStays: () => why })
+        await openForm('Anna Berger')
+        expect(removeButton()).toBeNull()
+        expect(root.querySelector('.people__stays').textContent).toContain(words)
+    })
+
+    it('what stands there does not change while the form is open: it would move away from under the mouse', async () => {
+        let why = null
+        const state = await show({ whyStays: () => why })
+        await openForm('Anna Berger')
+        why = 'text'
+        state.speakingId = 'a'
+        await settle()
+        expect(removeButton()).toBeTruthy()
+    })
+
+    it('a voice without a name has been heard, so nothing about that stands there', async () => {
+        await show({ people: [{ id: 'c', name: 'Person 2', color: '#000', isNew: true }], whyStays: () => 'text' })
+        button('New voice').click()
+        await settle()
+        expect(root.querySelector('.people__stays, [data-remove]')).toBeNull()
     })
 })

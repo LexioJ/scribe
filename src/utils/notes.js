@@ -4,6 +4,7 @@
  * A note is { kind, text, person, at }. `at` is the beginning of the passage it
  * comes from, in seconds; a passage is { name, start, end, text }.
  */
+import { dropDays } from './days.js'
 import { dateTask, takeDeadline } from './deadline.js'
 import { splitDue, withoutDue } from './due.js'
 import { noteSections, parseAnswer, splitText } from './minutes.js'
@@ -34,7 +35,7 @@ const MIN_SHARE_SAID = 1 / 3
 const NO_DATE = /[.,;\s(]+((kein|ohne) (Datum|Termin)|no date)\b[^,;)]*\)?$/i
 
 /** What it is about. Many entries have the same date or the same week, and that is half of the words of a short one. */
-const withoutTime = (text) => dropWeeks(withoutDue(text))
+const withoutTime = (text) => dropWeeks(dropDays(withoutDue(text)))
 const wordsOf = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
 
 /** Words of the first text that are in the other one, too */
@@ -209,19 +210,21 @@ export function splitPerson(text, people) {
  * @param {string} answer
  * @param {Array} passages the AI has read
  * @param {string[]} others in the call, who may have a task without having said anything
- * @param {Date} today what "bis Mittwoch" and "nächste Woche" refer to
+ * @param {Date|null} today what "bis Mittwoch" and "nächste Woche" refer to; null if nobody knows, then the words stay as they are
  */
 export function readSuggestions(answer, passages, others = [], today = new Date()) {
     const sections = noteSections()
     const people = [...new Set([...passages.map(({ name }) => name), ...others])]
     return parseAnswer(answer, sections, people).flatMap((section, i) => [...section.matchAll(NOTE_WITH_TIME)].flatMap(([, found, hours, minutes, seconds]) => {
         const text = withDigits(found.replace(NO_DATE, ''))
+        // "(00:00:14 - 00:00:19)": models copy the time as it stands in the request, and "-" is no suggestion
+        if (!/\p{L}/u.test(text)) return []
         const at = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)
         const { kind } = sections[i]
         const isTask = kind === 'task'
         const { person, text: words } = isTask ? splitPerson(text, people) : { person: '', text }
         const place = findPlace(words, at, passages)
-        return place ? [{ kind, text: nameWeeks(isTask ? dateTask(words, today) : words, today), person: person && whoDoesIt(person, words, place, passages, people), at: place.start }] : []
+        return place ? [{ kind, text: nameWeeks(isTask && today ? dateTask(words, today) : words, today), person: person && whoDoesIt(person, words, place, passages, people), at: place.start }] : []
     }))
 }
 
@@ -266,8 +269,11 @@ function findPlace(text, at, passages) {
     const named = passages.findIndex(({ start }) => start === at)
     // The AI sometimes names the passage next to the right one …
     if (named >= 0) return findBest([named, named - 1, named + 1].map(i => passages[i]).filter(Boolean)).passage
-    // … and small models now and then just some time in between. Then only the words can tell.
-    const { passage, most } = findBest(passages)
+    // … or its end, and small models now and then just some time in between. Then only the words can tell. Where as many of them stand
+    // near that time it is there: what was decided in the end stands earlier as well, with another day.
+    const inside = passages.findIndex(({ start, end }) => start < at && at <= end)
+    const near = inside < 0 ? [] : [inside, inside - 1, inside + 1].map(i => passages[i]).filter(Boolean)
+    const { passage, most } = findBest([...near, ...passages])
     return most >= MIN_SAID && most >= countTopics(text, text) * MIN_SHARE_SAID ? passage : undefined
 }
 
@@ -357,7 +363,7 @@ export function isWrittenDown({ kind, text, person = '', at }, notes) {
 }
 
 /** A key point that says hardly more than another note, whatever kind that one has. For decisions and tasks the kind is worth something. */
-function isToldBy(note, suggestion) {
+export function isToldBy(note, suggestion) {
     if (suggestion.kind !== 'point' || !isNear(note, suggestion)) return false
     const topics = topicsOf(suggestion)
     const known = countKin(topics, topicsOf(note))
@@ -373,7 +379,7 @@ function isToldBy(note, suggestion) {
  */
 function isRepeated(note, task, today) {
     if (!isNear(note, task)) return false
-    const { text, due } = takeDeadline(note.text, today)
+    const { text, due } = takeDeadline(note.text, today ?? new Date())
     const names = [...wordsOf(task.person)].filter(word => /^\p{L}{3,}$/u.test(word))
     const isNamed = names.some(name => wordsOf(text).has(name))
     if (!isNamed && (!due || due !== splitDue(task.text).due)) return false
@@ -406,7 +412,7 @@ function isAskedAndAnswered(a, b) {
  *   the same thing in other words is not suggested either
  * @param {{from: number, to: number}} options.range what the AI has read
  * @param {Array} options.passages the AI has read
- * @param {Date} options.today what "bis Mittwoch" refers to
+ * @param {Date|null} options.today what "bis Mittwoch" refers to; null if nobody knows
  * @returns {Array} with an `id` for each
  */
 export function updateSuggestions({ suggestions, found, handled, written = [], range, passages = [], today = new Date() }) {

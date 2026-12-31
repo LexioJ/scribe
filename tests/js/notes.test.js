@@ -11,6 +11,21 @@ const MONDAY = new Date(2026, 11, 14)
 const note = (kind, text, at, person = '') => ({ kind, text, person, at })
 const withoutIds = (list) => list.map(({ id, ...suggestion }) => suggestion)
 
+it('a suggestion whose time lies within a passage, or at its end, leads there if its words stand elsewhere as well', () => {
+    const passages = [
+        { name: 'Anna', start: 0, end: 14, text: 'Wir haben heute den Tag der offenen Tür und den Umbau im Lesesaal.' },
+        { name: 'Anna', start: 75, end: 82, text: 'Der Tag der offenen Tür findet am 17. April statt.' },
+        { name: 'Jonas', start: 186, end: 198, text: 'Das Angebot für den Umbau ist da, es sind 48.000 Euro.' },
+        { name: 'Anna', start: 199, end: 205, text: 'Kann man da etwas einsparen?' },
+        { name: 'Anna', start: 448, end: 456, text: 'Der Tag der offenen Tür findet am 24. April statt.' },
+    ]
+    const placeOf = line => readSuggestions(`### 1 x\n${line}`, passages)[0]?.at
+    expect(placeOf('Der Tag der offenen Tür findet im April statt [00:07:34].')).toBe(448)
+    expect(placeOf('Umbau im Lesesaal: Angebot [00:03:18]')).toBe(186)
+    // Where clearly more of it was said counts more than the time
+    expect(placeOf('Das Angebot für den Umbau sind 48.000 Euro [00:00:10]')).toBe(186)
+})
+
 describe('the same note', () => {
     const task = note('task', 'zwei Angebote von Lieferanten einholen, bis Mittwoch', 740, 'Miriam Kaya')
 
@@ -51,6 +66,14 @@ describe('the answer of the AI', () => {
             note('task', 'Abstimmung mit der Personalabteilung (by Fri, Dec 18, 2026)', 712, 'Jonas Wolf'),
             note('task', 'Hinweis: Raum buchen', 740),
         ])
+    })
+
+    it('is no sign that stands between two times: small models write the place as in the text they were given, from when to when', () => {
+        const read = (lines) => readSuggestions(`### 1 Beschlüsse\n${lines}`, PASSAGES, [], MONDAY)
+        expect(read('Start ist am 1. März (00:01:40 - 00:01:49)\n(00:11:52 - 00:12:01)')).toEqual([note('decision', 'Start ist am 1. März', 100)])
+        expect(read('- [00:01:40] – [00:01:49]: Start ist am 1. März [00:01:40]').map(({ text }) => text).filter(text => !/\p{L}/u.test(text))).toEqual([])
+        // Several of them in one line stay
+        expect(read('Start ist am 1. März (00:01:40). Zwei Angebote einholen (00:12:20)')).toHaveLength(2)
     })
 
     it('knows the person and the date also with the narrow spaces some models write', () => {

@@ -5,10 +5,14 @@ import { createOwnNotes, createSharedNotes, EMPTY, NoAnswer } from '../talk/shar
 import { createWhoWrites } from '../talk/whoWrites.js'
 import { error, warn } from '../utils/logger.js'
 import { buildNotesPrompt } from '../utils/minutes.js'
+import { readFound } from '../utils/lookThrough.js'
 import { certainLanguage } from '../utils/textLanguage.js'
+import { listBlocks } from '../utils/transcriptDocument.js'
 import { cutPassages, findInChat, findLost, fitEntry, fitGroup, hasSameWords, isPosted, isWrittenDown, newId, pairUp, readSuggestions, renameIn, similarity, updateSuggestions, windowFrom } from '../utils/notes.js'
 import { addNote, changeNote, listPassages, readNotes, removeNote } from '../utils/notesDocument.js'
 import { findMeant, latestSentence, listRecent, withoutHint } from '../utils/proposal.js'
+import { holdNotes } from '../utils/fewNotes.js'
+import { dayOfTranscript } from '../utils/recordingDay.js'
 
 /** The AI is asked again after this time at the earliest … */
 const PAUSE_MS = 5 * 60_000
@@ -44,6 +48,9 @@ function save(storage, key, value) {
         // see load()
     }
 }
+
+/** The first blocks are enough: the title, and the line below it with the day */
+const readDay = ({ state }) => state.doc.firstChild ? dayOfTranscript(listBlocks(state.doc).slice(0, 3).map(({ text }) => text).join('\n')) : null
 
 const isSame = (a, b) => similarity(a, b) === 2
 const lengthOf = (passages) => passages.reduce((sum, { text }) => sum + text.length, 0)
@@ -109,7 +116,18 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     const notes = shallowRef([])
     const suggested = shallowRef([])
     /** Without what somebody has just written into the document */
-    const suggestions = computed(() => suggested.value.filter(suggestion => !notes.value.some(note => isSame(note, suggestion))))
+    const untouched = computed(() => suggested.value.filter(suggestion => !notes.value.some(note => isSame(note, suggestion))))
+    /** IDs of the notes that were held back, see holdNotes(), and that this user wanted to see */
+    const opened = shallowRef(new Set())
+    const isInSight = ({ id, isHeld }) => !isHeld || opened.value.has(id)
+    const suggestions = computed(() => untouched.value.filter(isInSight))
+    const heldCount = computed(() => untouched.value.length - suggestions.value.length)
+    /** @returns {string[]} their IDs. Only here: the list of the others does not grow without a click of theirs. */
+    function showHeld() {
+        const ids = untouched.value.filter(note => !isInSight(note)).map(({ id }) => id)
+        opened.value = new Set([...opened.value, ...ids])
+        return ids
+    }
     /** What went into the chat, see fitEntry() */
     const sent = shallowRef([])
     const inChat = computed(() => findInChat(notes.value, sent.value))
@@ -149,6 +167,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     let controller = null
     let asking = Promise.resolve(false)
     const spoken = shallowRef(null) // what was said, for the time after the end: then the document is closed. null: nobody has read it
+    let spokenOn = null // the day it was said; null if the document does not tell
     let size = 0 // of the document
     /** Voices that have got a name since the document was opened: { from, to, before }, with the suggestions by ID as they were */
     let renames = []
@@ -181,6 +200,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         answeredUntil = stored?.answeredUntil ?? 0
         hasRest.value = stored?.hasRest ?? false
         spoken.value = null
+        spokenOn = null
         answeredAt.value = stored?.answeredAt ? new Date(stored.answeredAt) : null
         aiState.value = !isHelping && load(localStorage, aiKey) && !isEncrypted ? 'waiting' : 'off'
         ownHandled = []
@@ -293,6 +313,8 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
             if (aiState.value === 'working') aiState.value = 'waiting'
             return true
         }
+        // "By Wednesday" counts from the day it was said. Somebody may read an old transcript, or the rest after midnight.
+        const day = isOpen ? inDocument(readDay) ?? new Date() : spokenOn
         const own = controller = new AbortController()
         askedAt = Date.now()
         readLength = lengthOf(all)
@@ -300,7 +322,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         try {
             const answer = await runTask(buildNotesPrompt(text, certainLanguage(all.map(passage => passage.text).join('\n'))), { signal: own.signal })
             if (own.signal.aborted) return false
-            await store.change(takeAnswer(readSuggestions(answer, passages, listNames()), passages))
+            await store.change(takeAnswer(readSuggestions(answer, passages, listNames(), day), passages, day))
             if (own.signal.aborted) return false
             isBehind = next !== null
             since = next ?? since
@@ -324,15 +346,46 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
      * During the call a newer answer replaces what nobody has touched. After the end people go through
      * the suggestions: nothing disappears any more, and only what was said since the last answer is new.
      */
-    function takeAnswer(found, passages) {
+    function takeAnswer(found, passages, day) {
         // Somebody may have gone on speaking in the last passage it has read. Then it ends later now.
         const isNew = ({ at }) => passages.some(({ start, end }) => start === at && end > answeredUntil)
         const added = (isOpen ? found : found.filter(isNew)).map(note => renamed({ ...note, id: newId() }))
         const range = isOpen ? { from: passages[0].start, to: passages.at(-1).end } : { from: Infinity, to: -Infinity }
         return state => ({
             ...state,
-            suggestions: updateSuggestions({ suggestions: state.suggestions, found: added, ...settledIn([...ownHandled, ...state.handled]), range, passages }),
+            suggestions: update(state, { found: added, range, passages, today: day }),
         })
+    }
+
+    function update({ suggestions: before, handled: groups }, options) {
+        const settled = settledIn([...ownHandled, ...groups])
+        return holdNotes(before, updateSuggestions({ suggestions: before, ...settled, ...options }), [...settled.handled, ...settled.written])
+    }
+
+    /**
+     * After the end: what the AI has found in the whole transcript, see useLookThrough(). Everything that is there stays, and what
+     * was accepted, changed or dismissed does not come back.
+     *
+     * @param {object} read see readFound()
+     * @param {string[]} read.replaced IDs of suggestions from a try before that had no answer about some parts. What nobody has
+     *   touched of them gives way, otherwise both versions of what was changed later stand there.
+     * @returns {Promise<{count: number, ids: string[]}>} how many of the suggestions are new, and the IDs of all that were found
+     */
+    async function addFound({ replaced = [], ...read }) {
+        const passages = spoken.value ?? []
+        const found = readFound(read, passages, listNames(), spokenOn).map(note => renamed({ ...note, id: newId() }))
+        const before = suggested.value.filter(isInSight).map(({ id }) => id)
+        await store.change((state) => {
+            const [older, kept] = [true, false].map(is => state.suggestions.filter(({ id }) => replaced.includes(id) === is))
+            const now = updateSuggestions({ suggestions: kept, found, ...settledIn([...ownHandled, ...state.handled]), range: { from: Infinity, to: -Infinity }, passages, today: spokenOn })
+            // The same one stays the same element of the page: somebody may be about to accept it
+            const ids = new Map(pairUp(older, now.filter(note => !kept.includes(note))).map(([{ id }, note]) => [note, id]))
+            // It has chosen the most important ones of the whole text, so none of them is held back
+            const chosen = new Set(pairUp(found, now.filter(({ isHeld }) => isHeld)).map(([, note]) => note))
+            return { ...state, suggestions: now.map(({ isHeld, ...note }, i) => ({ ...note, id: ids.get(now[i]) ?? note.id, ...(isHeld && !chosen.has(now[i]) && { isHeld }) })) }
+        })
+        const added = suggestions.value.filter(({ id }) => !before.includes(id) || replaced.includes(id)).map(({ id }) => id)
+        return { count: added.filter(id => !before.includes(id)).length, ids: added }
     }
 
     /**
@@ -354,7 +407,9 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     /** Keep what was said as long as the document is open */
     function hear() {
         const passages = inDocument(listPassages)
-        if (passages) spoken.value = cut(passages)
+        if (!passages) return
+        spoken.value = cut(passages)
+        spokenOn = inDocument(readDay)
     }
 
     function stopAsking() {
@@ -678,7 +733,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     }
 
     return {
-        notes, lost, suggestions, unsent, hasAi, aiState, answeredAt, hasFailed, isWaiting, isRunning, hasRest, isLate,
+        notes, lost, suggestions, heldCount, showHeld, unsent, hasAi, aiState, answeredAt, hasFailed, isWaiting, isRunning, hasRest, isLate,
         open,
         tick,
         /** After the end others may go on editing */
@@ -754,6 +809,9 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
             if (sharedId !== null) store.change(state => ({ ...state, handled: settle(state.handled, note) })).catch(err => warn('Others may not see the new note at once', err))
         }),
         rename,
+        addFound,
+        /** … and what it is asked about; nothing as long as nobody has read the document */
+        listSpoken: () => isOpen ? [] : spoken.value ?? [],
         change: guarded(change),
         remove: guarded(remove),
         bringBack: guarded(bringBack),

@@ -87,6 +87,20 @@ describe('the next window only begins behind what was held back, real times', ()
     })
 })
 
+describe('a sign that Whisper cuts off', () => {
+    it.each([
+        ['written with its number', [['um', 9, 9.3], ['15%', 9.4, 10.4]], [['%', 9.9, 10.9], ['mehr', 11.2, 11.6]], 'um 15% mehr'],
+        ['written alone', [['15', 9.4, 9.9], ['%', 9.9, 10.4]], [['%', 10.3, 10.8], ['mehr', 11.2, 11.6]], '15 % mehr'],
+        ['the second time with its number', [['15', 9.4, 9.9], ['%', 9.9, 10.4]], [['15%', 9.5, 10.8], ['mehr', 11.2, 11.6]], '15 % mehr'],
+        ['held back, and the next window has only the sign', [['um', 9.4, 9.9], ['15%', 11, 11.7]], [['%', 11.3, 11.8], ['mehr', 12.2, 12.6]], 'um 15% mehr'],
+        ['another number is no repetition', [['um', 9, 9.3], ['15%', 9.4, 10.4]], [['oder', 10.6, 10.9], ['20%', 11, 11.9]], 'um 15% oder 20%'],
+    ])('%s', (_, first, second, expected) => {
+        const joint = createJoint()
+        const all = [joint.add(hear(first, 0), FIRST), joint.add(hear(second, 7), SECOND)].map(textOf)
+        expect(all.filter(Boolean).join(' ')).toBe(expected)
+    })
+})
+
 describe('the beginning of a window', () => {
     it('has the small word the one before has not heard', () => {
         const joint = createJoint()
@@ -171,5 +185,38 @@ describe('random talks, heard with times that jitter', () => {
     })
     it('a word that was cut off is guessed nowhere, as long as the next window hears it', () => {
         for (let seed = 1; seed <= 150; seed++) expect(run(seed).text).not.toContain('wrong')
+    })
+})
+
+describe('a window without times for its words', () => {
+    const lost = (text) => text.split(' ').map(word => chunk(word, 23.98, 23.98))
+    const timed = (text, from, each = 0.4) => text.split(' ').map((word, i) => [word, from + i * each, from + (i + 1) * each])
+
+    it('does not repeat what the one before has heard in other words', () => {
+        const joint = createJoint()
+        const first = textOf(joint.add(hear(timed('Ja, ja, aber wir haben heute auch ein Gisofr.', 8), 0), FIRST))
+        const second = textOf(joint.add(lost('aber wir haben heute ein Liss vor. Gut, dann zuerst die Einnahmen, bitte. Wir sind 86 Mitglieder.'), SECOND))
+        // Nobody knows whether "Liss vor" was heard before: rather two words too many than one lost
+        expect(`${first} ${second}`).toBe('Ja, ja, aber wir haben heute auch ein Gisofr. Liss vor. Gut, dann zuerst die Einnahmen, bitte. Wir sind 86 Mitglieder.')
+    })
+    it('… also if another sentence stands in between, and the next one does not repeat it either', () => {
+        const joint = createJoint()
+        const first = textOf(joint.add(hear(timed('Dann sind das 7.980 Euro im Jahr. Und was kommt von der Gemeinde?', 6), 0), FIRST))
+        const second = textOf(joint.add(lost('Euro in Jahr. Und was kommt von der Gemeinde? Voriges Jahr waren es 1.800 Euro. Und heuer kommt gar nichts'), { ...SECOND, goesOn: true }))
+        expect(`${first} ${second}`).toBe('Dann sind das 7.980 Euro im Jahr. Und was kommt von der Gemeinde? Voriges Jahr waren es 1.800 Euro. Und heuer kommt gar nichts')
+        const third = textOf(joint.add(hear(timed('waren es 1.800 Euro. Und heute kommt gar nichts mehr. Das ist sehr schade.', 14.2), 14), { start: 14, end: 26, stitchFrom: 19 }))
+        expect(third).toBe('mehr. Das ist sehr schade.')
+    })
+    it('keeps everything if nothing is the same: rather twice than lost', () => {
+        const joint = createJoint()
+        joint.add(hear(timed('Wir fangen um sieben an.', 9), 0), FIRST)
+        const text = 'Und der Schlüssel liegt bei der Nachbarin, sie ist den ganzen Tag da.'
+        expect(textOf(joint.add(lost(text), SECOND))).toBe(text)
+    })
+    it('what somebody says twice much later stays', () => {
+        const joint = createJoint()
+        joint.add(hear(timed('Das machen wir so.', 9), 0), FIRST)
+        const text = 'Die Farbe ist grün und das Tor ist blau, sagt Peter. Das machen wir so.'
+        expect(textOf(joint.add(lost(text), SECOND))).toBe(text)
     })
 })

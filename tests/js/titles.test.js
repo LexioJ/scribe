@@ -20,7 +20,7 @@ describe('the title of a new recording', () => {
         expect(defaultTitles('meeting', at(hour, minute))).toEqual([`Meeting, 29. Dez. 2026, ${rounded}`, `Meeting, 29. Dez. 2026, ${exact}`])
     })
     it('for whatever it is', () => {
-        expect(['meeting', 'dictation', 'captions'].map(purpose => defaultTitles(purpose, at(9, 9))[0])).toEqual(['Meeting', 'Dictation', 'Conversation'].map(name => `${name}, 29. Dez. 2026, 9.00`))
+        expect(['meeting', 'dictation', 'captions'].map(purpose => defaultTitles(purpose, at(9, 9))[0])).toEqual(['Meeting', 'Dictation', 'Lecture'].map(name => `${name}, 29. Dez. 2026, 9.00`))
     })
     it.each([['en', 9, 'Meeting, Dec 29, 2026, 9.00 AM'], ['en', 13, 'Meeting, Dec 29, 2026, 1.00 PM'], ['en', 0, 'Meeting, Dec 29, 2026, 12.00 AM'], ['en', 12, 'Meeting, Dec 29, 2026, 12.00 PM'], ['ko', 13, 'Meeting, 2026년 12월 29일, 오후 1.00']])('%s, at %i', (language, hour, expected) => {
         document.documentElement.lang = language

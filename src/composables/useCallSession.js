@@ -2,6 +2,7 @@ import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import axios from '@nextcloud/axios'
 import { translate as t } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
+import { createAgendaKeeper } from '../talk/agendaKeeper.js'
 import { createAnnouncement, NOBODY } from '../talk/announcement.js'
 import { nameCall } from '../talk/callName.js'
 import { awaitCaptions } from '../talk/captionReturn.js'
@@ -18,10 +19,11 @@ import { error, warn } from '../utils/logger.js'
 import { withoutFirstMarks } from '../utils/sections.js'
 import { limited } from '../utils/limited.js'
 import { storeDocument } from '../utils/storeDocument.js'
+import { readAgenda, readAgendaTitle } from '../utils/agendaDocument.js'
 import { tellError } from '../utils/tell.js'
 import { formatTimestamp } from '../utils/transcriptDocument.js'
 import { watchWait } from '../utils/lateStart.js'
-import { createCorrection } from '../utils/words.js'
+import { followWords } from '../utils/words.js'
 import { useAudioCapture } from './useAudioCapture.js'
 import { useLiveNotes } from './useLiveNotes.js'
 import { useLookAgain } from './useLookAgain.js'
@@ -81,9 +83,9 @@ class Abandoned extends Error {}
  * @param {{uid: string, displayName: string}} options.user
  * @param {ReturnType<import('./useTranscriptFiles.js').useTranscriptFiles>} options.files
  * @param {string} options.wsUrl of the WhisperLiveKit server, if there is one
- * @param {Array<{word: string, heard: string[]}>} options.words right spellings
+ * @param {() => Array<{word: string, heard: string[]}>} options.getWords right spellings, may be a newer list later on
  */
-export function useCallSession({ user, files, wsUrl = '', words = [], createSource = createDefaultSource }) {
+export function useCallSession({ user, files, wsUrl = '', getWords = () => [], createSource = createDefaultSource }) {
     const state = ref('idle')
     const problem = ref(null)
     /** What people wait for before it begins: 'language-pack' or null */
@@ -95,6 +97,8 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     const seconds = ref(0)
     const beganAt = ref(null) // for others to read, in milliseconds
     const live = shallowRef(null) // { text, person }
+    const agenda = shallowRef(null) // as it stands in the document, see readAgenda()
+    const agendaTitle = ref(null) // … and the word above it
     const audience = ref(NOBODY) // who works on the notes as well
     const hasAudienceFailed = ref(false)
     const isHelping = ref(false) // somebody else writes down the call
@@ -107,7 +111,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     const editor = useTextEditor()
     const capture = useAudioCapture()
     const people = useSpeakers()
-    const correct = createCorrection(words)
+    const correct = followWords(getWords)
     const notes = useLiveNotes({
         inDocument: editor.inDocument,
         listNames: () => call.listPeople().map(({ name }) => name),
@@ -127,6 +131,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
 
     let call = null
     let announcement = null // tells others about this transcript
+    let agendaKeeper = null // only for whoever writes down the call
     let source = null
     let sources = [] // providers, best first
     let waiting = [] // those not tried yet
@@ -264,6 +269,7 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
             file.value = document
             notes.open(document.fileId, { isEncrypted: isEncrypted() })
             saveRecord({ userId: user.uid, room, file: document, startedAt, language })
+            agendaKeeper = createAgendaKeeper({ token: room.token, fileId: document.fileId, inDocument: editor.inDocument, elapsed: now, isActive: () => call.isActive() })
             announcement = createAnnouncement({ token: room.token, fileId: document.fileId, elapsed: now, onAlive: meet })
             setAudience(wanted)
         } catch (err) {
@@ -516,7 +522,9 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
             return
         }
         notes.tick()
+        lookAtAgenda()
         if (isHelping.value) return
+        agendaKeeper.tick(editor.isUntouched)
         const isTalking = speaking.isAnyoneTalking(now())
         if (isTalking) delays.wait()
         notes.setLate(delays.isLate())
@@ -526,6 +534,13 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         // Whisper in the browser takes longer than that, and nothing comes after it
         const isPatient = source && provider.value === Provider.TRANSFORMERS
         if (!isPatient) stall?.tick(isTalking)
+    }
+
+    /** Others may change it as well, and whoever helps only knows it from the document */
+    function lookAtAgenda() {
+        const found = editor.inDocument(readAgenda) ?? null
+        if (found) agendaTitle.value = editor.inDocument(readAgendaTitle) || null
+        if (JSON.stringify(found) !== JSON.stringify(agenda.value)) agenda.value = found
     }
 
     function write({ session, text, start: from, end }) {
@@ -649,7 +664,9 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         await Promise.race([inviting, sleep(PATIENCE_MS)])
         letGo()
         notes.close({ readsRest: !isHelping.value, isLeaving: isAway })
-        const isEmpty = !isHelping.value && !isContinued && editor.isUntouched()
+        // An agenda alone is no transcript
+        const isEmpty = !isHelping.value && !isContinued && (editor.isUntouched() || agendaKeeper.isAlone())
+        if (!isEmpty && !isHelping.value) agendaKeeper.finish(editor.isUntouched)
         if (isEmpty) {
             editor.destroyEditor()
             forgetRecord()
@@ -871,6 +888,9 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
         problem.value = null
         file.value = null
         provider.value = null
+        agenda.value = null
+        agendaTitle.value = null
+        agendaKeeper = null
         switchedFrom.value = null
         isSilent.value = false
         isHelping.value = false
@@ -898,12 +918,14 @@ export function useCallSession({ user, files, wsUrl = '', words = [], createSour
     })
 
     return {
-        notes, state, problem, step, file, provider, switchedFrom, isSilent, isBusy, time, live,
+        notes, state, problem, step, file, provider, switchedFrom, isSilent, isBusy, time, live, agenda, agendaTitle,
         audience, hasAudienceFailed, setAudience, isHelping, hasSaveFailed, seconds, startedAt: beganAt,
         start, join, stop, useOther, startNow: () => startNow(), restore, amend, accept, readRest, handOver,
         saveAgain: () => saveAgain(),
         /** While something is not stored: all of it, to copy */
         getText: editor.getContent,
+        getSections: editor.getSections,
+        getSectionElement: editor.getSectionElement,
         /** After the end: see what others have changed since then */
         reread: () => reopen(),
     }

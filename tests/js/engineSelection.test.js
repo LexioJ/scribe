@@ -10,7 +10,7 @@ vi.mock('../../src/utils/webSpeech.js', () => ({
     installWebSpeechLanguage: vi.fn((language, timeoutMs) => Promise.race([env.install(), new Promise(resolve => setTimeout(() => resolve(false), timeoutMs))])),
     mapToBcp47: (lang) => lang,
 }))
-vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => env.model }))
+vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => typeof env.model === 'function' ? env.model() : env.model }))
 const fake = (name) => {
     const connectionState = ref('disconnected')
     const engine = {
@@ -38,12 +38,22 @@ vi.mock('../../src/composables/engines/WebSpeechAdapter.js', () => ({ useWebSpee
 
 import { useTranscriptionEngine } from '../../src/composables/useTranscriptionEngine.js'
 import { Cancelled } from '../../src/utils/engineProblem.js'
-import { forgetPacks, pack } from '../../src/utils/languagePack.js'
+import { forgetPacks, pack, prepareRecognizer } from '../../src/utils/languagePack.js'
 import { showError, showInfo } from '@nextcloud/dialogs'
 import { checkWebSpeechAvailability, installWebSpeechLanguage } from '../../src/utils/webSpeech.js'
 
+/** Chrome loads its pack without a question */
+const beChrome = () => Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { brands: [{ brand: 'Google Chrome', version: '159' }] } })
+const beFirefox = () => {
+    delete navigator.userAgentData
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0')
+}
+const beBrave = () => Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { brands: [{ brand: 'Brave', version: '159' }, { brand: 'Chromium', version: '159' }] } })
+afterEach(() => { delete navigator.userAgentData })
+
 beforeEach(() => {
     forgetPacks()
+    beChrome()
     env.speech = env.others = 'unavailable'
     env.model = 'ready'
     env.install = async () => { env.speech = 'available'; return true }
@@ -479,66 +489,194 @@ describe('which one is used, or why there is none', () => {
         })
     })
 
-    describe('something else begins while Firefox is still loading', () => {
-        const LATER = /^If you have allowed it, Firefox is still loading its own speech recognition/
-        const news = () => showInfo.mock.calls.map(([message]) => message).filter(message => LATER.test(message))
-        const start = async (values) => {
+    describe('a browser that asks before it loads its pack', () => {
+        const ASKS = /^Your browser may ask whether it may load its own speech recognition/
+        const HERE = 'The speech recognition of your browser is there now. The text appears while you speak.'
+        const news = () => showInfo.mock.calls.map(([message]) => message).filter(message => ASKS.test(message) || message === HERE)
+        /** @returns {[string, number, string[]]} which one, or why none; after how many seconds; and what people were told */
+        const start = async (values = {}, longest = 60_000) => {
             Object.assign(env, { speech: 'downloadable', install: NEVER, state: { provider: null, language: 'de' } }, values)
+            showInfo.mockClear()
             const engine = useTranscriptionEngine()
-            const connecting = engine.connect({}).then(() => engine.activeProvider.value, err => err.problem)
-            await vi.advanceTimersByTimeAsync(60_000)
+            const steps = []
+            const stop = watch(engine.connectStep, (step) => { steps.push(step); if (step === 'confirm') queueMicrotask(engine.startNow) }, { flush: 'sync' })
+            const begun = Date.now()
+            const connecting = engine.connect({}).then(() => engine.activeProvider.value, err => err.problem).then(is => [is, Math.round((Date.now() - begun) / 1000), news()])
+            await vi.advanceTimersByTimeAsync(longest)
+            stop()
+            start.steps = steps
+            engine.disconnect()
             return connecting
         }
-        beforeEach(() => {
-            vi.useFakeTimers()
-            vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0')
-        })
+        beforeEach(() => { vi.useFakeTimers() })
         afterEach(() => vi.restoreAllMocks())
-        it('says once that a later recording uses the better one', async () => {
-            const engine = useTranscriptionEngine()
-            const stop = watch(engine.connectStep, step => { if (step === 'confirm') queueMicrotask(engine.startNow) }, { flush: 'sync' })
-            Object.assign(env, { speech: 'downloadable', install: NEVER, state: { provider: null, language: 'de' } })
-            const connecting = engine.connect({})
-            await vi.advanceTimersByTimeAsync(19_000)
-            expect(news()).toEqual([])
-            await vi.advanceTimersByTimeAsync(10_000)
-            await connecting
-            stop()
-            expect([engine.activeProvider.value, news()]).toEqual(['transformers', [expect.stringMatching(/new recordings use it\. This speech recognition is often better than Whisper\.$/)]])
+
+        describe.each([['Firefox', beFirefox], ['Brave', beBrave]])('%s', (name, be) => {
+            beforeEach(be)
+            it('nobody waits for the answer: the recording begins at once with what is ready, and one message says why the text is late', async () => {
+                expect(await start()).toEqual(['transformers', 0, [expect.stringMatching(/the text comes a few seconds later.*If you allow it/)]])
+                expect(start.steps.filter(step => step.startsWith('language-pack'))).toEqual([])
+                expect(installWebSpeechLanguage).toHaveBeenCalledOnce()
+                expect(news().join()).not.toContain('Whisper')
+                // Three sentences, while Firefox asks two questions: after 7 s nobody has read them
+                expect(showInfo.mock.lastCall[1]).toEqual({ timeout: 20_000 })
+            })
+            it('asks in the same click, before anything else is waited for', async () => {
+                Object.assign(env, { speech: 'downloadable', install: NEVER, state: { provider: null, language: 'de' }, loading: { transformers: NEVER() } })
+                useTranscriptionEngine().connect({}).catch(() => {})
+                await vi.advanceTimersByTimeAsync(0)
+                expect(installWebSpeechLanguage).toHaveBeenCalledOnce()
+            })
+            it('with a server the text is not late', async () => {
+                const [, , [message]] = await start({ model: 'missing', state: { provider: null, language: 'de', wsUrl: 'wss://whisper.example.org/asr' } })
+                expect(message).toMatch(/This recording does not wait for it\. If you allow it, later recordings use it\.$/)
+            })
+            it('is not asked again for a day if nobody has answered', async () => {
+                await start()
+                forgetPacks() // the page was loaded anew
+                await vi.advanceTimersByTimeAsync(20 * 3600_000)
+                expect(await start()).toEqual(['transformers', 0, []])
+                expect(installWebSpeechLanguage).toHaveBeenCalledOnce()
+                await vi.advanceTimersByTimeAsync(5 * 3600_000)
+                await start()
+                expect(installWebSpeechLanguage).toHaveBeenCalledTimes(2)
+            })
+            it('after a “no” not for a week, and nobody is told what they have just answered', async () => {
+                expect(await start({ install: async () => false })).toEqual(['transformers', 0, []])
+                forgetPacks()
+                await vi.advanceTimersByTimeAsync(6 * 24 * 3600_000)
+                await start()
+                expect(installWebSpeechLanguage).toHaveBeenCalledOnce()
+                await vi.advanceTimersByTimeAsync(2 * 24 * 3600_000)
+                await start()
+                expect(installWebSpeechLanguage).toHaveBeenCalledTimes(2)
+            })
+            describe('only a person says no', () => {
+                const online = is => vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(is)
+                const asksAgain = async () => {
+                    forgetPacks()
+                    installWebSpeechLanguage.mockClear()
+                    online(true)
+                    expect((await start())[0]).toBe('transformers')
+                    return installWebSpeechLanguage.mock.calls.length === 1
+                }
+                it('the click was too old, so the browser has refused and asked nobody: the next recording asks', async () => {
+                    expect(await start({ install: async () => null })).toEqual(['transformers', 0, []])
+                    expect(await asksAgain()).toBe(true)
+                })
+                it('… also if that comes later than the other recognizer', async () => {
+                    await start({ install: () => new Promise(resolve => setTimeout(() => resolve(null), 5000)) })
+                    expect(await asksAgain()).toBe(true)
+                })
+                it('asked beside a recording, without a click', async () => {
+                    Object.assign(env, { speech: 'downloadable', install: async () => null })
+                    expect(await prepareRecognizer('de', { canWait: false, hasOther: true })).toBe('pack-late')
+                    await vi.advanceTimersByTimeAsync(5000)
+                    expect(await asksAgain()).toBe(true)
+                })
+                it('somebody has said yes, and the connection breaks after four minutes', async () => {
+                    const install = () => new Promise(resolve => setTimeout(() => { online(false); resolve(false) }, 4 * 60_000))
+                    await start({ install }, 5 * 60_000)
+                    expect(await asksAgain()).toBe(true)
+                })
+                it('a real no still counts', async () => {
+                    online(true)
+                    await start({ install: () => new Promise(resolve => setTimeout(() => resolve(false), 3000)) })
+                    expect(await asksAgain()).toBe(false)
+                })
+            })
+            it('the message goes as soon as somebody has said no', async () => {
+                const hideToast = vi.fn()
+                showInfo.mockReturnValue({ hideToast })
+                await start({ install: () => new Promise(resolve => setTimeout(() => resolve(false), 3000)) }, 2900)
+                expect(news()).toHaveLength(1)
+                expect(hideToast).not.toHaveBeenCalled()
+                await vi.advanceTimersByTimeAsync(200)
+                expect(hideToast).toHaveBeenCalledOnce()
+                showInfo.mockReset()
+            })
+            it('… but it is, if there is nothing else', async () => {
+                await start({ install: async () => false })
+                forgetPacks()
+                expect((await start({ model: 'missing', install: async () => false }))[0]).toBe('no-pack')
+                expect(installWebSpeechLanguage).toHaveBeenCalledTimes(2)
+            })
+            it('the first recording with the pack says so, and only that one', async () => {
+                await start()
+                expect(await start({ speech: 'available' })).toEqual(['webspeech', 0, [HERE]])
+                expect(await start({ speech: 'available' })).toEqual(['webspeech', 0, []])
+            })
+            it('without anything else it waits as patiently as Chrome, for half an hour', async () => {
+                let answer
+                const install = () => new Promise((resolve) => { answer = () => { env.speech = 'available'; resolve(true) } })
+                setTimeout(() => answer(), 20 * 60_000)
+                const [provider, seconds] = await start({ model: 'missing', install }, 21 * 60_000)
+                expect([provider, seconds]).toEqual(['webspeech', 1200])
+                expect(start.steps).toContain('confirm') // nothing begins by itself after so long
+                forgetPacks()
+                localStorage.setItem('scribe-language-pack-unanswered', '{}')
+                expect((await start({ model: 'missing' }, 40 * 60_000)).slice(0, 2)).toEqual(['pack-late', 1800])
+            })
         })
-        it.each([
-            ['somebody has chosen "Not now"', { install: async () => false }],
-            ['it is there', { speech: 'available' }],
-        ])('not if %s', async (what, values) => {
-            await start(values)
-            expect(news()).toEqual([])
+        describe.each([['Firefox', beFirefox], ['Brave', beBrave]])('%s, and the server does not say whether it has Whisper', (name, be) => {
+            beforeEach(be)
+            it.each(['unknown', 'offline'])('%s: half an hour is only for whoever has certainly nothing else. Whisper is tried after 45 s, as before', async (model) => {
+                const [provider, seconds] = await start({ model }, 40 * 60_000)
+                expect([provider, seconds]).toEqual([model === 'unknown' ? 'transformers' : 'offline', 45])
+            })
+            it('it says so a little later: the recording begins with it, and nobody waits any longer', async () => {
+                const since = Date.now()
+                const [provider, seconds, told] = await start({ model: () => Date.now() - since < 12_000 ? 'unknown' : 'ready' }, 40 * 60_000)
+                expect(provider).toBe('transformers')
+                expect(seconds).toBeLessThanOrEqual(20)
+                expect(seconds).toBeGreaterThanOrEqual(12)
+                expect(told).toEqual([expect.stringMatching(/the text comes a few seconds later/)])
+            })
+            it('its first answer takes nine seconds: the page says meanwhile what is going on, and then it begins', async () => {
+                const [provider, seconds] = await start({ model: () => new Promise(resolve => setTimeout(() => resolve('ready'), 9000)) }, 40 * 60_000)
+                expect(provider).toBe('transformers')
+                expect(seconds).toBeLessThanOrEqual(19) // 9 s for this, and once more when Whisper is used
+                expect(start.steps).toContain('language-pack')
+            })
+            it('it says after a while that it has none: then the long wait is right', async () => {
+                const since = Date.now()
+                expect((await start({ model: () => Date.now() - since < 12_000 ? 'unknown' : 'missing' }, 40 * 60_000)).slice(0, 2)).toEqual(['pack-late', 1800])
+            })
         })
-        it.each([['English has another, smaller model', { language: 'en-US' }], ['the server has taken over', { wsUrl: 'wss://whisper.example.org/asr' }]])('does not praise it if %s', async (what, state) => {
-            const engine = useTranscriptionEngine()
-            Object.assign(env, { speech: 'downloadable', others: 'downloadable', model: state.wsUrl ? 'missing' : 'ready', install: NEVER, state: { provider: null, language: 'de', ...state } })
-            engine.connect({}).catch(() => {})
-            await vi.advanceTimersByTimeAsync(1000)
-            engine.useOther()
-            await vi.advanceTimersByTimeAsync(1000)
-            expect(news()).toEqual([expect.stringMatching(/new recordings use it\.$/)])
+        it('Chrome: Whisper that is only found later is offered, and taken after 20 s', async () => {
+            beChrome()
+            const since = Date.now()
+            expect((await start({ model: () => Date.now() - since < 8000 ? 'unknown' : 'ready' }, 40 * 60_000)).slice(0, 2)).toEqual(['transformers', 20])
         })
-        it('looks only once: every look goes to a server of Mozilla', async () => {
-            const engine = useTranscriptionEngine()
-            Object.assign(env, { speech: 'downloadable', install: NEVER, state: { provider: null, language: 'de' } })
+        it('a browser nobody has tried is not waited for half an hour, only 45 s as before', async () => {
+            Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { brands: [{ brand: 'Microsoft Edge', version: '159' }, { brand: 'Chromium', version: '159' }] } })
+            expect((await start({ model: 'missing' }, 40 * 60_000)).slice(0, 2)).toEqual(['pack-late', 45])
+            forgetPacks()
+            localStorage.setItem('scribe-language-pack-unanswered', '{}')
+            // Whisper is there, but does not start
+            env.broken = ['transformers']
+            expect((await start({ model: 'ready' }, 40 * 60_000)).slice(0, 2)).toEqual(['pack-late', 45])
+        })
+        it('Brave is loading already: somebody has said yes, so nobody reads that it may ask', async () => {
+            beBrave()
+            expect(await start({ speech: 'downloading' })).toEqual(['transformers', 0, []])
+        })
+        it('looks only once in Firefox: every look goes to a server of Mozilla', async () => {
+            beFirefox()
             checkWebSpeechAvailability.mockClear()
-            engine.connect({}).catch(() => {})
-            await vi.advanceTimersByTimeAsync(10 * 60_000)
+            await start({}, 10 * 60_000)
             expect(checkWebSpeechAvailability).toHaveBeenCalledTimes(1)
         })
-        it('not in another browser', async () => {
-            vi.restoreAllMocks()
-            const engine = useTranscriptionEngine()
-            Object.assign(env, { speech: 'downloadable', install: NEVER, state: { provider: null, language: 'de' } })
-            engine.connect({}).catch(() => {})
-            await vi.advanceTimersByTimeAsync(1000)
-            engine.useOther()
-            await vi.advanceTimersByTimeAsync(1000)
-            expect([engine.activeProvider.value, news()]).toEqual(['transformers', []])
+        it('after an hour without an answer nobody claims that it could not be loaded', async () => {
+            beFirefox()
+            await start()
+            await vi.advanceTimersByTimeAsync(3 * 3600_000)
+            expect(pack.value.state).toBe('unsure')
+        })
+        it('Chrome is waited for as before, and says nothing of all this', async () => {
+            beChrome()
+            expect(await start()).toEqual(['transformers', 20, []])
+            expect(await start({ speech: 'available' })).toEqual(['webspeech', 0, []])
         })
     })
 

@@ -6,6 +6,9 @@ use OCP\AppFramework\Http\FileDisplayResponse;
 use OCP\Files\IAppData;
 use OCP\Files\NotFoundException;
 use OCP\Files\NotPermittedException;
+use OCP\Files\SimpleFS\ISimpleFolder;
+use OCP\IConfig;
+use OCP\ITempManager;
 use Psr\Log\LoggerInterface;
 use InvalidArgumentException;
 use RuntimeException;
@@ -20,44 +23,46 @@ class ModelService {
 	/** The model that runs in the browser */
 	public const WHISPER = 'Xenova/whisper-base';
 
-	/** Lists exactly the files Transformers.js requests */
-	private const MODELS = [
+	/**
+	 * Lists exactly the files Transformers.js requests. One fixed version: browsers run what is in these files, so nobody may
+	 * exchange them later.
+	 */
+	protected const MODELS = [
 		self::WHISPER => [
-			'id' => self::WHISPER,
-			'name' => 'Whisper Base (Xenova)',
-			'description' => 'Balanced model, ~80MB',
-			'files' => [
-				'onnx/decoder_model_merged_quantized.onnx',
-				'onnx/encoder_model_quantized.onnx',
-				'tokenizer.json',
-				'config.json',
-				'tokenizer_config.json',
-				'generation_config.json',
-				'preprocessor_config.json',
-			],
-			// One fixed version: browsers run what is in these files, so nobody may exchange them later
 			'revision' => '64da57285918e20ea79ea5c88eed7197933abaa8',
-			'sha256' => [
-				'onnx/decoder_model_merged_quantized.onnx' => 'a6beb6baabb66f00b6a686d828c95ffca6146d51900cbad0266cad38f64cf861',
-				'onnx/encoder_model_quantized.onnx' => '3e345e977b55620a37c0c2b2af0644e019afdfad562dcf71eb929bb7274285f9',
-				'tokenizer.json' => '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566',
-				'config.json' => 'd1d347fdb422e6347c2f843a90d375aa67ea3f4b3e20d2c3075f9a9f6243685b',
-				'tokenizer_config.json' => '2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce',
-				'generation_config.json' => '3bba359e33fdd6dc1c10f71846a477d339b0242f462f70ea1dd73274caa38d05',
-				'preprocessor_config.json' => 'a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d',
+			'files' => [
+				'onnx/decoder_model_merged_quantized.onnx' => ['bytes' => 53707539, 'sha256' => 'a6beb6baabb66f00b6a686d828c95ffca6146d51900cbad0266cad38f64cf861'],
+				'onnx/encoder_model_quantized.onnx' => ['bytes' => 23200850, 'sha256' => '3e345e977b55620a37c0c2b2af0644e019afdfad562dcf71eb929bb7274285f9'],
+				'tokenizer.json' => ['bytes' => 2480466, 'sha256' => '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566'],
+				'config.json' => ['bytes' => 2248, 'sha256' => 'd1d347fdb422e6347c2f843a90d375aa67ea3f4b3e20d2c3075f9a9f6243685b'],
+				'tokenizer_config.json' => ['bytes' => 282683, 'sha256' => '2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce'],
+				'generation_config.json' => ['bytes' => 3776, 'sha256' => '3bba359e33fdd6dc1c10f71846a477d339b0242f462f70ea1dd73274caa38d05'],
+				'preprocessor_config.json' => ['bytes' => 339, 'sha256' => 'a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d'],
 			],
-			'size' => 80000000,
 		],
 	];
 
 	private const HUGGINGFACE_BASE_URL = 'https://huggingface.co';
 	private const MODELS_FOLDER = 'models';
-	private const DOWNLOAD_TIMEOUT = 3600; // 1 hour for large models
-	private const CONNECT_TIMEOUT = 30; // 30 seconds to establish connection
+	private const DOWNLOAD_TIMEOUT = 3600; // seconds for one file, all tries together
+	private const CONNECT_TIMEOUT = 30;
+	/** A connection that brings next to nothing for so long is broken */
+	private const STALLED_AFTER = 60;
+	private const MIN_BYTES_PER_SECOND = 1000;
+	/** … in a row that bring next to nothing. Some servers break off every connection after a while, and the file arrives all the same. */
+	private const TRIES = 5;
+	private const PROGRESS = 100_000;
+	/** What has to stay free on the disk */
+	private const RESERVE = 200_000_000;
+	/** … and in a temporary folder on a disk of its own, which is often small */
+	private const RESERVE_TEMPORARY = 20_000_000;
+	private const PIECE = 1_048_576;
 
 	public function __construct(
 		private IAppData $appData,
-		private LoggerInterface $logger
+		private LoggerInterface $logger,
+		private ITempManager $temp,
+		private IConfig $config,
 	) {}
 
 	/**
@@ -65,11 +70,16 @@ class ModelService {
 	 *
 	 * @param string $modelId The model identifier (e.g., 'Xenova/whisper-base')
 	 * @return array Status information with keys: status, files_present, files_total
-	 *               Status can be: 'available', 'partial', 'not_downloaded', 'error'
+	 *               Status can be: 'available', 'loading', 'partial', 'not_downloaded', 'error'
 	 * @throws InvalidArgumentException If model ID is not in manifest
 	 */
 	public function getModelStatus(string $modelId): array {
-		if (!isset(self::MODELS[$modelId])) {
+		$status = $this->lookAtFiles($modelId);
+		return in_array($status['status'], ['partial', 'not_downloaded'], true) && $this->isLoading($modelId) ? ['status' => 'loading'] + $status : $status;
+	}
+
+	private function lookAtFiles(string $modelId): array {
+		if (!isset(static::MODELS[$modelId])) {
 			$this->logger->warning('[Scribe] Invalid model ID requested', ['modelId' => $modelId]);
 			throw new InvalidArgumentException("Invalid model ID: {$modelId}");
 		}
@@ -84,11 +94,11 @@ class ModelService {
 				return [
 					'status' => 'not_downloaded',
 					'files_present' => 0,
-					'files_total' => count(self::MODELS[$modelId]['files']),
+					'files_total' => count(static::MODELS[$modelId]['files']),
 				];
 			}
 
-			$requiredFiles = self::MODELS[$modelId]['files'];
+			$requiredFiles = array_keys(static::MODELS[$modelId]['files']);
 			$presentFiles = [];
 
 			foreach ($requiredFiles as $file) {
@@ -102,8 +112,8 @@ class ModelService {
 					} else {
 						$fileNode = $folder->getFile($file);
 					}
-					// Only count if file has content
-					if ($fileNode->getSize() > 0) {
+					// Whatever broke off in the middle is not there
+					if ((int)$fileNode->getSize() === static::MODELS[$modelId]['files'][$file]['bytes']) {
 						$presentFiles[] = $file;
 					}
 				} catch (NotFoundException $e) {
@@ -146,7 +156,7 @@ class ModelService {
 				'status' => 'error',
 				'error' => $e->getMessage(),
 				'files_present' => 0,
-				'files_total' => count(self::MODELS[$modelId]['files']),
+				'files_total' => count(static::MODELS[$modelId]['files']),
 			];
 		} catch (\Exception $e) {
 			$this->logger->error('[Scribe] Error checking model status', [
@@ -157,176 +167,234 @@ class ModelService {
 				'status' => 'error',
 				'error' => $e->getMessage(),
 				'files_present' => 0,
-				'files_total' => count(self::MODELS[$modelId]['files']),
+				'files_total' => count(static::MODELS[$modelId]['files']),
 			];
 		}
 	}
 
 	/**
-	 * Download a model from HuggingFace
+	 * Load a model from Hugging Face. A file is written to the disk piece by piece and never held in memory: the largest are bigger
+	 * than what PHP may use. It only gets to its place once it is the expected one, and files that are there already stay.
 	 *
-	 * @param string $modelId The model identifier
-	 * @param callable|null $progress Optional callback with signature: function(array $status)
-	 *                               Status array: ['status' => 'downloading', 'file' => $filename, 'progress' => 0-100]
-	 * @throws InvalidArgumentException If model ID is invalid
-	 * @throws RuntimeException If download fails
+	 * @param callable|null $progress gets ['status' => 'downloading', 'file' => name, 'progress' => 0 to 100]
+	 * @throws InvalidArgumentException if nobody knows this model
+	 * @throws RuntimeException if a file could not be loaded
 	 */
 	public function downloadModel(string $modelId, ?callable $progress = null): void {
-		if (!isset(self::MODELS[$modelId])) {
-			throw new InvalidArgumentException(
-				sprintf('Invalid model ID "%s". Valid options: %s',
-					$modelId,
-					implode(', ', array_keys(self::MODELS))
-				)
-			);
+		if (!isset(static::MODELS[$modelId])) {
+			throw new InvalidArgumentException(sprintf('Invalid model ID "%s"', $modelId));
 		}
+		['files' => $files, 'revision' => $revision] = static::MODELS[$modelId];
+		// Web servers often break off after a minute. What has begun goes on, and the page asks for the status.
+		ignore_user_abort(true);
 
-		$metadata = self::MODELS[$modelId];
-		$folderName = $this->modelIdToFolderName($modelId);
-
+		$lock = $this->lock($modelId);
 		try {
-			$modelsFolder = $this->getModelsFolder();
+			$folder = $this->subfolder($this->getModelsFolder(), $this->modelIdToFolderName($modelId));
+			$missing = array_filter($files, fn (array $expected, string $name): bool => !$this->isThere($folder, $name, $expected), ARRAY_FILTER_USE_BOTH);
+			$this->checkSpace($missing);
 
-			// Create model folder if it doesn't exist
-			try {
-				$folder = $modelsFolder->getFolder($folderName);
-			} catch (NotFoundException $e) {
-				$folder = $modelsFolder->newFolder($folderName);
-			}
-
-			// Download each file
-			$totalFiles = count($metadata['files']);
-			$currentFileIndex = 0;
-
-			foreach ($metadata['files'] as $filename) {
-				$currentFileIndex++;
-
-				$url = $this->buildHuggingFaceUrl($modelId, $metadata['revision'], $filename);
-				$this->logger->info('[Scribe] Downloading model file', [
-					'modelId' => $modelId,
-					'file' => $filename,
-					'url' => $url,
-				]);
-
-				// Keep a file that is there already and unchanged
+			$total = array_sum(array_column($files, 'bytes'));
+			$done = $total - array_sum(array_column($missing, 'bytes'));
+			foreach ($missing as $name => $expected) {
+				$tell = $progress === null ? null : fn (int $bytes) => $progress(['status' => 'downloading', 'file' => $name, 'progress' => ($done + $bytes) / $total * 100]);
+				$path = $this->begunPath($expected);
+				$this->loadFile($this->buildUrl($modelId, $revision, $name), $path, $expected, $tell);
 				try {
-					// Handle subdirectories in filename (e.g., 'onnx/model.onnx')
-					if (strpos($filename, '/') !== false) {
-						$dirPath = dirname($filename);
-						$fileName = basename($filename);
-						$subfolder = $folder->getFolder($dirPath);
-						$existingFile = $subfolder->getFile($fileName);
-					} else {
-						$existingFile = $folder->getFile($filename);
-					}
-					$fileSize = $existingFile->getSize();
-
-					if (hash('sha256', $existingFile->getContent()) === $metadata['sha256'][$filename]) {
-						$this->logger->info('[Scribe] File already exists, skipping', [
-							'modelId' => $modelId,
-							'file' => $filename,
-							'size' => $fileSize,
-						]);
-						if ($progress !== null) {
-							$progress([
-								'status' => 'downloading',
-								'file' => $filename,
-								'progress' => ($currentFileIndex / $totalFiles) * 100,
-								'skipped' => true,
-							]);
-						}
-						continue;
-					}
-				} catch (NotFoundException $e) {
-					// File doesn't exist, proceed with download
+					$this->store($folder, $name, $path, $expected);
+				} finally {
+					@unlink($path);
 				}
-
-				// Download file content with progress tracking
-				$content = $this->downloadFile($url, $progress !== null ? function ($fileProgress) use ($progress, $filename, $currentFileIndex, $totalFiles) {
-					// Report progress with file information
-					$progress([
-						'status' => 'downloading',
-						'file' => $filename,
-						'progress' => ($currentFileIndex + $fileProgress / 100 - 1) / $totalFiles * 100,
-					]);
-				} : null);
-
-				if (hash('sha256', $content) !== $metadata['sha256'][$filename]) {
-					throw new RuntimeException(sprintf('%s is not the expected file', $filename));
-				}
-
-				// Write file to storage
-				$fileSize = strlen($content);
-
-				// Handle subdirectories in filename (e.g., 'onnx/model.onnx')
-				$pathParts = pathinfo($filename);
-				if (strpos($filename, '/') !== false) {
-					$dirPath = dirname($filename);
-					try {
-						$subfolder = $folder->getFolder($dirPath);
-					} catch (NotFoundException $e) {
-						// Create subdirectory if it doesn't exist
-						$subfolder = $folder->newFolder($dirPath);
-					}
-					$targetFolder = $subfolder;
-					$fileName = basename($filename);
-				} else {
-					$targetFolder = $folder;
-					$fileName = $filename;
-				}
-
-				try {
-					$file = $targetFolder->getFile($fileName);
-					$file->putContent($content);
-				} catch (NotFoundException $e) {
-					$file = $targetFolder->newFile($fileName);
-					$file->putContent($content);
-				}
-
-				$this->logger->info('[Scribe] Downloaded model file', [
-					'modelId' => $modelId,
-					'file' => $filename,
-					'size' => $fileSize,
-				]);
+				$done += $expected['bytes'];
+				$this->logger->info('[Scribe] Downloaded model file', ['modelId' => $modelId, 'file' => $name, 'size' => $expected['bytes']]);
 			}
-
-			// Final progress update
 			if ($progress !== null) {
-				$progress([
-					'status' => 'downloading',
-					'file' => 'complete',
-					'progress' => 100,
-				]);
+				$progress(['status' => 'downloading', 'file' => 'complete', 'progress' => 100]);
 			}
-
-			// Verify download completeness
-			$actualSize = $this->getFolderSize($folder);
-			$expectedSize = $metadata['size'];
-
-			// Allow 10% variance due to compression differences
-			$variance = abs($actualSize - $expectedSize) / $expectedSize;
-			if ($variance > 0.1) {
-				$this->logger->warning('[Scribe] Downloaded size differs from expected', [
-					'modelId' => $modelId,
-					'expected' => $expectedSize,
-					'actual' => $actualSize,
-					'variance' => round($variance * 100, 2) . '%',
-				]);
-			}
-
 		} catch (NotPermittedException $e) {
-			$this->logger->error('[Scribe] Permission denied during download', [
-				'modelId' => $modelId,
-				'exception' => $e->getMessage(),
-			]);
+			$this->logger->error('[Scribe] Permission denied during download', ['modelId' => $modelId, 'exception' => $e->getMessage()]);
 			throw new RuntimeException('Permission denied accessing model storage', 0, $e);
 		} catch (RuntimeException $e) {
-			$this->logger->error('[Scribe] Download failed', [
-				'modelId' => $modelId,
-				'exception' => $e->getMessage(),
-			]);
+			$this->logger->error('[Scribe] Download failed', ['modelId' => $modelId, 'exception' => $e->getMessage()]);
 			throw $e;
+		} finally {
+			@unlink($this->lockPath($modelId));
+			fclose($lock);
 		}
+	}
+
+	/** The name is a secret, because others may write into the temporary folder as well */
+	private function lockPath(string $modelId): string {
+		return $this->secretPath('scribe-model-', $modelId);
+	}
+
+	/** What has come of a file waits here for the next load. By its beginning, Nextcloud knows it as its own and removes it after an hour. */
+	private function begunPath(array $expected): string {
+		return $this->secretPath('oc_tmp_scribe', $expected['sha256']);
+	}
+
+	private function secretPath(string $begin, string $what): string {
+		return rtrim($this->temp->getTempBaseDir(), '/') . '/' . $begin . substr(hash_hmac('sha256', $what, $this->config->getSystemValueString('secret')), 0, 32);
+	}
+
+	/**
+	 * Only one load of a model at a time. The system gives this lock back by itself, whatever ends the process. Other web servers of
+	 * the same Nextcloud do not see it, so store() looks as well.
+	 *
+	 * @return resource
+	 * @throws ModelProblem if somebody else is loading it
+	 */
+	private function lock(string $modelId) {
+		$path = $this->lockPath($modelId);
+		// isLoading() holds it for a moment, and whoever has just finished takes the file away
+		for ($try = 0; $try < 5; $try++) {
+			$lock = @fopen($path, 'cb');
+			if ($lock === false) {
+				throw new RuntimeException('The folder for temporary files cannot be written');
+			}
+			clearstatcache(true, $path);
+			if (flock($lock, LOCK_EX | LOCK_NB) && (@stat($path)['ino'] ?? null) === fstat($lock)['ino']) {
+				return $lock;
+			}
+			fclose($lock);
+			usleep(50_000);
+		}
+		throw new ModelProblem('loading', 'This model is being loaded already');
+	}
+
+	private function isLoading(string $modelId): bool {
+		$lock = @fopen($this->lockPath($modelId), 'rb');
+		if ($lock === false) {
+			return false;
+		}
+		$isFree = flock($lock, LOCK_SH | LOCK_NB);
+		fclose($lock);
+		return !$isFree;
+	}
+
+	/** Made if it does not exist */
+	private function subfolder(ISimpleFolder|IAppData $folder, string $name): ISimpleFolder {
+		try {
+			return $folder->getFolder($name);
+		} catch (NotFoundException) {
+			return $folder->newFolder($name);
+		}
+	}
+
+	private function isThere(ISimpleFolder $folder, string $name, array $expected): bool {
+		try {
+			$file = (dirname($name) === '.' ? $folder : $folder->getFolder(dirname($name)))->getFile(basename($name));
+		} catch (NotFoundException) {
+			return false;
+		}
+		if ((int)$file->getSize() !== $expected['bytes']) {
+			return false;
+		}
+		$content = $file->read();
+		if (!is_resource($content)) {
+			return false;
+		}
+		$isSame = $this->hashOf($content) === $expected['sha256'];
+		fclose($content);
+		return $isSame;
+	}
+
+	/** @param resource $content */
+	private function hashOf($content): string {
+		$hash = hash_init('sha256');
+		while (!feof($content)) {
+			$piece = fread($content, self::PIECE);
+			if ($piece === false) {
+				break;
+			}
+			hash_update($hash, $piece);
+		}
+		return hash_final($hash);
+	}
+
+	/**
+	 * Every file lies in the temporary folder first and is copied then, so for a moment it is there twice.
+	 *
+	 * @param array<string, array{bytes: int, sha256: string}> $files to load
+	 * @throws ModelProblem before anything is loaded
+	 */
+	private function checkSpace(array $files): void {
+		if ($files === []) {
+			return;
+		}
+		clearstatcache();
+		$sizes = array_column($files, 'bytes');
+		// Has its room already
+		$begun = array_sum(array_map(fn (array $expected): int => (int)@filesize($this->begunPath($expected)), $files));
+		$temporary = $this->temp->getTempBaseDir();
+		// Nobody can tell how much room there is in an object storage, and Nextcloud writes a second temporary file for it
+		$needed = [$temporary => 2 * max($sizes) + self::RESERVE_TEMPORARY];
+		if (!$this->config->getSystemValue('objectstore', null) && !$this->config->getSystemValue('objectstore_multibucket', null)) {
+			$data = $this->config->getSystemValueString('datadirectory');
+			$needed = $this->isSameDisk($data, $temporary)
+				? [$data => array_sum($sizes) + max($sizes) + self::RESERVE]
+				: [$temporary => max($sizes) + self::RESERVE_TEMPORARY, $data => array_sum($sizes) + self::RESERVE];
+		}
+		foreach ($needed as $place => $bytes) {
+			$free = $this->freeSpace($place);
+			if ($free !== null && ($place === $temporary || count($needed) === 1)) {
+				$free += $begun;
+			}
+			if ($free !== null && $free < $bytes) {
+				[$needed, $free] = [(int)ceil($bytes / 1e6), (int)floor($free / 1e6)];
+				throw new ModelProblem('space', "Not enough space in $place: $needed MB are needed, $free MB are free", $needed, $free);
+			}
+		}
+	}
+
+	protected function isSameDisk(string $one, string $other): bool {
+		return is_dir($one) && is_dir($other) && (@stat($one)['dev'] ?? null) === (@stat($other)['dev'] ?? null);
+	}
+
+	/** @return float|null null if the system does not tell. Some hosters switch the function off. */
+	protected function freeSpace(string $folder): ?float {
+		$free = function_exists('disk_free_space') ? @disk_free_space($folder) : false;
+		return $free === false ? null : $free;
+	}
+
+	/**
+	 * Another web server may be loading the same: its right file stays, whatever becomes of the own one.
+	 *
+	 * @throws ModelProblem and then nothing is left of it
+	 */
+	private function store(ISimpleFolder $folder, string $name, string $path, array $expected): void {
+		if ($this->isThere($folder, $name, $expected)) {
+			return;
+		}
+		$target = dirname($name) === '.' ? $folder : $this->subfolder($folder, dirname($name));
+		$content = fopen($path, 'rb');
+		try {
+			try {
+				$target->getFile(basename($name))->putContent($content);
+			} catch (NotFoundException) {
+				rewind($content);
+				$target->newFile(basename($name), $content);
+			}
+			$problem = (int)$target->getFile(basename($name))->getSize() === $expected['bytes'] ? null : 'incomplete';
+		} catch (\Exception $e) {
+			$problem = $e->getMessage();
+		} finally {
+			if (is_resource($content)) {
+				fclose($content);
+			}
+		}
+		if ($problem === null) {
+			return;
+		}
+		try {
+			if ($this->isThere($folder, $name, $expected)) {
+				return;
+			}
+			$target->getFile(basename($name))->delete();
+		} catch (\Exception) {
+			// Nothing is left of it, or its size tells that it is not whole
+		}
+		throw new ModelProblem('storage', sprintf('%s could not be stored: %s', $name, $problem));
 	}
 
 	/**
@@ -340,15 +408,15 @@ class ModelService {
 	 */
 	public function serveModelFile(string $modelId, string $filename): FileDisplayResponse {
 		// Validate model ID
-		if (!isset(self::MODELS[$modelId])) {
+		if (!isset(static::MODELS[$modelId])) {
 			throw new InvalidArgumentException(
 				sprintf('Invalid model ID "%s"', $modelId)
 			);
 		}
 
 		// Validate filename
-		$metadata = self::MODELS[$modelId];
-		if (!in_array($filename, $metadata['files'], true)) {
+		$metadata = static::MODELS[$modelId];
+		if (!isset($metadata['files'][$filename])) {
 			throw new InvalidArgumentException(
 				sprintf('Invalid file "%s" for model "%s"', $filename, $modelId)
 			);
@@ -382,7 +450,7 @@ class ModelService {
 					'size' => $file->getSize(),
 				]);
 
-				// Create response with proper headers
+				// Nextcloud sends it as a stream, without reading it into the memory
 				$response = new FileDisplayResponse($file);
 				$response->addHeader('Content-Type', $this->getMimeType($filename));
 				$response->addHeader('Content-Length', (string)$file->getSize());
@@ -440,111 +508,145 @@ class ModelService {
 		return str_replace('/', '-', $modelId);
 	}
 
-	/**
-	 * Build HuggingFace download URL
-	 *
-	 * @param string $modelId The model ID
-	 * @param string $revision The revision (branch/tag)
-	 * @param string $filename The file to download
-	 * @return string The complete URL
-	 */
-	private function buildHuggingFaceUrl(string $modelId, string $revision, string $filename): string {
-		return sprintf(
-			'%s/%s/resolve/%s/%s',
-			self::HUGGINGFACE_BASE_URL,
-			$modelId,
-			$revision,
-			$filename
-		);
+	protected function buildUrl(string $modelId, string $revision, string $filename): string {
+		return sprintf('%s/%s/resolve/%s/%s', self::HUGGINGFACE_BASE_URL, $modelId, $revision, $filename);
 	}
 
 	/**
-	 * Download a file from URL using curl
+	 * Goes on where it was if the connection breaks, also where an earlier load has ended. If the server cannot do that, or the
+	 * pieces do not make the expected file, it begins anew.
 	 *
-	 * @param string $url The URL to download from
-	 * @param callable|null $progress Optional progress callback
-	 * @return string The downloaded content
-	 * @throws RuntimeException If download fails
+	 * @param callable(int): mixed|null $tell how many bytes are there
+	 * @throws RuntimeException
 	 */
-	private function downloadFile(string $url, ?callable $progress = null): string {
-		$ch = curl_init($url);
-
-		if ($ch === false) {
-			throw new RuntimeException('Failed to initialize curl');
+	private function loadFile(string $url, string $path, array $expected, ?callable $tell): void {
+		$until = time() + self::DOWNLOAD_TIMEOUT;
+		$file = @fopen($path, 'c+b');
+		if ($file === false) {
+			throw new RuntimeException('The temporary file cannot be written');
 		}
-
-		// Configure curl
-		curl_setopt_array($ch, [
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_FOLLOWLOCATION => true,
-			CURLOPT_MAXREDIRS => 5,
-			CURLOPT_TIMEOUT => self::DOWNLOAD_TIMEOUT,
-			CURLOPT_CONNECTTIMEOUT => self::CONNECT_TIMEOUT,
-			CURLOPT_FAILONERROR => false, // Handle HTTP errors manually
-			CURLOPT_SSL_VERIFYPEER => true,
-			CURLOPT_SSL_VERIFYHOST => 2,
-		]);
-
-		// Track progress if callback provided
-		if ($progress !== null) {
-			curl_setopt_array($ch, [
-				CURLOPT_NOPROGRESS => false,
-				CURLOPT_PROGRESSFUNCTION => function ($resource, $downloadSize, $downloaded, $uploadSize, $uploaded) use ($progress) {
-					if ($downloadSize > 0) {
-						$progress(($downloaded / $downloadSize) * 100);
+		fseek($file, 0, SEEK_END);
+		if (ftell($file) > $expected['bytes']) {
+			rewind($file);
+			ftruncate($file, 0);
+		}
+		$isWorthKeeping = false;
+		try {
+			for ($try = 1; ; $try++) {
+				$before = ftell($file);
+				['problem' => $problem, 'isFinal' => $isFinal] = $before === $expected['bytes']
+					? ['problem' => null, 'isFinal' => false]
+					: $this->request($url, $file, $expected['bytes'], $until - time(), $tell);
+				if ($problem === null) {
+					rewind($file);
+					if ($this->hashOf($file) === $expected['sha256']) {
+						$isWorthKeeping = true;
+						return;
 					}
-					return 0; // Continue download
-				},
-			]);
-		}
-
-		$content = curl_exec($ch);
-
-		if ($content === false) {
-			$error = curl_error($ch);
-			$errno = curl_errno($ch);
-			curl_close($ch);
-			throw new RuntimeException(
-				sprintf('Download failed: %s (errno: %d)', $error, $errno),
-				$errno
-			);
-		}
-
-		$httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		curl_close($ch);
-
-		if ($httpCode >= 400) {
-			throw new RuntimeException(
-				sprintf('Download failed with HTTP code %d', $httpCode),
-				$httpCode
-			);
-		}
-
-		if (empty($content)) {
-			throw new RuntimeException('Downloaded content is empty');
-		}
-
-		return $content;
-	}
-
-	/**
-	 * Calculate total size of a folder recursively
-	 *
-	 * @param \OCP\Files\Folder|\OC\Files\SimpleFS\SimpleFolder $folder The folder to calculate size for
-	 * @return int Total size in bytes
-	 */
-	private function getFolderSize($folder): int {
-		$size = 0;
-
-		foreach ($folder->getDirectoryListing() as $node) {
-			if ($node instanceof \OCP\Files\File || $node instanceof \OC\Files\SimpleFS\SimpleFile) {
-				$size += $node->getSize();
-			} elseif ($node instanceof \OCP\Files\Folder || $node instanceof \OC\Files\SimpleFS\SimpleFolder) {
-				$size += $this->getFolderSize($node);
+					$problem = 'is not the expected file';
+					$isFinal = $before === 0; // Put together from pieces, maybe one of them was wrong
+					rewind($file);
+					ftruncate($file, 0);
+				}
+				if (ftell($file) >= $before + self::PROGRESS) {
+					$try = 1;
+				}
+				if ($isFinal || $try >= self::TRIES || time() >= $until) {
+					$isWorthKeeping = !$isFinal && ftell($file) > 0;
+					throw new RuntimeException(sprintf('%s: %s', basename($url), $problem));
+				}
+				$this->logger->info('[Scribe] Loading a model file goes on', ['file' => basename($url), 'problem' => $problem, 'bytes' => ftell($file)]);
+				$this->pause($try);
+			}
+		} finally {
+			fclose($file);
+			if (!$isWorthKeeping) {
+				@unlink($path);
 			}
 		}
+	}
 
-		return $size;
+	protected function pause(int $try): void {
+		sleep(2 ** $try);
+	}
+
+	/**
+	 * One request for what is still missing of the file.
+	 *
+	 * @param resource $file stands at its end, before and afterwards
+	 * @return array{problem: string|null, isFinal: bool} isFinal: another try would end in the same way
+	 */
+	private function request(string $url, $file, int $bytes, int $seconds, ?callable $tell): array {
+		$have = ftell($file);
+		$status = 0;
+		$from = null;
+		$stopped = null;
+		$ch = curl_init($url);
+		curl_setopt_array($ch, [
+			CURLOPT_FOLLOWLOCATION => true,
+			CURLOPT_MAXREDIRS => 5,
+			CURLOPT_TIMEOUT => max(1, $seconds),
+			CURLOPT_CONNECTTIMEOUT => self::CONNECT_TIMEOUT,
+			CURLOPT_LOW_SPEED_LIMIT => self::MIN_BYTES_PER_SECOND,
+			CURLOPT_LOW_SPEED_TIME => self::STALLED_AFTER,
+			CURLOPT_SSL_VERIFYPEER => true,
+			CURLOPT_SSL_VERIFYHOST => 2,
+			CURLOPT_HEADERFUNCTION => function ($ch, string $line) use (&$status, &$from): int {
+				if (preg_match('~^HTTP/\S+ (\d{3})~', $line, $match)) {
+					[$status, $from] = [(int)$match[1], null]; // Every redirect has a head of its own
+				} elseif (preg_match('~^Content-Range:\s*bytes (\d+)-~i', $line, $match)) {
+					$from = (int)$match[1];
+				}
+				return strlen($line);
+			},
+			CURLOPT_WRITEFUNCTION => function ($ch, string $piece) use ($file, $bytes, $tell, &$have, &$status, &$from, &$stopped): int {
+				if ($status !== 200 && $status !== 206) {
+					return strlen($piece); // Only the page of an error
+				}
+				// The whole file once more, although only the rest was asked for
+				if ($status === 200 && $have > 0) {
+					rewind($file);
+					ftruncate($file, 0);
+					$have = 0;
+				}
+				if ($status === 206 && $from !== $have) {
+					$stopped = 'the server has sent another part';
+					return 0;
+				}
+				if (ftell($file) + strlen($piece) > $bytes) {
+					$stopped = 'is larger than expected';
+					return 0;
+				}
+				if (fwrite($file, $piece) !== strlen($piece)) {
+					$stopped = 'the temporary file cannot be written, maybe the disk is full';
+					return 0;
+				}
+				$tell?->__invoke(ftell($file));
+				return strlen($piece);
+			},
+		]);
+		if ($have > 0) {
+			curl_setopt($ch, CURLOPT_RANGE, "$have-");
+		}
+		curl_exec($ch);
+		$error = curl_error($ch);
+		unset($ch);
+
+		if ($stopped !== null) {
+			return ['problem' => $stopped, 'isFinal' => true];
+		}
+		// The server knows nothing behind what is there
+		if ($status === 416) {
+			rewind($file);
+			ftruncate($file, 0);
+		}
+		if ($status >= 400) {
+			return ['problem' => "the server answers with $status", 'isFinal' => $status < 500 && !in_array($status, [408, 416, 429], true)];
+		}
+		if ($error !== '' || ftell($file) !== $bytes) {
+			return ['problem' => $error ?: 'has not arrived completely', 'isFinal' => false];
+		}
+		return ['problem' => null, 'isFinal' => false];
 	}
 
 	/**

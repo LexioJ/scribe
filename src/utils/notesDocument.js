@@ -5,10 +5,10 @@
  * any time. So nothing is remembered here. Every change finds its line anew and
  * touches nothing else.
  */
-import { LISTS } from './lateOverview.js'
-import { headingFor, isHeadingOf, KINDS, kindOfHeading } from './noteKinds.js'
+import { isTranscriptTitle, LISTS } from './lateOverview.js'
+import { headingFor, isAgendaHeading, isHeadingOf, KINDS, kindOfHeading } from './noteKinds.js'
 import { nameInLine } from './notes.js'
-import { dispatch, formatTimestamp, listBlocks, listLateParts, listOwnBlocks, listSpoken, markMaker, parseHeading, readPositions, readText } from './transcriptDocument.js'
+import { dispatch, findTranscript, formatTimestamp, isTopic, listBlocks, listLateParts, listLines, listOwnBlocks, listSpoken, listWithOverviewAbove, markMaker, parseHeading, readPositions, readText } from './transcriptDocument.js'
 
 const TIME = /\s*\((\d\d):(\d\d):(\d\d)\)\s*$/
 const PERSON = /^([^:.!?]{1,60}):\s+/
@@ -50,26 +50,49 @@ function readGroups(blocks) {
 }
 
 /**
- * @returns {{end: number, heading: object|null, groups: Array, late: Array<{heading: object|null, groups: Array}>}}
- *   end is the position behind the overview, in front of the first section. Everything new is written there: both
- *   neighbours are known to everybody then. late: parts that stand elsewhere, see lateOverview.js
+ * @returns {{end: number, heading: object|null, transcript: object|null, isAlone: boolean, groups: Array, late: Array<{heading: object|null, groups: Array}>}}
+ *   end is the position behind the overview, in front of "Transcript" or the first section. Everything new is written there:
+ *   both neighbours are known to everybody then. transcript: the heading above what was said, in whatever words; isAlone: only
+ *   the overview needs it, and nobody has changed it. late: parts that stand elsewhere, see lateOverview.js
  */
 function findNotes(doc) {
     const blocks = listBlocks(doc)
-    const spoken = blocks.findIndex(({ text }) => parseHeading(text))
+    const spoken = findTranscript(blocks)
     const last = blocks.at(-1)
     const hasEmptyEnd = typeOf(last) === 'paragraph' && !last.text
-    const above = spoken >= 0 ? blocks.slice(0, spoken) : blocks.slice(0, hasEmptyEnd ? -1 : undefined)
-    const end = above.length ? endOf(above.at(-1)) : 0
+    const all = spoken >= 0 ? blocks.slice(0, spoken) : blocks.slice(0, hasEmptyEnd ? -1 : undefined)
 
-    const headings = above.filter(block => typeOf(block) === 'heading' && block.node.attrs.level === 2)
+    const isTitle = (block) => typeOf(block) === 'heading' && block.node.attrs.level === 2
+    const isOverview = (block) => isTitle(block) && isHeadingOf('overview', block.text)
+    // The agenda of a call belongs above it. If both were written in the same moment, it may stand below: then nothing goes behind it.
+    const agenda = all.findIndex(block => isTitle(block) && isAgendaHeading(block.text))
+    const next = agenda < 0 ? -1 : all.findIndex((block, i) => i > agenda && (isTitle(block) || kindOfHeading(block.text)))
+    const own = agenda < 0 ? all : all.toSpliced(agenda, (next < 0 ? all.length : next) - agenda)
+    const above = own.some(isOverview) ? own : all
+
+    // Entries may stand below "Transcript" as well: a page from before 1.4.0 writes there, and so does whoever adds one while somebody
+    // else removes the last one. An item of an agenda with the name of a kind has no list below it.
+    const lastOverview = above.findLastIndex(isOverview)
+    const border = above.findIndex((block, i) => i > lastOverview && isTranscriptTitle(block))
+    const isBorder = border >= 0
+    // Whatever stands directly above the first section is its heading, also if somebody has given it another name
+    const isAtSection = (block) => spoken > 0 && block === blocks[spoken - 1]
+    const isOther = (block) => isTitle(block) && !isOverview(block) && !isAgendaHeading(block.text)
+
     // Somebody with another language may have written it
-    const heading = headings.find(({ text }) => isHeadingOf('overview', text)) ?? headings[0] ?? null
+    const heading = above.find(isOverview) ?? above.find(block => isOther(block) && !isTranscriptTitle(block) && !isAtSection(block)) ?? null
+    const groups = heading ? readGroups(above.slice(above.indexOf(heading) + 1)) : []
+    const behind = groups.at(-1)?.list.pos ?? heading?.pos ?? -1
+    const transcript = (isBorder ? above[border] : above.find(block => isOther(block) && block.pos > behind && (heading || isTranscriptTitle(block) || isAtSection(block)))) ?? null
+    // The agenda may stand in between, see above
+    const before = transcript ? above[above.indexOf(transcript) - 1] : above.at(-1)
     return {
-        end,
+        end: before ? endOf(before) : transcript?.pos ?? 0,
         heading,
-        groups: heading ? readGroups(above.slice(above.indexOf(heading) + 1)) : [],
-        late: listLateParts(doc).map(part => ({ heading: typeOf(part[0]) === 'heading' ? part[0] : null, groups: readGroups(part) })),
+        transcript,
+        isAlone: transcript !== null && isTranscriptTitle(transcript) && all.at(-1) === transcript && agenda < 0,
+        groups,
+        late: listLateParts(doc).map(part => ({ heading: isOverview(part[0]) ? part[0] : null, transcript: part.find(isTranscriptTitle), groups: readGroups(part) })),
     }
 }
 
@@ -121,7 +144,7 @@ function itemOf(schema, note, below = [], mentions = []) {
 
 /** @returns {{pos: number, nodes: object|Array}} where a line belongs, with its heading if there is none yet */
 function placeOf(doc, schema, { kind, at }, item) {
-    const { end, heading, groups, late } = findNotes(doc)
+    const { end, heading, transcript, groups, late } = findNotes(doc)
     const group = groups.find(group => group.kind === kind)
     if (group) {
         const next = group.items.find(({ note }) => note.at > at)
@@ -129,11 +152,20 @@ function placeOf(doc, schema, { kind, at }, item) {
     }
     const { strong } = markMaker(schema)
     // Its headings may be in another language than that of this user
-    const others = [heading, ...groups.map(({ title }) => title), ...late.flatMap(part => [part.heading, ...part.groups.map(({ title }) => title)])].flatMap(block => block?.text ?? [])
+    const titles = [...groups, ...late.flatMap(part => part.groups)].flatMap(({ title }) => title ?? [])
+    const others = [heading, transcript, ...titles, ...late.map(part => part.heading)].flatMap(block => block?.text ?? [])
+    const title = (id, level) => schema.nodes.heading.create({ level }, schema.text(headingFor(id, others)))
     const list = schema.nodes[kind === 'task' ? 'taskList' : 'bulletList'].create(null, item)
-    const nodes = [schema.nodes.paragraph.create(null, schema.text(headingFor(kind, others), strong())), list]
-    if (!heading) nodes.unshift(schema.nodes.heading.create({ level: 2 }, schema.text(headingFor('overview', others))))
-    const later = groups.find(group => KINDS.indexOf(group.kind) > KINDS.indexOf(kind))
+    // A document keeps its form: up to 1.3.0 the kinds were lines in bold, without a heading above the transcript
+    const isInBold = titles.length > 0 && typeOf(titles[0]) === 'paragraph'
+    const level = titles[0]?.node.attrs?.level
+    const nodes = [isInBold ? schema.nodes.paragraph.create(null, schema.text(headingFor(kind, others), strong())) : title(kind, level > 2 ? level : 4), list]
+    if (!heading) {
+        nodes.unshift(title('overview', 2))
+        // All at once: whatever is written later stands above it, and every section below, so nothing can cross any more
+        if (!transcript && !isInBold) nodes.push(title('transcript', 2))
+    }
+    const later = groups.find(group => group.list.pos < end && KINDS.indexOf(group.kind) > KINDS.indexOf(kind))
     return { pos: later ? (later.title ?? later.list).pos : end, nodes }
 }
 
@@ -142,29 +174,50 @@ function rangeOf(doc, { group, item }) {
     if (group.items.length > 1) return [item.pos, endOf(item)]
     // Nothing new is written there, so no heading may be left behind
     const alone = findNotes(doc).late.find(({ groups }) => groups.length === 1 && groups[0].list.pos === group.list.pos)
-    return [(alone?.heading ?? group.title ?? group.list).pos, endOf(group.list)]
+    return [(alone?.heading ?? group.title ?? group.list).pos, endOf(alone?.transcript ?? group.list)]
 }
 
 /** Paragraphs with what was said, and what people have added there. The overview above belongs to them, and stays whatever happens to the text. */
 export function listSaid(doc) {
     const late = listLateParts(doc).map(part => [part[0].pos, endOf(part.at(-1))])
-    const spoken = listSpoken(doc).filter(({ pos }) => !late.some(([from, to]) => pos >= from && pos < to))
+    const { heading, transcript, groups } = findNotes(doc)
+    const spoken = listSpoken(doc).filter(({ pos }) => pos !== transcript?.pos && !late.some(([from, to]) => pos >= from && pos < to))
     const first = listBlocks(doc).find(({ text }) => parseHeading(text))
     if (first) return spoken.filter(({ pos }) => pos > first.pos)
-    const { heading, groups } = findNotes(doc)
     const last = groups.at(-1)
     return last ? spoken.filter(({ pos }) => pos < heading.pos || pos >= endOf(last.list)) : spoken
 }
 
 /**
  * Whether Scribe's overview stands there. A dictation may have headings and lists of its own, also "Overview" and "Tasks", but there
- * these are headings. In the overview, the name of a kind is a line in bold.
+ * these are headings. In the overview, the name of a kind is a line in bold, or since 1.4.0 a heading that a dictation does not
+ * have: H4 with "Transcript" behind it, or above entries with a time.
  */
 export function hasOverview(editor) {
-    const { heading, groups, late } = findNotes(editor.state.doc)
+    const { heading, transcript, groups, late } = findNotes(editor.state.doc)
     const isBold = (node) => { let found = false; node.descendants(({ isText, marks }) => { found ||= isText && marks.some(mark => /^(?:strong|bold)$/.test(mark.type?.name ?? mark)) }); return found }
-    const isName = ({ title }) => title !== null && typeOf(title) === 'paragraph' && isBold(title.node)
+    const isReal = ({ title, items }) => typeOf(title) === 'heading' && (items.some(({ note }) => note.at !== null) || (title.node.attrs.level === 4 && transcript !== null && isTranscriptTitle(transcript)))
+    const isName = (group) => group.title !== null && ((typeOf(group.title) === 'paragraph' && isBold(group.title.node)) || isReal(group))
     return late.length > 0 || (isHeadingOf('overview', heading?.text ?? '') && groups.some(isName))
+}
+
+/**
+ * The text for the minutes. They only see lines, so what only the document knows is settled here: the heading above the transcript gets
+ * the name they know, whatever people have made of it, and headings that divide the transcript are left out. Nobody has said them.
+ *
+ * @returns {string|null} null if it has neither names nor an overview, as a dictation: there every heading is a part of the text
+ */
+export function textForMinutes(editor) {
+    const { doc } = editor.state
+    const all = listBlocks(doc)
+    const first = findTranscript(all)
+    if (first < 0 && !hasOverview(editor)) return null
+    const { transcript, groups, late } = findNotes(doc)
+    const names = [...groups, ...late.flatMap(part => part.groups)].map(({ title }) => title?.pos)
+    const begin = transcript?.pos ?? all[first]?.pos ?? doc.content.size
+    return (listWithOverviewAbove(doc) ?? all)
+        .filter(block => !isTopic(block) || block.pos < begin || names.includes(block.pos))
+        .flatMap(block => block.pos === transcript?.pos ? [headingFor('transcript')] : listLines(block.node)).join('\n\n')
 }
 
 const notesOf = (groups) => groups.flatMap(({ items }) => items.map(({ note }) => note)).filter(({ text }) => text)
@@ -238,10 +291,10 @@ export function removeNote(editor, note) {
     const { doc, tr } = editor.state
     const found = findItem(doc, note)
     if (!found) return false
-    const { heading, groups, end } = findNotes(doc)
+    const { heading, transcript, isAlone, groups, end } = findNotes(doc)
     const [from, to] = rangeOf(doc, found)
     const isAll = groups.length === 1 && endOf(heading) === from && to === end
-    tr.delete(isAll ? heading.pos : from, to)
+    tr.delete(isAll ? heading.pos : from, isAll && isAlone ? endOf(transcript) : to)
     dispatch(editor, tr)
     return true
 }

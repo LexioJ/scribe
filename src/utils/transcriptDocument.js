@@ -6,8 +6,9 @@
  * the time range in their heading line instead of by stored positions: that
  * still works after local edits and after edits synced from other people.
  */
-import { findLateParts } from './lateOverview.js'
+import { findLateParts, isTranscriptTitle } from './lateOverview.js'
 import { splitRemark } from './moment.js'
+import { isHeadingOf, KINDS } from './noteKinds.js'
 import { areTooLong, endsSentence, joinText } from './sections.js'
 import { findWord, wordAt } from './words.js'
 
@@ -90,15 +91,26 @@ export function listLateParts(doc) {
     return findLate(blocks).map(({ from, to }) => blocks.slice(from, to))
 }
 
-/** All blocks except for those: nobody has said what stands there */
+/** A heading somebody has put into the transcript, for example to divide it by the items of an agenda. H1 and H2 have their own meaning. */
+export const isTopic = ({ node }) => node.type.name === 'heading' && node.attrs.level > 2
+
+/** Where the transcript begins: at the first section, or above it at the headings somebody has put there to divide it. -1 without a section. */
+export function findTranscript(blocks) {
+    let first = blocks.findIndex(({ text }) => parseHeading(text))
+    while (first > 0 && isTopic(blocks[first - 1])) first--
+    return first
+}
+
+/** All blocks except for those, and for headings between the sections: nobody has said what stands there */
 export function listOwnBlocks(doc) {
     const blocks = listBlocks(doc)
     const late = findLate(blocks)
-    return late.length ? blocks.filter((block, i) => !late.some(({ from, to }) => i >= from && i < to)) : blocks
+    const first = blocks.findIndex(({ text }) => parseHeading(text))
+    return blocks.filter((block, i) => !late.some(({ from, to }) => i >= from && i < to) && !(first >= 0 && i > first && isTopic(block)))
 }
 
 /** What the user reads in a block, a line for each paragraph, as TipTap's getText() writes it */
-function listLines(node) {
+export function listLines(node) {
     if (!node.isTextblock) {
         const lines = []
         node.forEach(child => lines.push(...listLines(child)))
@@ -113,19 +125,26 @@ function listLines(node) {
     return [line]
 }
 
+/** All blocks, with the whole overview above what was said. null if everything stands in its place. */
+export function listWithOverviewAbove(doc) {
+    const late = listLateParts(doc).flat()
+    const isLate = ({ pos }) => late.some(block => block.pos === pos)
+    const own = listBlocks(doc).filter(block => !isLate(block))
+    const first = findTranscript(own)
+    if (!late.length || first < 0) return null
+    // Above the heading of the transcript, which stands there once
+    const title = first > 0 && isTranscriptTitle(own[first - 1]) ? first - 1 : first
+    const above = late.filter(block => !isTranscriptTitle(block))
+    if (title === first) above.push(...late.filter(isTranscriptTitle).slice(0, 1))
+    return own.toSpliced(title, 0, ...above)
+}
+
 /**
- * The plain text with the whole overview above what was said. In text, nobody can tell any more what has landed between
- * the sections.
+ * The plain text of these blocks. In text, nobody can tell any more what has landed between the sections.
  *
  * @returns {string|null} null if everything stands in its place
  */
-export function textWithOverviewAbove(doc) {
-    const late = listLateParts(doc).flat()
-    const own = listOwnBlocks(doc)
-    const first = own.findIndex(({ text }) => parseHeading(text))
-    if (!late.length || first < 0) return null
-    return own.toSpliced(first, 0, ...late).flatMap(({ node }) => listLines(node)).join('\n\n')
-}
+export const textWithOverviewAbove = (doc) => listWithOverviewAbove(doc)?.flatMap(({ node }) => listLines(node)).join('\n\n') ?? null
 
 /** Position of the cursor in front of the first word below title and date, also if that stands in a list */
 export function findBeginning(doc) {
@@ -332,12 +351,14 @@ function replaceName(tr, schema, { node, pos }, person) {
 
 /** Sections of the same person become one where one directly follows the other, but none that is too long to read, see cutLong() */
 function joinSections(tr, wanted, borders) {
+    const isDivided = (from, to) => listBlocks(tr.doc).some(block => block.pos > from && block.pos < to && isTopic(block))
     for (let i = 1, all = listHeadings(tr.doc); i < all.length;) {
         const [previous, next] = [all[i - 1], all[i]]
         const textOf = (heading, behind) => listOwnBlocks(tr.doc).slice(heading.index + 1, behind?.index).map(({ text }) => text.trim()).filter(Boolean).join(' ')
         const belongsTogether = previous.key === wanted && next.key === wanted
             && next.start - previous.end < SECTION_GAP_SECONDS
             && !borders.includes(next.start)
+            && !isDivided(previous.block.pos, next.block.pos)
             && !areTooLong(textOf(previous, next), textOf(next, all[i + 1]))
         if (!belongsTogether) {
             i++
@@ -521,7 +542,14 @@ export function selectedWord(editor) {
     return text.includes('\ufffc') ? '' : text.trim().replace(/^[.,;:!?„“"»«()]+|[.,;:!?„“"»«()]+$/g, '')
 }
 
-const findInSpoken = (doc, wrong, right) => listSpoken(doc).flatMap(({ pos, text }) => findWord(text, wrong, right)
+/** The headings of Scribe itself. A dictation may have the same ones, and there somebody has said them. */
+function listTitles(doc) {
+    const blocks = listBlocks(doc)
+    if (!blocks.some(({ text }) => parseHeading(text))) return []
+    return blocks.filter(({ node, text }) => node.type.name === 'heading' && ['overview', 'transcript', ...KINDS].some(id => isHeadingOf(id, text))).map(({ pos }) => pos)
+}
+
+const findInSpoken = (doc, wrong, right, titles = listTitles(doc)) => listSpoken(doc).filter(({ pos }) => !titles.includes(pos)).flatMap(({ pos, text }) => findWord(text, wrong, right)
     .map(({ from, to }) => ({ from: pos + 1 + from, to: pos + 1 + to })))
 
 export const countWord = (editor, wrong, right) => findInSpoken(editor.state.doc, wrong, right).length

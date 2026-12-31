@@ -8,7 +8,6 @@
         popup-role="dialog"
         placement="bottom-start"
         shift-cross-axis
-        @after-show="focusName"
         @update:shown="isShown => isShown || close()">
         <!-- It opens at the name in the text, which belongs to the editor -->
         <template #trigger><span class="section-person__anchor" :style="place" /></template>
@@ -21,7 +20,8 @@
             :voice="canBeMe && (isGoingThrough || !isMe) ? section.name : null"
             :is-me="isMe"
             @submit="(name, user) => assign({ name, userId: user?.id ?? null })"
-            @cancel="close">
+            @cancel="close"
+            @focusin="focusName">
             <p ref="quoteBox" class="section-person__quote" :style="quoteHeight && { minHeight: `${quoteHeight}px` }"><q>{{ quote }}</q></p>
             <div class="section-person__scope">
                 <fieldset v-if="count > 1 || cuts.length">
@@ -56,6 +56,7 @@ import { currentPerson } from '../utils/currentPerson.js'
 import { isSamePerson, isUnnamed, listChoices } from '../utils/overview.js'
 import { splitSentences } from '../utils/sections.js'
 import { shorten } from '../utils/shorten.js'
+import { clearMark, markSection } from '../utils/showPassage.js'
 import { personKey } from '../utils/transcriptDocument.js'
 import { offerUndo, tell, tellError } from '../utils/tell.js'
 
@@ -83,13 +84,24 @@ const props = defineProps({
     canName: { type: Boolean, default: true },
     /** Not after reading along, or if somebody may only read it */
     canBeMe: { type: Boolean, default: true },
+    /** The document is closed for a moment and opened anew */
+    isAway: { type: Boolean, default: false },
     /** Not during a recording: the text goes on growing, and undo would take away its end */
     canUndo: { type: Boolean, default: true },
 })
 
-/** The popover puts the cursor on the first choice. Then a typed name went nowhere, and the space bar changed the choice. */
+/**
+ * The popover puts the cursor on the first choice. Then a typed name went nowhere, and the space bar changed the choice. Its event
+ * "after-show" waits for the end of an animation, and there is none for whoever has asked for less motion.
+ */
 const form = ref(null)
-const focusName = () => form.value?.$el?.querySelector?.('input:not([type=radio])')?.focus()
+let isOpening = false
+function focusName() {
+    if (!isOpening) return
+    isOpening = false
+    // It focuses the choice twice in a row
+    setTimeout(() => form.value?.$el?.querySelector?.('input:not([type=radio])')?.focus())
+}
 /** Everybody has a name now, see openUnnamed() */
 const emit = defineEmits(['done'])
 
@@ -148,7 +160,8 @@ function show(index) {
     if (!element) return close()
     if (isGoingThrough.value) {
         element.scrollIntoView({ block: 'center' })
-        element.animate([{ backgroundColor: 'var(--color-primary-element-light)' }, { backgroundColor: 'transparent' }], { duration: 2500, easing: 'ease-in' })
+        // Until the next one: whoever types a name still wants to see whom it is for
+        markSection(element, { isHeld: true })
     }
     const { left, top, width, height } = (element.querySelector('strong, b, .mention') ?? element).getBoundingClientRect()
     place.value = { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` }
@@ -159,6 +172,7 @@ function show(index) {
     cuts.value = props.getCuts(found)
     // Whoever has put the cursor somewhere means this sentence
     rest.value = (cuts.value.find(({ isAtCursor }) => isAtCursor) ?? cuts.value[0])?.rest ?? ''
+    isOpening = true
     section.value = { ...found, index, total: all.length, all }
 }
 
@@ -166,6 +180,7 @@ function show(index) {
 const NEXT_MS = 4000
 let closedAt = 0
 function close() {
+    if (section.value && isGoingThrough.value) clearMark()
     section.value = null
     quoteHeight.value = 0
     closedAt = Date.now()
@@ -208,33 +223,49 @@ function sectionOf(target) {
 function onClick({ target }) {
     const index = sectionOf(target)
     if (index < 0) return
+    // The form goes there before it closes here, and nobody else would take this mark away
+    if (section.value && isGoingThrough.value) clearMark()
     isGoingThrough.value = false
     people.value = []
     show(index)
 }
+/** Text puts the cursor at the end of every document it opens. It only says something once somebody has been there. */
+let hasBeenInText = false
+/** Whoever only passes the text with Tab has not been there */
+const PASSING = ['Tab', 'Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'Escape']
+function onKey({ key }) {
+    if (!PASSING.includes(key)) hasBeenInText = true
+}
+// With a new title or the more accurate text it is opened anew, and the cursor is at the end again
+watch(() => props.isAway, (is) => { if (is) hasBeenInText = false }, { flush: 'sync' })
 /** The cursor stays away from the name. Behind the "@", Text would open its own list of people beside the form. */
 function onPress(event) {
     if (sectionOf(event.target) >= 0) event.preventDefault()
+    else hasBeenInText = true
 }
 // Before the editor gets it
 onMounted(() => {
     props.document.addEventListener('mousedown', onPress, true)
+    props.document.addEventListener('keydown', onKey, true)
     props.document.addEventListener('click', onClick)
 })
 onBeforeUnmount(() => {
+    if (section.value && isGoingThrough.value) clearMark()
     props.document.removeEventListener('mousedown', onPress, true)
+    props.document.removeEventListener('keydown', onKey, true)
     props.document.removeEventListener('click', onClick)
 })
 
 defineExpose({
     /** The text has to hold still, also a moment after the form: otherwise the next click hits another name */
     isInUse: () => section.value !== null || Date.now() - closedAt < NEXT_MS,
-    /** Without a mouse: begin at the section with the cursor, or at the first one */
+    /** Without a mouse: begin at the section with the cursor, otherwise at the first voice without a name. That is what most people come for. */
     open() {
         isGoingThrough.value = true
         isUnnamedOnly.value = false
         people.value = []
-        show(Math.max(0, props.getCurrent()))
+        const current = hasBeenInText ? props.getCurrent() : -1
+        show(current >= 0 ? current : Math.max(0, props.getSections().findIndex(({ name }) => isUnnamed(name))))
     },
     /** Once to every voice without a name */
     openUnnamed() {

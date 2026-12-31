@@ -74,7 +74,7 @@ const QUARTER = 15
  * @returns {string[]}
  */
 export function defaultTitles(purpose, began) {
-    // Whoever keeps what they have read along keeps a conversation
-    const name = purpose === Purpose.CAPTIONS ? t('scribe', 'Conversation') : purposeLabel(purpose)
+    // “Read along” is what somebody does, not what it was. Mostly it is a lecture: all test persons looked for that word in the list.
+    const name = purpose === Purpose.CAPTIONS ? t('scribe', 'Lecture') : purposeLabel(purpose)
     return [new Date(began.getTime() - began.getMinutes() % QUARTER * 60_000), began].map(time => titleWithTime(name, time))
 }

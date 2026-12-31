@@ -51,6 +51,31 @@ describe('follow the newest text', () => {
         grow(1600)
         expect(scroller.scrollTop).toBe(1600)
     })
+    it('in large letters, a small step up is enough, and a line that is new does not look like one', async () => {
+        const { isAway } = await follow()
+        grow(1200) // the scroll event comes later, and by then there is another line
+        height = 1319
+        scroller.dispatchEvent(new Event('scroll'))
+        expect(isAway.value).toBe(false)
+        grow(1319)
+        expect(scroller.scrollTop).toBe(1319)
+        scroller.scrollTop = 819
+        scroller.dispatchEvent(new Event('scroll'))
+        scrollTo(779) // one press of the arrow key
+        grow(1400)
+        expect(scroller.scrollTop).toBe(779)
+        expect(isAway.value).toBe(true)
+    })
+    it('a text that has become shorter is at its end, nobody has scrolled up', async () => {
+        const { isAway } = await follow()
+        grow(1200)
+        scrollTo(700)
+        height = 1100
+        scrollTo(600)
+        expect(isAway.value).toBe(false)
+        grow(1300)
+        expect(scroller.scrollTop).toBe(1300)
+    })
     it('does not move the text away from under the mouse while someone is about to click a name in it', async () => {
         let isPointed = true
         await follow(undefined, { isPointedAt: () => isPointed })

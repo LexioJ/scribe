@@ -1,3 +1,4 @@
+import { countHeardAgain } from './heardAgain.js'
 import { dropRepeatedStart } from './sections.js'
 import { newWords } from './whisperWords.js'
 
@@ -11,10 +12,13 @@ const MIN_SKIPPED_S = 0.5 // of speech between two windows
 const SAME_S = 0.6
 /** So much of what was held back has to be there in the next window. Now and then Whisper leaves something out. */
 const HEARD_AGAIN = 0.65
-const TAIL_WORDS = 15
+const TAIL_WORDS = 25 // Nobody says more in what two windows have in common
 
 const bare = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-const isSame = (one, other) => bare(one.text) === bare(other.text) && bare(one.text) !== ''
+/** "%" alone, or at the end of "15%". Whisper cuts it off, and the next window may begin with it. */
+const signOf = ({ text }) => text.match(/([%°€$])[^\p{L}\p{N}]*$/u)?.[1] ?? ''
+const isSign = (word) => bare(word.text) === '' && signOf(word) !== ''
+const isSame = (one, other) => isSign(one) || isSign(other) ? signOf(one) !== '' && signOf(one) === signOf(other) : bare(one.text) === bare(other.text) && bare(one.text) !== ''
 const textOf = (words) => words.map(({ text }) => text).join(' ')
 const split = (text) => text.split(/\s+/).filter(Boolean)
 const hasDigit = ({ text }) => /\d/.test(text)
@@ -23,9 +27,19 @@ const count = (text, sign) => text.match(sign)?.length ?? 0
 /** Nobody needs longer for it. "740" is a long word. */
 const longest = (text) => 0.25 + 0.1 * count(text, /\p{L}/gu) + 0.45 * count(text, /\p{N}/gu)
 /** Whisper gives the silence in front of a word to that word. It was said at the end of this time. */
-const spokenFrom = ({ text, start, end }) => Math.max(start, end - longest(text))
+export const spokenFrom = ({ text, start, end }) => Math.max(start, end - longest(text))
 const middle = (word) => (spokenFrom(word) + word.end) / 2
 const spokenSeconds = (words) => words.reduce((sum, word) => sum + word.end - spokenFrom(word), 0)
+
+/** People do not speak evenly, so more of the words may lie in the part that was heard before */
+const UNEVEN = 1.7
+
+/** Without times: what is new behind the words that were written */
+function withoutRepeated(tail, words, most) {
+    const texts = words.map(({ text }) => text)
+    const count = countHeardAgain(tail.map(({ text }) => text), texts, most)
+    return count ? texts.slice(count) : split(dropRepeatedStart(textOf(tail), textOf(words)))
+}
 
 /**
  * Joins the windows of Whisper to one text. They overlap by five seconds, so the next one hears the end of this one once more,
@@ -54,19 +68,19 @@ export function createJoint() {
     }
 
     /** Where the words begin that are not written yet */
-    function findStart(words, from, looksBack) {
+    function findStart(words, from, looksBack, stitchFrom) {
         const last = tail.at(-1)
         if (last && last.start === null) {
             // Nobody knows which part that was
             const first = words.findIndex(word => middle(word) > from)
             if (first < 0) return words.length
-            const text = textOf(words.slice(first))
-            return words.length - split(dropRepeatedStart(textOf(tail), text)).length
+            return words.length - withoutRepeated(tail, words.slice(first), words.slice(first).filter(word => word.start < stitchFrom).length).length
         }
         let same = null
         if (last && looksBack) {
             words.forEach((word, i) => {
-                const apart = Math.abs(middle(word) - middle(last))
+                // A sign has its place at the end of its number
+                const apart = isSign(word) || isSign(last) ? Math.abs(word.end - last.end) : Math.abs(middle(word) - middle(last))
                 if (isSame(word, last) && apart < (same?.apart ?? SAME_S)) same = { i, apart }
             })
         }
@@ -89,6 +103,8 @@ export function createJoint() {
 
     function isHeardAgain(words) {
         const there = words.filter(word => spokenFrom(word) < heldUntil)
+        // Only the "%" of "15%" is no other hearing of it
+        if (there.length && there.every(isSign)) return false
         // One long word is no other hearing of several, unless it is a number: "740" for "7 Folgo"
         const areEnough = there.length * 2 >= held.length || there.some(hasDigit)
         return there.length >= held.length || (areEnough && spokenSeconds(there) >= HEARD_AGAIN * spokenSeconds(held))
@@ -115,7 +131,8 @@ export function createJoint() {
         if (words[0]?.start === null) {
             written.push(...letGo())
             // Better twice than lost, but not in the very same words
-            const rest = split(dropRepeatedStart(textOf(tail), textOf(words))).map(text => ({ text, start: null, end: null }))
+            const most = Math.ceil(words.length * Math.max(0, stitchFrom - start) / (end - start) * UNEVEN)
+            const rest = withoutRepeated(tail, words, most).map(text => ({ text, start: null, end: null }))
             tail = [...tail, ...rest].slice(-TAIL_WORDS)
             told = end
             return { words: [...written, ...rest], start: began, end }
@@ -123,17 +140,17 @@ export function createJoint() {
 
         const looksBack = stitchFrom > start
         let from = Math.max(start, until)
-        let first = findStart(words, from, looksBack)
+        let first = findStart(words, from, looksBack, stitchFrom)
         if (held.length && isPassedOver(words.slice(first))) {
             from = held.at(-1).end
             written.push(...letGo())
         } else if (held.length && !isHeardAgain(words.slice(first))) {
             written.push(...letGo())
             from = until
-            first = findStart(words, from, looksBack)
+            first = findStart(words, from, looksBack, stitchFrom)
         } else if (!held.length && stitchFrom - from > PAUSE_S && loudSeconds(from, stitchFrom) < MIN_SKIPPED_S) {
             from = stitchFrom
-            first = findStart(words, from, looksBack)
+            first = findStart(words, from, looksBack, stitchFrom)
         }
         const fresh = words.slice(first).map(word => word === words[0] || word.start < from ? { ...word, start: Math.min(word.end, Math.max(from, spokenFrom(word))) } : word)
         let certain = fresh.length

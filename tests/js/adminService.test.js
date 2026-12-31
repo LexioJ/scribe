@@ -72,6 +72,36 @@ describe('AI for texts', () => {
         expect(page.root.textContent).toContain('Nothing is set up yet')
     })
 
+    describe('nobody takes the default for a fault while there is no AI', () => {
+        const waits = (page) => page.root.querySelector('.waits')?.textContent ?? null
+        const label = (page) => page.radio('nextcloud').closest('label').textContent
+
+        it.each(['missing', 'off'])('its state stands beside it, and that nothing has to be done: %s', async (state) => {
+            const page = await open(AdminText, { nextcloudText: state })
+            expect(page.radio('nextcloud').checked).toBe(true)
+            expect(label(page)).toMatch(/^AI of this Nextcloud Waits for an AI\s*Until there is one, no text goes to an AI\. If you do not want one, you do not have to do anything\. /)
+        })
+
+        it('it goes as soon as there is one, or something else is chosen', async () => {
+            env.axios.get = vi.fn(async () => ({ data: { text: 'ready' } }))
+            const page = await open(AdminText, { nextcloudText: 'soon' })
+            expect(waits(page)).toBe('Waits for an AI')
+            await page.choose('off')
+            expect(waits(page)).toBeNull()
+            await page.choose('nextcloud')
+            expect(waits(page)).toBe('Waits for an AI')
+            window.dispatchEvent(new Event('focus'))
+            await flush()
+            expect(waits(page)).toBeNull()
+            expect(label(page)).not.toContain('Until there is one')
+        })
+
+        it('the speech service needs none: it is off by itself, and cannot be chosen before it works', async () => {
+            const page = await open(AdminSpeech, { nextcloudSpeech: { state: 'missing', hasPlain: false } })
+            expect([page.radio('off').checked, page.radio('nextcloud').disabled, waits(page)]).toEqual([true, true, null])
+        })
+    })
+
     it('counts the own server only once it has an address, and forgets the key in the page', async () => {
         const page = await open(AdminText)
         await page.choose('server')

@@ -161,7 +161,6 @@ export const ConnectionState = {
  * @property {function(ConnectionOptions): Promise<void>} connect - Connect to transcription engine
  * @property {function(): void} disconnect - Disconnect from engine
  * @property {function(Float32Array|ArrayBuffer): void} sendAudio - Send audio data
- * @property {function(): void} clearSegments - Clear all segments
  * @property {function(): Promise<void>} manualReconnect - Manually reconnect
  * @property {Promise<ConnectionState>} configReady - Promise that resolves when config is ready
  * @property {typeof ConnectionState} ConnectionState - Connection state enum

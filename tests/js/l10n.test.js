@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { isHeadingOf } from '../../src/utils/noteKinds.js'
+import { parseLine } from '../../src/utils/agendaDocument.js'
+import { isAgendaHeading, isHeadingOf } from '../../src/utils/noteKinds.js'
 
 function sources(dir) {
     return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
@@ -50,4 +51,14 @@ it('German with "Sie" never says "du"', () => {
 it('headings in documents are recognized in every language that the interface has', () => {
     const texts = { overview: 'Overview', decision: 'Decisions', task: 'Tasks', question: 'Open questions', point: 'Notes' }
     for (const language of ['de', 'de_DE', 'en']) for (const [id, text] of Object.entries(texts)) expect([language, id, isHeadingOf(id, load(language)[text])]).toEqual([language, id, true])
+})
+
+it.each(['de', 'de_DE', 'en'])('the agenda of a call is recognized in %s, whoever reads the document', (language) => {
+    const texts = load(language)
+    expect(isAgendaHeading(texts.Agenda)).toBe(true)
+    const marks = { now: 'now', done: 'done', before: 'before the transcript', notReached: 'not reached', removed: 'removed' }
+    for (const [mark, text] of Object.entries(marks)) expect(parseLine(`2. Budget (00:01:00) – ${texts[text]}`)).toEqual({ number: 2, title: 'Budget', at: 60, mark })
+    const counted = { early: 'now, began {minutes} min before the transcript', took: 'took {minutes} min' }
+    for (const [mark, text] of Object.entries(counted)) expect(parseLine(`2. Budget (10 min) (00:01:00) – ${texts[text].replace('{minutes}', '12')}`)).toEqual({ number: 2, title: 'Budget', planned: 10, at: 60, mark: `${mark}:12` })
+    expect(parseLine(`2. Budget (10 min) – ${texts['now again']}`).mark).toBe('again')
 })

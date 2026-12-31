@@ -19,6 +19,11 @@
         </button>
         <!-- Always there and always as high: whoever is about to click must not see everything move when the contacts arrive -->
         <div ref="list" class="person-form__groups">
+            <!-- In the list, where they are missing: nothing else has to move for it. Always there, otherwise a screen reader says nothing. -->
+            <div v-if="there.length" class="person-form__there">
+                <p role="status">{{ thereText }}</p>
+                <button v-if="isNamesake" type="button" @click="$emit('submit', typed, null)">{{ t('scribe', 'Add somebody else with this name') }}</button>
+            </div>
             <section v-for="group in groups" :key="group.label">
                 <h4>{{ group.label }}</h4>
                 <ul :aria-label="group.label">
@@ -40,6 +45,7 @@
             <NcButton variant="tertiary" @click="$emit('cancel')">{{ t('scribe', 'Cancel') }}</NcButton>
             <NcButton type="submit" variant="primary" :disabled="!name.trim()">{{ t('scribe', 'Apply') }}</NcButton>
         </div>
+        <slot name="below" />
     </form>
 </template>
 
@@ -59,6 +65,8 @@ const props = defineProps({
     people: { type: Array, default: () => [] },
     /** Keys of those who are not offered */
     without: { type: Array, default: () => [] },
+    /** Everybody who is there already and must not come twice, only where somebody is added: [{ key, name, userId }]. They are not offered, but named. */
+    there: { type: Array, default: () => [] },
     /** async (words) => everybody else who matches: [{ key, name, userId, avatar, email, detail }] */
     search: { type: Function, default: findContacts },
     foundLabel: { type: String, default: () => t('scribe', 'Contacts') },
@@ -72,8 +80,8 @@ const props = defineProps({
     /** What else can be done if nobody was found, as a sentence */
     nobodyHint: { type: String, default: '' },
 })
-/** submit: name, account ({ id, displayName } or null), entry of the list */
-const emit = defineEmits(['submit', 'cancel'])
+/** submit: name, account ({ id, displayName } or null), entry of the list. there: somebody has typed the name of this one, who is there already. */
+const emit = defineEmits(['submit', 'cancel', 'there'])
 
 defineExpose({
     /** Somebody has typed something that is not applied yet */
@@ -81,11 +89,24 @@ defineExpose({
     focus: () => input.value.focus(),
 })
 
+const MOST_NAMED = 3
 const inputId = `person-${useId()}`
 const input = ref(null)
 const list = ref(null)
 const name = ref(props.initialName)
-const { query, me, matches, present, found, hasFailed, isAnswered, find, stop, searchFor } = usePeopleSearch({ people: () => props.people, search: words => props.search(words), without: () => props.without })
+const { query, me, matches, present, found, hasFailed, isAnswered, find, stop, searchFor } = usePeopleSearch({ people: () => props.people, search: words => props.search(words), without: () => [...props.without, ...props.there.map(({ key }) => key)] })
+const typed = computed(() => name.value.trim().replace(/\s+/g, ' '))
+const isTypedName = person => person.name.toLowerCase() === typed.value.toLowerCase()
+/** Whoever misses somebody in the list sees where they are */
+const thereText = computed(() => {
+    if (!typed.value) return ''
+    const meant = props.there.filter(isTypedName)
+    const found = meant.length ? meant : props.there.filter(person => person.name.toLowerCase().includes(typed.value.toLowerCase()))
+    const names = [...new Set(found.map(person => person.name))].slice(0, MOST_NAMED).join(', ')
+    return names && t('scribe', 'There already: {names}', { names }, undefined, { escape: false, sanitize: false })
+})
+/** Two people may have the same name. In the text only the account tells them apart, so there is only one without. */
+const isNamesake = computed(() => props.there.some(isTypedName) && !props.there.some(person => isTypedName(person) && person.userId === null))
 const meButton = ref(null)
 const meLabel = t('scribe', 'That\'s me')
 
@@ -126,6 +147,8 @@ async function submit() {
         const listed = groups.value.flatMap(({ people }) => people)
         return listed.length === 1 ? choose(listed[0]) : move(1)
     }
+    const already = props.there.find(isTypedName)
+    if (already) return emit('there', already)
     if (name.value.trim()) emit('submit', name.value.trim(), null)
 }
 
@@ -168,6 +191,16 @@ onMounted(() => {
     font-size: inherit;
     font-weight: 600;
     color: var(--color-text-maxcontrast);
+}
+.person-form__there p:not(:empty) {
+    margin: 0;
+    padding: 6px 0;
+    overflow-wrap: anywhere;
+}
+.person-form__there button {
+    min-height: 34px;
+    margin: 0 0 6px;
+    padding: 2px 12px;
 }
 .person-form__nobody {
     margin: 0;

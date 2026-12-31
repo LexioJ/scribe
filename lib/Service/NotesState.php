@@ -85,8 +85,8 @@ class NotesState {
             && is_string($person) && mb_strlen($person) <= self::MAX_NAME
             && ($at === null || is_int($at) || is_float($at))
             && (!isset($note['id']) || self::isId($note['id']));
-        // Only suggestions have an id
-        return $isValid ? ['kind' => $kind, 'text' => $text, 'person' => $person, 'at' => $at] + (isset($note['id']) ? ['id' => $note['id']] : []) : null;
+        // Only suggestions have an id, and only notes among them are held back
+        return $isValid ? ['kind' => $kind, 'text' => $text, 'person' => $person, 'at' => $at] + (isset($note['id']) ? ['id' => $note['id']] : []) + (($note['isHeld'] ?? false) === true ? ['isHeld' => true] : []) : null;
     }
 
     private static function isId(mixed $id): bool {

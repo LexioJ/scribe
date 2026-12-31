@@ -1,6 +1,6 @@
 import { loadState } from '@nextcloud/initial-state'
 import { callEngines, Provider } from '../utils/engineChoice.js'
-import { needsPack, wasUnanswered } from '../utils/languagePack.js'
+import { needsPack, wasInVain } from '../utils/languagePack.js'
 import { findModel } from '../utils/modelCache.js'
 import { checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
 
@@ -11,8 +11,8 @@ async function canBrowserListen(language, chosen, isModelReady) {
     if (status === 'available') return true
     if (!needsPack(status)) return false
     // As in the app: the language pack is loaded when it is needed. Not if Whisper is there, and the administrators have
-    // chosen it, or the pack did not come the last time.
-    return !isModelReady || (chosen !== Provider.TRANSFORMERS && !wasUnanswered(mapToBcp47(language)))
+    // chosen it, or the pack did not come the last time, or somebody has said no.
+    return !isModelReady || (chosen !== Provider.TRANSFORMERS && !wasInVain(mapToBcp47(language)))
 }
 
 const callConfig = () => loadState('core', 'capabilities', {}).spreed?.config?.call ?? {}

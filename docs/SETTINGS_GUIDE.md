@@ -18,7 +18,7 @@ Every change is saved immediately, except for the server address, which has its 
 | Words of your organization | Right spelling of names and technical terms for everyone |
 | Name of this Nextcloud in texts | What users call this Nextcloud |
 | Speaking times | Whether the timeline above a transcript shows how long each person spoke |
-| Consent | Whether users confirm everyone's consent before meetings, captions and transcripts of calls |
+| Consent | Whether users confirm before meetings and transcripts of calls that everyone has agreed, and before reading along that whoever is speaking has. In a hall nobody can ask everyone. If your rules want the consent of all people present there as well, tell your users |
 
 The Whisper model (80 MB) is downloaded once from huggingface.co to your Nextcloud. Browsers get it from there.
 
@@ -35,12 +35,13 @@ Take your letterhead in Word and write placeholders where the text should go. A 
 | Placeholder | Filled by |
 |---|---|
 | `{{Title}}`, `{{Date}}`, `{{Time}}` (start – end), `{{Start}}`, `{{End}}`, `{{Duration}}`, `{{Participants}}`, `{{Transcript}}` | the transcript |
+| `{{Agenda}}` | the agenda at the top of the transcript with the planned minutes, if the Agenda Bot was switched on in the call. Otherwise users can write something |
 | `{{Summary}}` | the AI you have chosen, see below |
 | `{{Decisions}}`, `{{Tasks}}`, `{{Open points}}` | the overview of the meeting or call, if people wrote something down there, otherwise the AI |
 | `{{Notes}}` | the overview of the meeting or call, never the AI. If nothing stands there, users can write something |
 | `{{Next meeting: When does the group meet again?}}` | the AI, following your instruction |
 
-German names work too: Titel, Datum, Uhrzeit, Beginn, Ende, Dauer, Teilnehmende, Transkript, Zusammenfassung, Beschlüsse, Aufgaben, Offene Punkte, Notizen.
+German names work too: Titel, Datum, Uhrzeit, Beginn, Ende, Dauer, Teilnehmende, Transkript, Tagesordnung, Zusammenfassung, Beschlüsse, Aufgaben, Offene Punkte, Notizen.
 
 If a template has no section for something from the overview, for example for the notes, users see that before they create the document.
 
@@ -51,7 +52,7 @@ The example templates are in German for users with a German interface and in Eng
 | Choice | What it means |
 |---|---|
 | Off | No text goes to an AI, and users do not see any button for it |
-| AI of this Nextcloud | The default. Uses the task "Free text to text prompt" of another app |
+| AI of this Nextcloud | The default. Uses the task "Free text to text prompt" of another app. As long as there is none, it says "Waits for an AI", no text goes to an AI, and users see no button for it |
 | Own server or service | Only for Scribe. Any server with the OpenAI interface: address, model and, if needed, a key. **What was said goes to this address**, whether it is in your organization or not |
 
 For the AI of Nextcloud with "OpenAI and LocalAI integration" (other apps may offer the same task):
@@ -76,6 +77,18 @@ The quality depends on the AI model. In December 2026 we measured 14 open models
 | Qwen 4 35B | 37 GB | For a server with 48 GB. Good drafts without thinking, but lower the temperature: `{"reasoning_effort": "none", "temperature": 0.3}`, see below. With its defaults, every tenth German answer had a Chinese word in it, this way none of 39. Scribe marks such words |
 
 Smaller ones, such as Qwen 3.5 9B or gpt-oss 20B, invent more and need clearly more corrections. Very small ones (about 2 billion parameters) miss decisions and invent dates. For long meetings a larger model is worth it: in one test with a panel discussion of two hours, in which nobody was given a task, Qwen 3.5 9B wrote down 25 tasks and Mistral 5 Nano none.
+
+#### For “Look through the text”
+
+With this button below the overview, the AI reads a whole finished transcript and suggests decisions, tasks, open questions and notes. That asks more of a model than minutes do. Measured in December 2026 with seven models and invented meetings of one and two hours:
+
+| | Decisions and tasks found | |
+|---|---|---|
+| **About 30 billion parameters or more** (Gemma 4 31B, Muse Glimmer 1.5, Qwen 4 35B) | 81 to 100 % | Good enough. In 4 bit they need a graphics card with 24 GB, Qwen 4 35B one with about 48 GB |
+| Mistral 5 Nano | mostly 88 to 100 % | Good, but sometimes it thinks without an end. Then Scribe shows what it has found before, with repetitions |
+| **8 to 20 billion parameters** (Ministral 3 8B, Qwen 3.5 9B, gpt-oss 20B) | about 40 to 90 % | Not good enough: they miss more and get more wrong, and some give two to three times as many suggestions |
+
+Every model has mistakes. In a discussion in which nobody decided anything, all of them still suggested some decisions, mostly what others had decided elsewhere. So nothing gets into the transcript until somebody accepts it. An hour of conversation is about 8 tasks for the AI, two hours are 14. If Nextcloud starts one a minute, that takes about 9 and 15 minutes, with workers much less.
 
 The app *OpenAI and LocalAI integration* allows 1000 tokens for each answer by default. That is not enough: many current models "think" before they answer, which mostly took them 1500 to 5000 tokens in our tests, and with the default nothing arrived at all. The AI "did not deliver a result" then. Others need up to 1500 tokens for a long conversation, otherwise the end is missing. So in the settings of that app, raise **Max output tokens per request** to 16000. If the model runs in Ollama, also give it room for 32000 tokens (`OLLAMA_CONTEXT_LENGTH`). On graphics cards with less than 24 GB it has 4000 by default, and a request of Scribe alone can take more than that.
 

@@ -104,6 +104,20 @@ foreach ([
 ] as [$text, $words]) {
     check("without a text: $text", $text, $read(explode('|', $words)));
 }
+// Languages without spaces: Whisper cuts them into words all the same
+$zh = ['我们今天开会。大家都到了吗？好的，用 Scribe 开始', '我们|今天|开会。|大家|都|到|了|吗？|好的，|用|Scribe|开始'];
+check('Chinese has no spaces between words', $zh[0], $w->write(array_map(fn (array $s): array => $s + ['name' => 'A'], $w->parseResponse(['words' => $timed(explode('|', $zh[1])), 'segments' => [['start' => 0, 'end' => 9, 'text' => $zh[0]]]])), false));
+check('… and its sentences end all the same', ['我们今天开会。', '大家都到了吗？', '好的，用 Scribe 开始'], array_column($w->parseResponse(['words' => $timed(explode('|', $zh[1])), 'segments' => [['start' => 0, 'end' => 9, 'text' => $zh[0]]]]), 'text'));
+check('… also with a border between two segments, and without a text', ['我们今天开会', '我们今天开会'], [$read(['我们', '今天', '开会'], '我们', '今天开会'), $read(['我们', '今天', '开会'])]);
+check('… but a space somebody has meant stays', '我们今天开会 讨论预算', $read(['我们', '今天', '开会', '讨论', '预算'], '我们今天开会 讨论预算'));
+check('Japanese', '今日は会議です。', $read(['今日', 'は', '会議', 'です。'], '今日は会議です。'));
+check('Thai, as in the text', 'วันนี้เราประชุม เรื่องงบ', $read(['วันนี้', 'เรา', 'ประชุม', 'เรื่อง', 'งบ'], 'วันนี้เราประชุม เรื่องงบ'));
+check('Korean has spaces', '오늘 회의가 있습니다.', $read(['오늘', '회의가', '있습니다.'], '오늘 회의가 있습니다.'));
+check('something in brackets within a word', 'Alle Kolleg(innen) kommen (hoffentlich).', $read(explode('|', 'Alle|Kolleg|(innen)|kommen|(hoffentlich).'), 'Alle Kolleg(innen) kommen (hoffentlich).'));
+check('two voices without a space between them stay two', ['我们开会', '好的'], array_column($w->parseResponse(['words' => $timed(['我们', '开会', '好的']), 'segments' => [['start' => 0, 'end' => 0.6, 'text' => '我们开会', 'speaker' => 'a'], ['start' => 0.6, 'end' => 0.9, 'text' => '好的', 'speaker' => 'b']]]), 'text'));
+$cjk = fn (float $a, float $b, string $t): array => ['start' => $a, 'end' => $b, 'text' => $t, 'name' => 'A'];
+check('a sentence without spaces is more than a word: silence behind it begins a section', 2, substr_count($w->write([$cjk(0, 3, '我们今天开会讨论预算。'), $cjk(12, 14, '大家好。')], true), '**A**'));
+check('live text without spaces fills gaps as well', ['好的。', '服务器没有听到这一句话'], array_column($w->fillGaps([$seg(0, 2, '好的。')], [['start' => 10.0, 'end' => 16.0, 'text' => '服务器没有听到这一句话']]), 'text'));
 check('a text without some of the words', 'Also 48.000 Euro und 9.30 Uhr.', $read(explode('|', 'Also|48|.000|Euro|und|9|.30|Uhr.'), '48.000 Euro 9.30 Uhr.'));
 check('a border between two segments does not tell', '48.000 Euro. – Ja.', $read(explode('|', '48|.000|Euro.|–|Ja.'), '48', '.000 Euro.', '– Ja.'));
 check('a text the server has built from the words says nothing about them', str_replace('15%', '15 %', $told), $read($cut, implode(' ', $cut)));
@@ -136,7 +150,9 @@ check('accounts become mentions', "@[Anna \\[x\\]](mention://user/a%40b.at) *(00
 $named = $w->assignNames($two, [['from' => 0, 'name' => '@Anna'], ['from' => 4.5, 'name' => 'Ben']], $voice);
 $text = "**@Anna** *(00:00:00 - 00:00:04)*\n\nGuten Morgen zusammen.\n\n**Ben** *(00:00:05 - 00:00:09)*\n\nHallo Anna. Fangen wir an.";
 check('sections', $text, $w->write($named, true));
-check('dictation', "Guten Morgen zusammen.\n\nHallo Anna. Fangen wir an.", $w->write($named, false));
+// Nobody sees a name there, and one person dictates: a voice the server takes for another one is no reason for a paragraph
+check('dictation', 'Guten Morgen zusammen. Hallo Anna. Fangen wir an.', $w->write($named, false));
+check('… above all not in the middle of a sentence', "Bitte bestell die Tische bis Freitag.\n\nDanke.", $w->write([$seg(0, 2, 'Bitte bestell') + ['name' => 'Person 1'], $seg(2, 4, 'die Tische') + ['name' => 'Person 2'], $seg(4, 5, 'bis Freitag.') + ['name' => 'Person 1'], $seg(12, 13, 'Danke.') + ['name' => 'Person 2']], false));
 $n = fn (float $a, float $b, string $t): array => ['start' => $a, 'end' => $b, 'text' => $t, 'name' => 'A'];
 check('new section after silence', 2, substr_count($w->write([$n(0, 1, 'Das ist gut.'), $n(6, 7, 'Weiter.')], true), '**A**'));
 check('short start waits', 1, substr_count($w->write([$n(0, 1, 'Ja.'), $n(8, 9, 'Weiter geht es.')], true), '**A**'));
@@ -165,6 +181,8 @@ check('… not if it was changed', false, $w->endsWith($long, 2, ['Neu eins', 'n
 check('… never without text', false, $w->endsWith($doc, 1, ['']));
 check('a change above does not count', $w->hashBody($long, 2), $w->hashBody(str_replace('Alt eins', 'Ganz neu', $long), 2));
 check('a change below does', false, $w->hashBody($long, 2) === $w->hashBody($long . "\nNotiz\n", 2));
+// A tidied dictation has no title and no date, and somebody goes on dictating
+check('replace only the last paragraph, with nothing above the text', "## Punkte\n\nSehr geehrte Frau Huber,\n\nNeu.\n", $w->replaceBody("## Punkte\n\nSehr geehrte Frau Huber,\n\nalt\n", 'Neu.', 1));
 check('more paragraphs than there are', $doc . "Neu.\n", $w->replaceBody($doc . "alt\n", 'Neu.', 5));
 check('split loses nothing', $doc . $text, implode('', $w->split($doc . $text)));
 
@@ -203,8 +221,35 @@ foreach (['a heading with text' => "## Überblick\n\nAlles gut.\n\n", 'notes in 
 $written = file_get_contents(__DIR__ . '/../../src/utils/noteKinds.js');
 preg_match('/WRITTEN = \{.*?\n\}/s', $written, $titles);
 preg_match_all("/'([^']+)'/", $titles[0], $titles);
-check('it knows every heading the page may write', [], array_values(array_filter($titles[1], fn (string $title): bool => !preg_match((new ReflectionClassConstant(TranscriptWriter::class, 'KIND'))->getValue(), "**$title**") && !preg_match((new ReflectionClassConstant(TranscriptWriter::class, 'OVERVIEW'))->getValue(), "## $title"))));
+check('it knows every heading the page may write', [], array_values(array_filter($titles[1], fn (string $title): bool => !preg_match((new ReflectionClassConstant(TranscriptWriter::class, 'KIND'))->getValue(), "**$title**") && !preg_match((new ReflectionClassConstant(TranscriptWriter::class, 'OVERVIEW'))->getValue(), "## $title") && !preg_match((new ReflectionClassConstant(TranscriptWriter::class, 'TRANSCRIPT'))->getValue(), "## $title"))));
 check('a dictation with a heading and a list has no overview', $doc . "Neu.\n", $w->replaceBody($doc . "## Einkauf\n\n* Milch\n* Brot\n", 'Neu.'));
+// The same with real headings, and one above what was said. Documents in bold stay as they are, see above.
+$fresh = str_replace(['**Beschlüsse**', '**Aufgaben**'], ['#### Beschlüsse', '#### Aufgaben'], $overview);
+$heading = "## Mitschrift\n\n";
+foreach (['####' => $fresh, '###' => str_replace('####', '###', $fresh), '### in bold' => preg_replace('/^#### (.+)$/m', '### **$1**', $fresh)] as $name => $entries) {
+    $whole = $doc . $entries . $heading;
+    check("$name: the heading above the text stays", $whole . "$text\n", $w->replaceBody($whole . $old, $text, 0, true));
+    check('… it is no text', $w->hashBody($doc . $old, 0, true), $w->hashBody($whole . $old, 0, true));
+    check('… also if nothing was recognized live', [$whole . "$text\n", false, $w->hashBody($doc, 0, true)], [$w->replaceBody($whole, $text, 0, true), $w->hasOwnText($whole), $w->hashBody($whole, 0, true)]);
+    check('… but what somebody has typed below is', true, $w->hasOwnText($whole . "Eigener Text\n"));
+    foreach (['between two sections' => $doc . $old . "\n" . $entries . $heading . $second, 'at the end' => $doc . $old . "\n" . $entries . $heading] as $place => $crossed) {
+        check("$name: written $place in the same moment, it goes above them", $whole . "$text\n", $w->replaceBody($crossed, $text, 0, true));
+    }
+}
+$points = "## Überblick\n\n#### Notizen\n\n* Es regnet *(00:00:07)*\n\n";
+check('the name of a list that is gone goes along', $doc . str_replace('#### Auf', "#### Notizen\n\n#### Auf", $fresh) . $heading . "$text\n", $w->replaceBody($doc . $old . "\n" . str_replace('#### Auf', "#### Notizen\n\n#### Auf", $fresh) . $heading . $second, $text, 0, true));
+check('two overviews below one heading', $doc . $fresh . $points . $heading . "$text\n", $w->replaceBody($doc . $fresh . $heading . $old . "\n" . $points . $heading . $second, $text, 0, true));
+check('… also if nothing was recognized live', false, $w->hasOwnText($doc . $fresh . $heading . $points . $heading));
+foreach (['###', '####', '#####', '######'] as $level) {
+    $own = "$level Budget\n\n";
+    check("$level put above the first section by hand stays there", $doc . $fresh . $heading . $own . "$text\n", $w->replaceBody($doc . $fresh . $heading . $own . $old, $text, 0, true));
+    check('… and is no edit', $w->hashBody($doc . $old, 0, true), $w->hashBody($doc . $fresh . $heading . $own . $old, 0, true));
+    check('… further down it is one', false, $w->hashBody($doc . $old . "\n" . $second, 0, true) === $w->hashBody($doc . $old . "\n" . $own . $second, 0, true));
+}
+check('the heading of an agenda without entries stays', $doc . "## Agenda\n\n* 1. Budget\n\n" . $heading . "$text\n", $w->replaceBody($doc . "## Agenda\n\n* 1. Budget\n\n" . $heading . $old, $text, 0, true));
+foreach (['a heading of their own' => "## Mitschrift\n\n", 'an item with the name of a kind' => "#### Notizen\n\n", '… and a list below it' => "#### Notizen\n\n* Milch\n\n"] as $name => $own) {
+    check("in the middle of the text it is a part of it: $name", [$doc . $fresh . $heading, true], [($parts = $w->split($doc . $fresh . $heading . $old . "\n" . $own . $second, true))[0], str_contains($parts[1], $own)]);
+}
 // Behind the time stands what everybody has to know who reads it
 $remark = "# Titel\n\n*Scribe - 28.12.2026, 08:30:37 – 09:15:02 · Nur das Mikrofon wurde aufgenommen, nicht der Videoanruf*\n\n---\n\n";
 check('a remark stays above the better text', $remark . "$text\n", $w->replaceBody($remark . $old, $text, 0, true));

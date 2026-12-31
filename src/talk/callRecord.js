@@ -1,4 +1,5 @@
 const KEY = 'scribe-call'
+const AGENDA_KEY = 'scribe-call-agenda'
 
 /**
  * Remembers the running transcript, so it can go on after the page was reloaded.
@@ -26,7 +27,27 @@ export function findRecord(userId, room) {
 export function forgetRecord() {
     try {
         localStorage.removeItem(KEY)
+        localStorage.removeItem(AGENDA_KEY)
     } catch {
         // see saveRecord()
+    }
+}
+
+/** Which lines of the agenda belong to Scribe, see keepAgenda(): numbers and times, never a title. Only for the latest transcript. */
+export function saveAgenda(fileId, entries) {
+    try {
+        localStorage.setItem(AGENDA_KEY, JSON.stringify({ fileId, entries }))
+    } catch {
+        // Then the lines are recognized by their titles
+    }
+}
+
+/** @returns {Array<object>|null} */
+export function findAgenda(fileId) {
+    try {
+        const kept = JSON.parse(localStorage.getItem(AGENDA_KEY))
+        return kept?.fileId === fileId && Array.isArray(kept.entries) ? kept.entries : null
+    } catch {
+        return null
     }
 }

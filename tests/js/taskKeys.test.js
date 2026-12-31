@@ -304,6 +304,16 @@ describe('the date', () => {
         expect(root.querySelector('form').contains(document.activeElement)).toBe(true)
     })
 
+    it('Firefox: if nothing could be saved, the focus is back in the date and not on “Save”', async () => {
+        await mountIn(FIREFOX)
+        due().focus()
+        due().showPicker.mockClear()
+        await press('Enter')
+        await nextTick()
+        expect(document.activeElement).toBe(due())
+        expect(due().showPicker).not.toHaveBeenCalled()
+    })
+
     it('an old date that stands there already stays, and hinders nobody', async () => {
         await mount({ isNew: false, note: { kind: 'task', text: 'Räume buchen (bis 15. Jan. 1998)', person: '', at: 5 } })
         expect(due().value).toBe('1998-01-15')

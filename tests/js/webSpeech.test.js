@@ -86,6 +86,16 @@ describe('installWebSpeechLanguage', () => {
         expect(install).toHaveBeenCalledWith({ langs: ['de-DE'], processLocally: true })
     })
 
+    it('tells a no from an error: without a fresh click Firefox asks nobody', async () => {
+        window.SpeechRecognition = function () {}
+        window.SpeechRecognition.install = async () => false
+        expect(await installWebSpeechLanguage('de-DE')).toBe(false)
+        window.SpeechRecognition.install = async () => { throw new DOMException('install() requires transient user activation', 'NotAllowedError') }
+        expect(await installWebSpeechLanguage('de-DE')).toBeNull()
+        window.SpeechRecognition.install = () => { throw new Error('at once') }
+        expect(await installWebSpeechLanguage('de-DE')).toBeNull()
+    })
+
     it('does not wait forever', async () => {
         vi.useFakeTimers()
         window.SpeechRecognition = function () {}

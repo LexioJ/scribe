@@ -18,6 +18,8 @@
     <OpenSuggestions
         ref="block"
         :suggestions="suggestions"
+        :held-count="heldCount"
+        :show-held="showHeld"
         :ai-state="isRestored ? session.notes.aiState.value : 'waiting'"
         :has-rest="hasRest"
         :is-shared="kept.sharedId !== null"
@@ -75,7 +77,8 @@ const block = ref(null)
 const isRestored = ref(false)
 const people = shallowRef([])
 const notes = computed(() => isRestored.value ? session.notes.notes.value : props.kept.notes)
-const suggestions = computed(() => isRestored.value ? session.notes.suggestions.value : props.kept.suggestions)
+const suggestions = computed(() => isRestored.value ? session.notes.suggestions.value : props.kept.suggestions.filter(({ isHeld }) => !isHeld))
+const heldCount = computed(() => isRestored.value ? session.notes.heldCount.value : props.kept.suggestions.filter(({ isHeld }) => isHeld).length)
 const isLongList = useLongList(() => notes.value.length + suggestions.value.length)
 const hasRest = computed(() => isRestored.value ? session.notes.hasRest.value : props.kept.hasRest)
 const inChat = computed(() => findInChat(props.kept.notes, props.kept.sent))
@@ -111,6 +114,10 @@ const undismiss = afterRestore(session.notes.undismiss)
 function lookUp() {
     restore()
     if (!session.notes.readWords().length) session.reread()
+}
+function showHeld() {
+    restore()
+    return session.notes.showHeld()
 }
 /** Nobody waits for the AI, and the AI not for the names. If somebody leaves, the next visit offers it again. */
 function readRest() {

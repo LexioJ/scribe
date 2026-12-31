@@ -1,5 +1,5 @@
 <template>
-	<div class="words">
+	<div ref="root" class="words">
 		<form class="words__add" @submit.prevent="add">
 			<NcTextField
 				ref="wordField"
@@ -70,7 +70,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcTextField } from '@nextcloud/vue'
 import CloseIcon from 'vue-material-design-icons/Close.vue'
@@ -94,6 +94,7 @@ const MAX_HEARD = 10
 const MAX_LENGTH = 60
 const plain = { escape: false, sanitize: false }
 
+const root = ref(null)
 const wordField = ref(null)
 const list = ref(null)
 const word = ref('')
@@ -113,14 +114,31 @@ const wrongLabel = (entry) => isUseful(entry) ? t('scribe', 'Still spelled wrong
  * @returns {Promise<boolean>} false if it could not be saved
  */
 let latest = Promise.resolve()
+let waiting = 0 // changes the server has not answered yet
 function store(change) {
+	waiting++
 	const work = latest.then(async () => {
 		const words = change(props.words)
 		return words === null || await props.save(words) !== false
 	})
-	latest = work.catch(() => {})
+	latest = work.catch(() => {}).finally(() => { waiting-- })
 	return work
 }
+
+/** Whoever leaves the page would lose it without a word: what is not saved yet, or only typed */
+function warnBeforeLeaving(event) {
+	const place = failed.value.length ? '.words__failed button' : word.value.trim() ? '.words__add input' : isChanged.value ? '.words__edit input' : null
+	if (!place && !waiting) return
+	event.preventDefault()
+	// Whoever stays has to see where. While the browser asks, the page stands still.
+	if (place) setTimeout(() => {
+		const element = root.value?.querySelector(place)
+		element?.focus()
+		element?.scrollIntoView?.({ block: 'nearest' })
+	})
+}
+onMounted(() => window.addEventListener('beforeunload', warnBeforeLeaving))
+onBeforeUnmount(() => window.removeEventListener('beforeunload', warnBeforeLeaving))
 
 const rowOf = (name) => [...list.value?.children ?? []].find(({ dataset }) => dataset.word === name)
 async function goTo(name, selector) {

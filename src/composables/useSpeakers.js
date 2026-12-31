@@ -85,8 +85,11 @@ export function useSpeakers() {
         return { person: speakers.value.splice(place, 1)[0], place }
     }
 
-    /** @returns {object} The person. With another ID if somebody else has got it meanwhile. */
+    /** @returns {object} The person. With another ID if somebody else has got it meanwhile, or if they are there already. */
     function bringBack({ person, place }) {
+        // Somebody has added them anew meanwhile
+        const again = speakers.value.find(other => other.name === person.name && other.assignedUser?.id === person.assignedUser?.id)
+        if (again) return again
         const isTaken = Boolean(find(person.id))
         if (isTaken) return add({ name: person.name, user: person.assignedUser, isExpected: person.isExpected })
         speakers.value.splice(place, 0, person)

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
-import { buildTidyPrompt, correctPlace, isTranslated, languageOf, listPieces, listTexts, markRuns, readDictation, readTidied, textOf, writeMarkdown } from '../../src/utils/tidyText.js'
+import { buildTidyPrompt, correctPlace, isTranslated, languageOf, listPieces, listTexts, markRuns, readDictation, dropRemoved, readTidied, textOf, writeMarkdown } from '../../src/utils/tidyText.js'
 
 const markdown = (answer) => writeMarkdown(readTidied(answer)).trim()
 const types = (answer) => readTidied(answer).map(({ type }) => type)
@@ -220,5 +220,21 @@ describe('the language', () => {
         expect(buildTidyPrompt('Milch, Eier')).toMatch(/in the language of the dictation\.$/)
         expect(isTranslated(readTidied('We went by train on Monday, and that was not pleasant for the group.'), body)).toBe(true)
         expect(isTranslated(readTidied('Wir sind am Montag mit dem Zug gefahren. Das war nicht angenehm.'), body)).toBe(false)
+    })
+})
+
+describe('what somebody has removed in the preview', () => {
+    const run = (text, isBold = false) => ({ text, isBold })
+    const removed = (written, at, start) => ({ written, spots: [{ at, start }], isRemoved: true })
+    it('is gone, with its space, and nothing else', () => {
+        const blocks = [{ type: 'paragraph', runs: [run('Eins. Zwei '), run('ist', true), run(' weg. Drei.')] }]
+        expect(writeMarkdown(dropRemoved(blocks, [removed('Zwei ist weg.', '0', 6)]))).toBe('Eins. Drei.\n')
+        expect(writeMarkdown(dropRemoved(blocks, [removed('Eins.', '0', 0)]))).toBe('Zwei **ist** weg. Drei.\n')
+        expect(writeMarkdown(dropRemoved(blocks, [{ ...removed('Eins.', '0', 0), isRemoved: false }]))).toBe('Eins. Zwei **ist** weg. Drei.\n')
+    })
+    it('leaves no empty line, list or box behind', () => {
+        const blocks = [{ type: 'bullets', items: [[run('Brot')], [run('Milch')]] }, { type: 'warn', runs: [run('Achtung.')] }, { type: 'table', rows: [[[run('a')]]] }]
+        expect(dropRemoved(blocks, [removed('Brot', '0 0', 0), removed('Achtung.', '1', 0)])).toEqual([{ type: 'bullets', items: [[run('Milch')]] }, blocks[2]])
+        expect(dropRemoved(blocks.slice(0, 1), [removed('Brot', '0 0', 0), removed('Milch', '0 1', 0)])).toEqual([])
     })
 })

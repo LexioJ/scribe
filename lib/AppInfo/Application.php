@@ -48,7 +48,9 @@ class Application extends App implements IBootstrap {
         $context->registerService(\OCA\Scribe\Service\ModelService::class, function ($c) {
             return new \OCA\Scribe\Service\ModelService(
                 $c->query(\OCP\Files\IAppData::class),
-                $c->query(\Psr\Log\LoggerInterface::class)
+                $c->query(\Psr\Log\LoggerInterface::class),
+                $c->query(\OCP\ITempManager::class),
+                $c->query(\OCP\IConfig::class)
             );
         });
     }

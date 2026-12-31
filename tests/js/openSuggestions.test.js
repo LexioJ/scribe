@@ -34,7 +34,7 @@ async function show(more = {}) {
     app = createApp({
         render: () => h(OpenSuggestions, {
             ref: block,
-            suggestions: known.suggestions, aiState: known.aiState, hasRest: known.hasRest, isShared: known.isShared, unsaved: known.unsaved,
+            suggestions: known.suggestions, heldCount: known.held?.length ?? 0, showHeld: () => { const { held } = known; known.held = []; known.suggestions = [...known.suggestions, ...held]; return held.map(({ id }) => id) }, aiState: known.aiState, hasRest: known.hasRest, isShared: known.isShared, unsaved: known.unsaved, isLookedThrough: known.isLookedThrough, hintFor: known.hintFor,
             people: ['Miriam Kaya', 'Jonas Wolf'].map(name => ({ key: name, name, user: null })),
             day: new Date(2026, 11, 14),
             readWords: () => known.words,
@@ -227,6 +227,42 @@ describe('somebody goes through them', () => {
         expect(flat(root.querySelector('form [role=status]'))).toBe('Saving …')
     })
 
+    it('says how many notes wait, and shows them behind the others on a click', async () => {
+        const held = [{ ...BUDGET, id: 'e', text: 'Der Lift geht wieder', at: 100, isHeld: true }, { ...BUDGET, id: 'f', text: 'Die Garage ist voll', at: 50, isHeld: true }]
+        await change({ held })
+        expect(cards()).toHaveLength(4)
+        const line = root.querySelector('[data-held]')
+        expect(flat(line)).toBe('2 more notes from the AI')
+        line.focus()
+        await press('2 more notes from the AI')
+        expect(cards().slice(-3)).toEqual(['Das Budget reicht', 'Die Garage ist voll', 'Der Lift geht wieder'])
+        expect(root.querySelector('[data-held]')).toBeNull()
+        expect(document.activeElement.closest('.note').textContent).toContain('Die Garage ist voll')
+        // One of them leaves its line where it stood
+        await press('Dismiss', cardOf('Die Garage'))
+        expect(lines().slice(-2)).toEqual(['Das Budget reicht', 'Der Lift geht wieder'])
+        expect(cardOf('Das Budget').nextElementSibling.textContent).toContain('Dismissed: Die Garage ist voll')
+    })
+
+    it('does not say that nothing is open after "Dismiss all" as long as some wait', async () => {
+        await change({ held: [{ ...BUDGET, id: 'e', isHeld: true }] })
+        await press('Dismiss all')
+        await press('Yes, dismiss all')
+        await settle()
+        expect(flat(root)).not.toContain('There are no open suggestions any more.')
+        expect(flat(root.querySelector('.suggestions__hint'))).toBe('What stands below is still open. Undo')
+        expect(flat(root.querySelector('[role=status]'))).toBe('What stands below is still open. One more note from the AI')
+        await press('One more note from the AI')
+        await press('Dismiss')
+        expect(root.querySelector('[data-held]')).toBeNull()
+    })
+
+    it('is there if only such notes are left, and does not say that there is nothing', async () => {
+        await change({ suggestions: [], held: [{ ...BUDGET, isHeld: true }] })
+        expect(flat(root)).toContain('One more note from the AI')
+        expect(flat(root)).not.toContain('There are no open suggestions any more.')
+    })
+
     it('changing another one instead: every form has the words of its own suggestion', async () => {
         await press('Change', cardOf('Der Umzug'))
         await press('Change', cardOf('Start im März'))
@@ -408,5 +444,20 @@ describe('somebody was still changing one when the call ended', () => {
         await press('Cancel')
         expect(events.at(-1)).toEqual(['unsaved', null])
         expect(cards()).toContain('Der Umzug ist im Mai')
+    })
+})
+
+describe('after the AI has looked through the whole text', () => {
+    it('one sentence says how to read what it has found', async () => {
+        await show({ isLookedThrough: true })
+        expect(root.textContent).toContain('take a proposal for a decision')
+        expect(root.textContent).toContain('Only what you accept is kept.')
+    })
+    it('what does not fit stands above the buttons of that suggestion, with what was said', async () => {
+        await show({ hintFor: ({ id }) => id === 'd' ? { reason: 'It sounds different.', passages: [{ name: 'Jonas Wolf', at: 300, text: 'Der Vorstand hat den Start beschlossen.' }] } : null })
+        const [check, ...others] = root.querySelectorAll('.suggestions__check')
+        expect(others).toEqual([])
+        expect(check.textContent.replace(/\s+/g, ' ')).toContain('Please check: It sounds different. Jonas Wolf, 05:00: “Der Vorstand hat den Start beschlossen.”')
+        expect(check.nextElementSibling.className).toContain('note__actions')
     })
 })

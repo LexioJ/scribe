@@ -17,10 +17,11 @@ const ENGLISH = { decision: 'd', task: 't', question: 'o', point: 'n' }
  * The letter that writes down something of this kind, in the language of the user: mostly the first one of its name.
  *
  * @param {(app: string, text: string) => string} translate
+ * @param {(letter: string) => boolean} isAllowed
  * @returns {{decision: string|null, task: string|null, question: string|null, point: string|null}} null: there is no letter left.
  *   A mistake in a translation must not take a key away from something else.
  */
-export function kindLetters(translate = t) {
+export function kindLetters(translate = t, isAllowed = () => true) {
     const wanted = {
         // TRANSLATORS: A single letter, not a sentence. It is the key that writes down a decision during a recording, mostly the first letter of your word for “Decision”. The four letters have to differ from each other.
         decision: translate('scribe', 'One letter: the key for “Decision” (d in English)'),
@@ -32,7 +33,7 @@ export function kindLetters(translate = t) {
         point: translate('scribe', 'One letter: the key for “Note” (n in English)'),
     }
     const letters = Object.fromEntries(KINDS.map(kind => [kind, null]))
-    const isFree = (letter) => !Object.values(letters).includes(letter)
+    const isFree = (letter) => !Object.values(letters).includes(letter) && isAllowed(letter)
     for (const kind of KINDS) {
         const letter = String(wanted[kind]).trim().toLowerCase()
         // Digits, + - ? and the space bar are no letters, so none of them can be taken
@@ -41,6 +42,13 @@ export function kindLetters(translate = t) {
     for (const kind of KINDS) if (!letters[kind] && isFree(ENGLISH[kind])) letters[kind] = ENGLISH[kind]
     return letters
 }
+
+/**
+ * The same in the tab in Talk (25), which has keys of its own: full screen, chat, microphone, camera, hand. A translation that
+ * needs one of them gets the English letter there: Italian “compito” would lead into the chat. Only a to z, because with other
+ * alphabets Talk goes by the place of the key, and nobody knows that place from a letter.
+ */
+export const lettersForTalk = (translate = t) => kindLetters(translate, letter => /^[a-z]$/.test(letter) && !'fcmvr'.includes(letter))
 
 /** Wherever a key is a letter of a text, or means something else. In a form every key belongs to the form. */
 const TYPING = [

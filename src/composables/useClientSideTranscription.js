@@ -92,6 +92,7 @@ export function useClientSideTranscription() {
     let onSilenceCallback = null
     let onLagUpdateCallback = null
     let onBufferCallback = null
+    let onDroppedCallback = null // This computer is too slow at the moment, and some seconds were left out
     let onConnectionLostCallback = null
     let onReconnectedCallback = null
 
@@ -285,6 +286,10 @@ export function useClientSideTranscription() {
                 held = data
                 break
 
+            case 'dropped':
+                onDroppedCallback?.()
+                break
+
             case 'flushed':
                 finishResolve?.()
                 break
@@ -395,6 +400,7 @@ export function useClientSideTranscription() {
         onSilenceCallback = options.onSilence
         onLagUpdateCallback = options.onLagUpdate
         onBufferCallback = options.onBuffer
+        onDroppedCallback = options.onDropped
         onConnectionLostCallback = options.onConnectionLost
         onReconnectedCallback = options.onReconnected
 
@@ -641,17 +647,6 @@ export function useClientSideTranscription() {
     }
 
     /**
-     * Clear all segments
-     */
-    function clearSegments() {
-        segments.value = []
-        audioBuffer = []
-        bufferStartTime = 0
-        lastProcessedTime = 0
-        debug('ClientSide: Segments cleared')
-    }
-
-    /**
      * Manual reconnect (re-initialize worker)
      */
     async function manualReconnect() {
@@ -712,7 +707,6 @@ export function useClientSideTranscription() {
         sendAudio,
         endWindow,
         skipSilence,
-        clearSegments,
         manualReconnect,
 
         // Utilities

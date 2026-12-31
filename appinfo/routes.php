@@ -23,6 +23,7 @@ return [
         // Calls in Talk
         ['name' => 'talk#show', 'url' => '/api/talk/{token}', 'verb' => 'GET'],
         ['name' => 'talk#transcripts', 'url' => '/api/talk/{token}/transcripts', 'verb' => 'GET'],
+        ['name' => 'talk#agenda', 'url' => '/api/talk/{token}/agenda', 'verb' => 'GET'],
         ['name' => 'call_notes#announce', 'url' => '/api/talk/{token}/transcript', 'verb' => 'PUT'],
         ['name' => 'call_notes#remove', 'url' => '/api/talk/{token}/transcript', 'verb' => 'DELETE'],
         ['name' => 'call_notes#read', 'url' => '/api/call-notes/{id}', 'verb' => 'GET'],

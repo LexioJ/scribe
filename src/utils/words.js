@@ -42,6 +42,20 @@ export function createCorrection(words = []) {
 }
 
 /**
+ * The same with a list that may be a newer one the next time.
+ *
+ * @param {() => Array<{word: string, heard: string[]}>} getWords
+ */
+export function followWords(getWords) {
+    let words = null
+    let correct = null
+    return (text) => {
+        if (words !== getWords()) correct = createCorrection(words = getWords())
+        return correct(text)
+    }
+}
+
+/**
  * Places in a text where a wrong word should be replaced.
  *
  * @returns {Array<{from: number, to: number}>}

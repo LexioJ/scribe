@@ -7,7 +7,8 @@ const NEAR_PX = 80
  * Keep the newest text in view while it grows.
  *
  * Whoever scrolls up or edits the text is left alone until they return to the
- * end themselves or call jumpToEnd().
+ * end themselves or call jumpToEnd(). Only the direction tells that: in large
+ * letters, a single new line is further from the end than NEAR_PX.
  *
  * @param {object} options
  * @param {() => HTMLElement|null} options.getScroller the element that scrolls; may change with the window size
@@ -19,11 +20,17 @@ export function useFollowEnd({ getScroller, content, isActive, isPointedAt = () 
     const isAway = ref(false)
     let follows = true
     let scroller = null
+    let last = 0 // where it stood
 
-    const isAtEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= NEAR_PX
+    const toEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+    const isAtEnd = () => toEnd() <= NEAR_PX
 
     function onScroll() {
-        follows = isAtEnd()
+        const isUp = scroller.scrollTop < last
+        last = scroller.scrollTop
+        // A text that has become shorter scrolls back by itself, and then it is at its end
+        if (isUp && toEnd() > 1) follows = false
+        else if (isAtEnd()) follows = true
         isAway.value = !follows
     }
 
@@ -32,7 +39,8 @@ export function useFollowEnd({ getScroller, content, isActive, isPointedAt = () 
         if (!scroller) return
         const isEditing = content.value.contains(document.activeElement)
         if (follows && !isEditing && !isPointedAt()) scroller.scrollTop = scroller.scrollHeight
-        isAway.value = !isAtEnd()
+        last = scroller.scrollTop
+        isAway.value = !follows || !isAtEnd()
     }
 
     function attach() {
@@ -40,6 +48,7 @@ export function useFollowEnd({ getScroller, content, isActive, isPointedAt = () 
         if (current === scroller) return
         scroller?.removeEventListener('scroll', onScroll)
         scroller = current
+        last = scroller?.scrollTop ?? 0
         scroller?.addEventListener('scroll', onScroll, { passive: true })
     }
 

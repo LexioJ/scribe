@@ -16,23 +16,29 @@ export const kindTitle = (kind) => ({
  * only knows the first one. The first of each is written today, the others by earlier versions, so none may be removed.
  */
 export const WRITTEN = {
-    en: { overview: ['Overview'], decision: ['Decisions'], task: ['Tasks'], question: ['Open questions'], point: ['Notes', 'Key points'] },
-    de: { overview: ['Überblick'], decision: ['Beschlüsse'], task: ['Aufgaben'], question: ['Offene Fragen'], point: ['Notizen', 'Kernpunkte'] },
+    en: { overview: ['Overview'], decision: ['Decisions'], task: ['Tasks'], question: ['Open questions'], point: ['Notes', 'Key points'], transcript: ['Transcript'] },
+    de: { overview: ['Überblick'], decision: ['Beschlüsse'], task: ['Aufgaben'], question: ['Offene Fragen'], point: ['Notizen', 'Kernpunkte'], transcript: ['Mitschrift'] },
 }
 
-/** @param {'overview'|'decision'|'task'|'question'|'point'} id @returns {boolean} whether this is its heading, in any language */
+/** @param {'overview'|'decision'|'task'|'question'|'point'|'transcript'} id @returns {boolean} whether this is its heading, in any language */
 export const isHeadingOf = (id, text) => Object.values(WRITTEN).some(titles => titles[id].includes(text.trim()))
+/** The agenda of a call stands above the overview, see agendaDocument.js. It is none of its kinds. */
+export const isAgendaHeading = (text) => Object.values(AGENDA).includes(text.trim())
+/** The word of each Agenda Bot, by the language in its address: people choose one when they switch it on, and its messages say the same. */
+const AGENDA = { en: 'Agenda', de: 'Agenda', de_DE: 'Tagesordnung' }
+/** @param {string} [language] of the bot. One we do not know gets the word of this page. */
+export const agendaTitle = (language) => Object.hasOwn(AGENDA, language ?? '') ? AGENDA[language] : t('scribe', 'Agenda')
 /** @returns {string|undefined} the kind of notes below this heading */
 export const kindOfHeading = (text) => KINDS.find(kind => isHeadingOf(kind, text))
 
 /**
  * A heading for a document, in the language of those that stand there already. Without any, in that of the user.
  *
- * @param {string[]} others headings of the overview
+ * @param {string[]} others headings of the overview, and the one above the transcript
  */
 export function headingFor(id, others = []) {
     const titles = Object.values(WRITTEN).find(all => others.some(text => Object.values(all).flat().includes(text.trim())))
-    return titles?.[id][0] ?? (id === 'overview' ? t('scribe', 'Overview') : kindTitle(id))
+    return titles?.[id][0] ?? { overview: t('scribe', 'Overview'), transcript: t('scribe', 'Transcript') }[id] ?? kindTitle(id)
 }
 
 /** Name of a single note, for its input field and the buttons */

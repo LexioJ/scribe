@@ -24,6 +24,8 @@ const PIECE_MS = 100
 const PICTURE_MS = 50
 /** In a longer gap the page has hung, and the sound went on, or the computer was asleep, and it did not. See count(). */
 const LONGEST_GAP_MS = 3000
+/** After a pause the sound may need a moment to come back */
+const NO_SOUND_MS = 3000
 
 const PCM_FORMAT_CONFIG = {
     transformers: { sampleRate: 16000, encode: (float32) => float32 },
@@ -199,6 +201,7 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
     const targetFormat = ref(null)
     /** The audio context has stopped, and what is recorded or recognized comes through it */
     const hasNoSound = ref(false)
+    let noSoundTimer = null
     let stopKeeping = () => {}
     let clock = {} // of the audio context
 
@@ -260,7 +263,8 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
             stopKeeping = keepRunning(audioContext, (isStopped) => {
                 // The recorder of a plain microphone does not need it, only the level is missing
                 hasNoSound.value = isStopped && (currentAudioMode.value === 'both' || pcmTap !== null)
-                if (hasNoSound.value) onNoSound?.()
+                // During our own pause nothing is missing
+                if (hasNoSound.value && !isPaused.value) onNoSound?.()
             })
             if (onMicLost && ['microphone', 'both'].includes(audioMode)) watchMic(microphoneStream ?? mediaStream)
 
@@ -658,6 +662,7 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
         if (mediaRecorder && isRecording.value && !isPaused.value) {
             if (mediaRecorder.state === 'recording') mediaRecorder.pause()
             isPaused.value = true
+            clearTimeout(noSoundTimer)
             stopTimer()
             if (animationId) {
                 cancelAnimationFrame(animationId)
@@ -675,6 +680,11 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
             isPaused.value = false
             startTimer()
             followLevel()
+            if (hasNoSound.value) {
+                Promise.resolve(audioContext?.resume()).catch(() => {})
+                // It has the same time as without a pause, see keepRunning()
+                noSoundTimer = setTimeout(() => { if (hasNoSound.value) onNoSound?.() }, NO_SOUND_MS)
+            }
         }
     }
 
@@ -743,6 +753,7 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
         }
 
         stopKeeping()
+        clearTimeout(noSoundTimer)
         hasNoSound.value = false
         clock = {}
         audioContext?.close()
@@ -775,6 +786,8 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
         screenLevel,
         currentAudioMode,
         elapsedSeconds: safeElapsedSeconds,  // Export validated version
+        /** Not only whole ones: words and clicks are compared by tenths */
+        exactSeconds: () => recordedMs / 1000,
         formattedTime,
         prepareDisplay,
         discardPrepared,

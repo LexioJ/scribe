@@ -15,6 +15,8 @@ export function createFakeNotesServer() {
         refusesHelp: false,
         /** What GET /api/talk/{token} answers */
         talk: { hasAi: false, summaryBot: null, transcript: null },
+        /** What GET /api/talk/{token}/agenda answers, see agendaKeeper.js. It has nothing to do with the notes, and is not counted. */
+        agenda: { isActive: false, items: [] },
         /** Somebody else is allowed to work on the notes of this call */
         open(id, values = {}) {
             rows.set(id, { token: 'room', version: 1, state: null, audience: 'all', isRunning: true, fileId: 7, title: 'Anruf', elapsed: 60, ...values })
@@ -59,6 +61,7 @@ export function createFakeNotesServer() {
     }
 
     async function request(method, url, body, { params = {}, validateStatus = status => status < 300 } = {}) {
+        if (url.endsWith('/agenda')) return answer(200, server.agenda)
         calls.push([method, url, body])
         // It answers in the order of arrival, but the answer needs its time
         if (server.delayMs) await new Promise(resolve => setTimeout(resolve, server.delayMs))

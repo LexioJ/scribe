@@ -30,30 +30,33 @@
         </div>
 
         <div class="start__options">
-            <label>
-                {{ t('scribe', 'Sound:') }}
-                <select v-model="choice.source">
-                    <option value="microphone">{{ t('scribe', 'Microphone') }}</option>
-                    <option v-if="canShareTab" value="tab">{{ t('scribe', 'Browser tab or video call') }}</option>
-                    <option v-if="canShareTab" value="both">{{ t('scribe', 'Microphone and video call') }}</option>
-                </select>
-            </label>
-            <label>
-                {{ t('scribe', 'Keep:') }}
-                <select v-model="choice.keep">
-                    <option value="text">{{ t('scribe', 'Text only') }}</option>
-                    <option value="text-audio">{{ t('scribe', 'Text and audio recording') }}</option>
-                    <option value="audio">{{ t('scribe', 'Audio recording only') }}</option>
-                </select>
-            </label>
-            <label>
-                {{ t('scribe', 'Language:') }}
-                <select v-model="choice.language">
-                    <option v-for="language in languages" :key="language.code" :value="language.code">
-                        {{ language.name }}
-                    </option>
-                </select>
-            </label>
+            <div class="start__fields">
+                <label>
+                    {{ t('scribe', 'Sound:') }}
+                    <select v-model="choice.source">
+                        <option value="microphone">{{ t('scribe', 'Microphone') }}</option>
+                        <option v-if="canShareTab" value="tab">{{ t('scribe', 'Browser tab or video call') }}</option>
+                        <option v-if="canShareTab" value="both">{{ t('scribe', 'Microphone and video call') }}</option>
+                    </select>
+                </label>
+                <label>
+                    {{ t('scribe', 'Language:') }}
+                    <select v-model="choice.language">
+                        <option v-for="language in languages" :key="language.code" :value="language.code">
+                            {{ language.name }}
+                        </option>
+                    </select>
+                </label>
+                <label>
+                    <!-- Not for reading along, which keeps nothing by itself. Its card says so; a screen reader may come here without having read it. -->
+                    {{ t('scribe', 'Keep:') }}
+                    <select v-model="choice.keep" :aria-label="t('scribe', 'Keep from a meeting or dictation:')">
+                        <option value="text">{{ t('scribe', 'Text only') }}</option>
+                        <option value="text-audio">{{ t('scribe', 'Text and audio recording') }}</option>
+                        <option value="audio">{{ t('scribe', 'Audio recording only') }}</option>
+                    </select>
+                </label>
+            </div>
         </div>
         <!-- Both lie in the same place, so nothing moves when it turns out that it does not work -->
         <div v-if="choice.source !== 'microphone'" class="start__sharing">
@@ -142,7 +145,7 @@ const cards = computed(() => [
         purpose: Purpose.CAPTIONS,
         icon: CaptionIcon,
         name: purposeLabel(Purpose.CAPTIONS),
-        text: t('scribe', 'Large text for people who are hard of hearing. Only text you keep is saved.'),
+        text: t('scribe', 'Large text for people who are hard of hearing. Nothing is saved until you choose “Keep text”.'),
     },
 ])
 
@@ -332,19 +335,34 @@ async function start(purpose) {
     margin-top: 24px;
 }
 .start__options {
-    display: flex;
-    flex-wrap: wrap;
+    /* Goes by the room beside the list of transcripts, not by the window */
+    container-type: inline-size;
+}
+/* The label above its field: so all three have room in one line, in any language */
+.start__fields {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    justify-content: start;
     gap: 8px 20px;
 }
-.start__options label {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+.start__fields label {
+    display: grid;
+    gap: 4px;
 }
-.start__options select {
-    width: auto;
+.start__fields select {
+    width: 100%;
     margin: 0;
-    max-width: 220px;
+}
+/* No room for three: one below the other, and all fields begin at the same place */
+@container (max-width: 640px) {
+    .start__fields {
+        grid-template-columns: max-content minmax(0, 320px);
+        align-items: center;
+        gap: 8px 12px;
+    }
+    .start__fields label {
+        display: contents;
+    }
 }
 /* All three are in sight at once, also with 200 % */
 @media (max-width: 720px) {

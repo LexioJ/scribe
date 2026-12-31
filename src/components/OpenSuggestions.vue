@@ -17,12 +17,12 @@
                 {{ problem ?? t('scribe', 'The AI has not read yet what was said last.') }}
                 <button type="button" @click="$emit('read')">{{ problem ? t('scribe', 'Try again') : t('scribe', 'Let it read') }}</button>
             </template>
-            <template v-else-if="!hasOpen">
+            <template v-else-if="!hasOpen && (!heldCount || dismissed?.isAll)">
                 {{ emptyText }}
                 <button v-if="dismissed?.isAll" type="button" data-back @click="bringBack">{{ t('scribe', 'Undo') }}</button>
             </template>
             <template v-else>
-                {{ inApp ? t('scribe', 'Only what you accept gets into the transcript.') : isShared ? t('scribe', 'Those who work on it see them too.') : t('scribe', 'Others only see what you accept.') }}
+                {{ isLookedThrough ? t('scribe', 'An AI can mishear something, or take a proposal for a decision. The time shows what was said. Only what you accept is kept.') : inApp ? t('scribe', 'Only what you accept gets into the transcript.') : isShared ? t('scribe', 'Those who work on it see them too.') : t('scribe', 'Others only see what you accept.') }}
                 <button v-if="untouched.length > 1" type="button" @click="askForAll(true)">{{ t('scribe', 'Dismiss all') }}</button>
             </template>
         </p>
@@ -45,6 +45,7 @@
                     :is-editing="entry.isEditing"
                     :is-saving="entry.isEditing && isSaving"
                     :takes-focus="!editing?.unsaved || !isBusyElsewhere"
+                    :starts-at="entry.isEditing && editing.unsaved ? props.unsaved?.field : undefined"
                     :people="people"
                     :day="day"
                     :quote="entry.isEditing ? words.quote : ''"
@@ -56,9 +57,15 @@
                     @typing="follow"
                     @goto="$emit('goto', $event, entry.note)"
                     @save="save"
-                    @cancel="cancel" />
+                    @cancel="cancel">
+                    <div v-if="!entry.isEditing && hintFor(entry.suggestion)" class="suggestions__check">
+                        <strong>{{ t('scribe', 'Please check:') }}</strong> {{ hintFor(entry.suggestion).reason }}
+                        <span v-for="({ name, at, text }, i) in hintFor(entry.suggestion).passages" :key="i" class="suggestions__quote"><template v-if="name">{{ name }}, {{ shortTime(at) }}: </template>{{ t('scribe', '“{quote}”', { quote: text }, undefined, plain) }}</span>
+                    </div>
+                </NoteCard>
             </template>
         </section>
+        <HeldNotes :count="heldCount" @open="showMore" />
         <NcNoteCard v-if="hasFailed" type="error" role="alert">{{ t('scribe', 'This did not work just now. Nothing was changed.') }}</NcNoteCard>
     </section>
 </template>
@@ -67,11 +74,14 @@
 import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcNoteCard } from '@nextcloud/vue'
+import HeldNotes from './HeldNotes.vue'
 import NoteCard from './NoteCard.vue'
 import { useSteadyFocus } from '../composables/useSteadyFocus.js'
 import { focusOn, isWritingElsewhere } from '../utils/focus.js'
+import { heldText, inOrder } from '../utils/fewNotes.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
 import { lineOf, quoteFor, speakerFor } from '../utils/notes.js'
+import { shortTime } from '../utils/transcriptDocument.js'
 
 /**
  * After the end of a call: what the AI has suggested and nobody has looked at. It stands below the overview, so
@@ -79,6 +89,10 @@ import { lineOf, quoteFor, speakerFor } from '../utils/notes.js'
  */
 const props = defineProps({
     suggestions: { type: Array, required: true },
+    /** How many notes of the AI wait behind a line, see holdNotes() … */
+    heldCount: { type: Number, default: 0 },
+    /** … and () => their IDs: from now on they are among the suggestions */
+    showHeld: { type: Function, default: () => [] },
     /** 'working': the AI is reading what was said last; 'failed': there was no answer; 'unreadable': nobody knows what was said */
     aiState: { type: String, default: 'off' },
     /** The AI has not read what was said last, see useLiveNotes() */
@@ -103,6 +117,10 @@ const props = defineProps({
     unsaved: { type: Object, default: null },
     /** A recording in the app: the text stands beside it, and nobody else works on it */
     inApp: { type: Boolean, default: false },
+    /** The AI has read the whole text at once, see useLookThrough(): that needs a word on how to read it */
+    isLookedThrough: { type: Boolean, default: false },
+    /** (suggestion) => { reason, passages } | null: what does not fit what was said, see createHints() */
+    hintFor: { type: Function, default: () => null },
 })
 /**
  * goto: show what was said, with the time and the suggestion.
@@ -119,11 +137,11 @@ const hasFailed = ref(false)
 /** Accepted, and on their way into the document. The document needs a second, nobody has to wait for that. */
 const leaving = ref([])
 
-const open = computed(() => props.suggestions.filter(suggestion => !leaving.value.includes(suggestion.id)).sort((a, b) => a.at - b.at))
+const open = computed(() => inOrder(props.suggestions.filter(suggestion => !leaving.value.includes(suggestion.id))))
 /** Where it stands, or would stand */
-function placeOf({ id, at }) {
-    const place = open.value.findIndex(suggestion => suggestion.id === id)
-    return place >= 0 ? place : open.value.filter(suggestion => suggestion.at <= at).length
+function placeOf({ id, at, isHeld }) {
+    const isIt = suggestion => suggestion.id === id
+    return (open.value.some(isIt) ? open.value : inOrder([...open.value, { id, at, isHeld }])).findIndex(isIt)
 }
 /** { suggestion, note, unsaved, place }: with the words the form begins with, whether they come from the end of the call, and where it was opened */
 const editing = shallowRef(props.unsaved && { suggestion: props.unsaved.suggestion, note: props.unsaved.note, unsaved: true, place: placeOf(props.unsaved.suggestion) })
@@ -151,7 +169,7 @@ const hasOpen = computed(() => groups.value.some(({ entries }) => entries.some((
 
 // Once it was there it stays, also without any suggestions: otherwise everything below would jump
 const isShown = ref(false)
-watch(() => groups.value.length > 0 || props.hasRest || props.aiState === 'working', (is) => { if (is) isShown.value = true }, { immediate: true })
+watch(() => groups.value.length > 0 || props.heldCount > 0 || props.hasRest || props.aiState === 'working', (is) => { if (is) isShown.value = true }, { immediate: true })
 
 /** What was said there. After a reload the document has to be read first, then it comes a moment later. */
 const words = computed(() => {
@@ -181,6 +199,15 @@ async function take(suggestion) {
     const isDone = await props.accept(suggestion)
     leaving.value = leaving.value.filter(other => other !== suggestion.id)
     if (!isDone) hasFailed.value = true
+}
+
+/** They stand where the line was, behind everything else */
+async function showMore() {
+    dismissed.value = null
+    const ids = props.showHeld()
+    await nextTick()
+    const card = [...root.value.querySelectorAll('.note--suggested')].find(({ dataset }) => ids.includes(dataset.key))
+    focusOn(card?.querySelector('.note__actions button') ?? root.value)
 }
 
 const plain = { escape: false, sanitize: false }
@@ -222,7 +249,7 @@ function dropAll() {
     hasFailed.value = false
     dismissed.value = { list: untouched.value, isAll: true }
     props.dismiss(...untouched.value)
-    announcement.value = t('scribe', 'There are no open suggestions any more.')
+    announcement.value = [emptyText.value, props.heldCount && heldText(props.heldCount)].filter(Boolean).join(' ')
     stayHere()
 }
 
@@ -265,19 +292,23 @@ const isBusyElsewhere = isWritingElsewhere()
 
 const announcement = ref('')
 let known = [] // IDs of those that were there before
+let knownHeld = 0
 let isSkipped = false
 const hasRead = ref(false)
 const hadSome = ref(false)
 watch(() => groups.value.length, (count) => { hadSome.value ||= count > 0 }, { immediate: true })
 /** "Not any more" sounds as if there had been some */
-const emptyText = computed(() => hadSome.value ? t('scribe', 'There are no open suggestions any more.')
+const emptyText = computed(() => props.heldCount ? t('scribe', 'What stands below is still open.')
+    : hadSome.value ? t('scribe', 'There are no open suggestions any more.')
     : hasRead.value ? t('scribe', 'The AI has found nothing else.') : t('scribe', 'No open suggestions'))
 watch(() => props.aiState, (now, before) => {
-    if (now === 'working') known = props.suggestions.map(suggestion => suggestion.id)
-    else if (before === 'working' && now !== 'failed') {
+    if (now === 'working') {
+        known = props.suggestions.map(suggestion => suggestion.id)
+        knownHeld = props.heldCount
+    } else if (before === 'working' && now !== 'failed') {
         const count = props.suggestions.filter(suggestion => !known.includes(suggestion.id)).length
         hasRead.value = !isSkipped
-        announcement.value = count ? t('scribe', 'New suggestions: {count}', { count }) : hasRead.value ? t('scribe', 'The AI has found nothing else.') : ''
+        announcement.value = count ? t('scribe', 'New suggestions: {count}', { count }) : props.heldCount > knownHeld ? heldText(props.heldCount) : hasRead.value ? t('scribe', 'The AI has found nothing else.') : ''
     }
 }, { immediate: true })
 function skip() {
@@ -349,6 +380,19 @@ defineExpose({
 .suggestions section .suggestions__dismissed {
     align-content: center;
     padding: 10px 12px;
+}
+/* As in PleaseCheck. Without its button: what can be done about it stands right below. */
+.suggestions__check {
+    flex-basis: 100%;
+    margin-block: 6px 0;
+    padding: 3px 8px;
+    border-inline-start: 3px solid var(--color-element-warning, var(--color-warning));
+    background: var(--color-background-dark);
+}
+.suggestions__quote {
+    display: block;
+    color: var(--color-text-maxcontrast);
+    font-size: var(--font-size-small, 13px);
 }
 .suggestions__hint > button:not(.button-vue) {
     display: inline;

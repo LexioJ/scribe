@@ -125,6 +125,31 @@ describe('a name that is still being typed is kept, whatever becomes of the form
         expect([person(), field('Task').value]).toEqual(['Omar', ''])
     })
 
+    it('and so is a date without a task, which leaves nothing behind once it is saved', async () => {
+        await click('Task')
+        await fill('Task', '')
+        await fill('By when (optional)', '2027-03-15')
+        const unsaved = instance.value.unsaved()
+        expect(unsaved.note).toMatchObject({ kind: 'task', text: '', due: '2027-03-15' })
+        await instance.value.resume(unsaved)
+        expect(field('By when (optional)').value).toBe('2027-03-15')
+        await fill('Task', 'Kuchen backen')
+        await submit()
+        const saved = live.notes.value.find(({ text }) => text.includes('Kuchen'))
+        expect(saved.text).toMatch(/^Kuchen backen \(by .*15.*2027\)$/)
+        expect(instance.value.unsaved()).toBeNull()
+        expect('due' in saved).toBe(false)
+    })
+
+    it('tells where the cursor was, but not if it was in the text', async () => {
+        await click('Task')
+        await typeName('Omar')
+        expect(instance.value.unsaved().field).toBe('person')
+        field('Task').focus()
+        await nextTick()
+        expect(instance.value.unsaved().field).toBeUndefined()
+    })
+
     it('as nobody, if somebody has emptied the field', async () => {
         await click('Task')
         await typeName('')
@@ -1772,5 +1797,40 @@ describe('suggestions of the AI', () => {
         await submit()
         expect(readNotes(editor).map(n => n.text)).toEqual(['halb getippt'])
         expect(live.suggestions.value).toEqual([])
+    })
+})
+
+describe('many notes of the AI', () => {
+    const facts = ['Der Hund heißt Rocco', 'Die Garage ist voll', 'Das Konto hat 41.300 Euro', 'Im Keller stehen Aquarien', 'Die Paten zahlen 15 Euro']
+    const reply = `### 1 Decisions\n-\n### 2 Tasks\n-\n### 3 Key points\n${facts.map(text => `${text} [00:12:20]`).join('\n')}`
+    const cards = () => [...root.querySelectorAll('.note--suggested .note__text')].map(card => facts.find(text => card.textContent.includes(text)))
+
+    it('shows a few, and the others behind them on a click, not behind the button for new ones', async () => {
+        await suggest(reply)
+        expect(cards()).toHaveLength(3)
+        const before = cards()
+        await click('2 more notes from the AI')
+        await nextTick()
+        expect(cards()).toHaveLength(5)
+        expect(cards().slice(0, 3)).toEqual(before)
+        expect(root.querySelector('.notes__new')).toBeNull()
+        expect(root.querySelector('[data-held]')).toBeNull()
+        expect(cards()).toContain(facts.find(text => document.activeElement.closest('.note').textContent.includes(text)))
+    })
+
+    it('does not say at the bottom that nothing is open as long as some wait', async () => {
+        await suggest(reply)
+        for (const note of live.suggestions.value) live.dismiss(note)
+        await nextTick()
+        await nextTick()
+        expect(text()).not.toContain('No open suggestions')
+        expect(root.querySelector('footer').textContent).toContain('2 more notes from the AI')
+    })
+
+    it('leaves the line to the suggestions below once the recording is over', async () => {
+        await suggest(reply)
+        props.isOver = true
+        await nextTick()
+        expect(root.querySelector('[data-held]')).toBeNull()
     })
 })

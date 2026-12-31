@@ -57,6 +57,7 @@
                     <NcNoteCard v-if="entry.isEditing && live.hasFailed.value" type="error" role="alert">{{ t('scribe', 'This did not work just now. Nothing was changed.') }}</NcNoteCard>
                 </template>
             </section>
+            <HeldNotes v-if="!isOver" :count="live.heldCount.value" @open="showHeld" />
             <NcNoteCard v-if="live.hasFailed.value && !editing" type="error" role="alert">{{ t('scribe', 'This did not work just now. Nothing was changed.') }}</NcNoteCard>
             <NcNoteCard v-else-if="live.isWaiting.value" type="warning" role="status">{{ t('scribe', 'The server does not answer. Your changes are caught up as soon as it does.') }}</NcNoteCard>
             <template v-if="!isClosing && !editing">
@@ -107,6 +108,7 @@
                 </template>
                 <template v-else-if="live.answeredAt.value">
                     <button v-if="listed.length" type="button" @click="showSuggestions">{{ listed.length > 1 ? t('scribe', '{count} suggestions of the AI', { count: listed.length }) : t('scribe', 'One suggestion of the AI') }}</button>
+                    <template v-else-if="!waiting.length && live.heldCount.value">{{ heldText(live.heldCount.value) }}</template>
                     <template v-else-if="!waiting.length">{{ t('scribe', 'No open suggestions') }}</template>
                     {{ t('scribe', 'as of {time}', { time: clock(live.answeredAt.value) }) }}
                     <button type="button" @click="live.refresh">{{ t('scribe', 'Look for new suggestions') }}</button>
@@ -124,7 +126,9 @@
                 <template #icon><SuggestionIcon :size="18" /></template>
                 {{ waiting.length > 1 ? t('scribe', 'Show {count} new suggestions', { count: waiting.length }) : t('scribe', 'Show the new suggestion') }}
             </NcButton>
-            <KindButtons :label="isOver ? t('scribe', 'Is something missing?') : t('scribe', 'Write down the following:')" @choose="capture" />
+            <KindButtons :label="isOver ? t('scribe', 'Is something missing?') : t('scribe', 'Write down the following:')" @choose="capture">
+                <template v-if="$slots.label" #label><slot name="label" /></template>
+            </KindButtons>
         </footer>
     </div>
 </template>
@@ -134,6 +138,7 @@ import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onUpdated, ref, sh
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcNoteCard } from '@nextcloud/vue'
 import SuggestionIcon from 'vue-material-design-icons/CreationOutline.vue'
+import HeldNotes from './HeldNotes.vue'
 import KindButtons from './KindButtons.vue'
 import NoteCard from './NoteCard.vue'
 import OthersWriting from './OthersWriting.vue'
@@ -142,6 +147,7 @@ import { useSteadyFocus } from '../composables/useSteadyFocus.js'
 import { allPostedText } from '../utils/chatSummary.js'
 import { dateTask } from '../utils/deadline.js'
 import { splitDue, withDue } from '../utils/due.js'
+import { heldText, inOrder } from '../utils/fewNotes.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
 import { findSaid, findTimeOf, findTwin, isWrittenDown, keepRows, lineOf, quoteFor, similarity, speakerFor } from '../utils/notes.js'
 import { focusOn, showFocused } from '../utils/focus.js'
@@ -283,7 +289,6 @@ watch([suggestions, () => props.isShown], () => {
     const canMove = rows.value.length || listed.value.length || editing.value
     if (!props.isShown || !canMove || Date.now() - openedAt < ARRIVAL_MS) reveal()
 }, { immediate: true, flush: 'sync' })
-const inOrder = (suggestions) => suggestions.toSorted((a, b) => a.at - b.at)
 /**
  * { note, key, height, followers, isOwn }: what was dismissed. It leaves a line in its place until this user goes on, and
  * whoever has done it themselves can take it back. Before, it vanished without a word, and the list moved.
@@ -307,7 +312,7 @@ watch(suggestions, (now, before) => {
     // Somebody has taken it back
     if (dropped.value.some(({ note }) => isIn(now, note))) dropped.value = dropped.value.filter(({ note }) => !isIn(now, note))
     // Whoever does not see the page gets to know that there are new ones
-    const count = now.filter(note => !isIn(before, note) && note.id !== broughtBack).length
+    const count = now.filter(note => !isIn(before, note) && note.id !== broughtBack && !note.isHeld).length
     if (count) announce(t('scribe', 'New suggestions: {count}', { count }))
 })
 watch([() => props.isShown, () => props.isOver], () => { dropped.value = [] })
@@ -562,6 +567,15 @@ async function showSuggestions(event) {
     if (event?.detail === 0) focusOn(shownCard?.querySelector('.note__actions button'))
 }
 
+/** They stand where the line was, behind everything else. Not behind the button for new ones: somebody has just asked for them. */
+async function showHeld() {
+    const ids = props.live.showHeld()
+    seen.value = new Set([...seen.value, ...ids])
+    await nextTick()
+    const first = [...list.value.querySelectorAll('.note--suggested')].find(({ dataset }) => ids.includes(dataset.key))
+    focusOn(first?.querySelector('.note__actions button') ?? list.value)
+}
+
 const root = ref(null)
 /** A button is gone once its note is in the chat. Whoever works without a mouse goes on at what stands there instead. */
 const allPosted = ref(null)
@@ -765,8 +779,10 @@ defineExpose({
         const note = typed.value ?? (editing.value && wanted)
         if (!note) return null
         const { original, isSuggestion } = editing.value
-        return { note, original: isSuggestion ? null : original, suggestion: isSuggestion ? original : null }
+        const isInName = document.activeElement?.matches('[role=combobox]') && list.value?.contains(document.activeElement)
+        return { note, original: isSuggestion ? null : original, suggestion: isSuggestion ? original : null, ...(isInName ? { field: 'person' } : {}) }
     },
+    hasFocus: () => root.value?.contains(document.activeElement) ?? false,
 })
 
 const droppedText = ({ note, isOwn }) => isOwn

@@ -25,6 +25,7 @@ import { startAudioUpload } from '../../src/composables/useAudioUpload.js'
 import { runTextTask } from '../../src/composables/useAiTask.js'
 import { useSession } from '../../src/composables/useSession.js'
 import { Cancelled } from '../../src/utils/engineProblem.js'
+import { momentOf } from '../../src/utils/moment.js'
 import { readNotes } from '../../src/utils/notesDocument.js'
 import { appendSection, listSections } from '../../src/utils/transcriptDocument.js'
 
@@ -74,7 +75,7 @@ beforeEach(() => {
         connect: async (options) => { handlers = options }, finish: async () => true, disconnect() {}, pause() {}, resume() {}, sendAudio() {},
     }
     fake.capture = {
-        isRecording: ref(false), micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), formattedTime: ref('00:00'),
+        isRecording: ref(false), micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), exactSeconds() { return this.elapsedSeconds.value }, formattedTime: ref('00:00'),
         startCapture: async () => { fake.capture.isRecording.value = true }, stopCapture: () => { fake.capture.isRecording.value = false; at(0) },
         discardPrepared() {}, pauseCapture() {}, resumeCapture() {}, getStream: () => null, changeFormat: async () => {},
     }
@@ -104,9 +105,12 @@ describe('during the recording', () => {
         await say('Wir treffen uns im Stadtpark.', 2)
         await session.notes.add({ kind: 'decision', text: 'Fest im Stadtpark', person: '', at: 2 })
         await say('Und dann reden wir über das Zelt.', 20)
-        expect(doc().getText()).toMatch(/Overview\s+Decisions\s+Fest im Stadtpark \(00:00:02\)\s+@Anna.*Stadtpark/s)
+        expect(doc().getText()).toMatch(/Overview\s+Decisions\s+Fest im Stadtpark \(00:00:02\)\s+Transcript\s+@Anna.*Stadtpark/s)
         expect(lines()).toEqual(['Fest im Stadtpark'])
         expect(doc().transactions.at(-1).meta.addToHistory).toBe(false)
+        doc().type('Transcript', 'Word for word')
+        expect(session.getText()).toContain('Word for word')
+        expect(session.getText({ isForMinutes: true })).toMatch(/Fest im Stadtpark \(00:00:02\)\s+Transcript\s+@Anna/)
     })
 
     it('a click right after a sentence proposes it, although it is not in the document yet', async () => {
@@ -621,6 +625,135 @@ it('whoever uses the same browser afterwards has not said yes to the AI, and doe
     expect([session.notes.aiState.value, asked.length]).toEqual(['off', 0])
 })
 
+// The AI passes on what was said, and Scribe makes a date of it: that of the week in which somebody said it.
+describe('what the AI finds in a transcript counts its days from the day of the recording', () => {
+    /** Today is Monday, December 28 */
+    async function find(recorded, answer, line = `Scribe - ${momentOf(new Date(recorded))}`) {
+        const old = contents[8] = createFakeTiptap()
+        old.commands.setContent(`<h1>Summer party</h1><p>${line}</p><hr>`)
+        appendSection(old, { text: 'We need three quotes for the tent.', startTime: 0, endTime: 9 }, 'Anna')
+        appendSection(old, { text: 'I will get the three quotes for the tent by Wednesday, and we talk about them next week.', startTime: 10, endTime: 19 }, 'Paul')
+        await settle(session.open({ fileId: 8, title: 'Summer party' }, document.createElement('div')))
+        session.readRest()
+        asked[0].answer(answer)
+        await pass(0)
+        return session.notes.suggestions.value.map(({ text }) => text)
+    }
+    const TASK = '### 2 Tasks\nPaul: Get three quotes for the tent (by Wednesday) [00:00:10]'
+
+    it('today, that is this week', async () => {
+        expect(await find('2026-12-28T09:00:00', TASK)).toEqual([expect.stringContaining('Dec 30, 2026')])
+    })
+    it('six weeks ago, it was the Wednesday of that week', async () => {
+        expect(await find('2026-11-17T09:00:00', TASK)).toEqual([expect.stringContaining('Nov 18, 2026')])
+    })
+    it('and “next week” was the one after it', async () => {
+        expect(await find('2026-11-17T09:00:00', '### 3 Key points\nThe quotes for the tent are discussed next week [00:00:10]')).toEqual([expect.stringContaining('week of Nov 23')])
+    })
+    it('also if the recording ended before midnight and the AI reads the rest after it', async () => {
+        vi.setSystemTime(new Date('2026-12-31T00:10:00')) // Thursday
+        expect(await find('2026-12-30T22:30:00', TASK.replace('Wednesday', 'tomorrow'))).toEqual([expect.stringContaining('Dec 31, 2026')])
+    })
+    it('with the end and a remark behind it, and in the language of somebody else', async () => {
+        expect(await find('', TASK, 'Scribe - 17.11.2026, 09:00:00 – 10:02:11 · Only the microphone')).toEqual([expect.stringContaining('Nov 18, 2026')])
+    })
+    it('if the document does not tell the day, the words stay as they were said', async () => {
+        expect(await find('', TASK, 'Our summer party')).toEqual(['Get three quotes for the tent (by Wednesday)'])
+    })
+    it('… and so does “next week”', async () => {
+        expect(await find('', '### 3 Key points\nThe quotes for the tent are discussed next week [00:00:10]', 'Our summer party')).toEqual(['The quotes for the tent are discussed next week'])
+    })
+})
+
+describe('the AI looks through a finished transcript', () => {
+    const TASK = '### 1 Decisions\n-\n\n### 2 Tasks\nPaul: Get three quotes for the tent on Saturday [00:00:10]\n\n### 3 Key points\n-\n\n### 4 Open questions\nWho pays for the tent? [00:00:20]'
+    function fill(fileId) {
+        const old = contents[fileId] = createFakeTiptap()
+        old.commands.setContent(`<h1>Summer party</h1><p>Scribe - ${momentOf(new Date('2026-11-17T09:00:00'))}</p><hr>`)
+        appendSection(old, { text: 'We need three quotes for the tent.', startTime: 0, endTime: 9 }, 'Anna')
+        appendSection(old, { text: 'I will get the three quotes for the tent on Saturday.', startTime: 10, endTime: 19 }, 'Paul')
+        appendSection(old, { text: 'And who pays for the tent?', startTime: 20, endTime: 29 }, 'Anna')
+        return old
+    }
+    const open = fileId => settle(session.open({ fileId, title: 'Summer party' }, document.createElement('div')))
+    const found = () => session.notes.suggestions.value.map(({ person, text }) => `${person && `${person}: `}${text}`)
+
+    it('only when somebody has asked for it, and each day has its date', async () => {
+        fill(8)
+        await open(8)
+        await pass(20 * 60_000)
+        expect([asked.length, session.look.runs.get(8)]).toEqual([0, undefined])
+        session.lookThrough()
+        expect(asked.length).toBe(1)
+        asked[0].answer(TASK)
+        await pass(0)
+        expect(found()).toEqual(['Paul: Get three quotes for the tent on Saturday (Nov 21)', 'Who pays for the tent?'])
+        expect(session.look.runs.get(8)).toMatchObject({ state: 'done', count: 2 })
+        // Not a yes for later recordings
+        expect([session.notes.aiState.value, localStorage.length]).toEqual(['off', 0])
+    })
+    it('what stands there already, or was dismissed, does not come back', async () => {
+        const old = fill(8)
+        await open(8)
+        session.lookThrough()
+        // Meanwhile somebody else has written it down
+        session.notes.add({ kind: 'question', person: '', text: 'Who pays for the tent?', at: 20 })
+        await pass(1100)
+        asked[0].answer(TASK)
+        await pass(0)
+        expect(found()).toHaveLength(1)
+        session.notes.dismiss(session.notes.suggestions.value[0])
+        await pass(0)
+        session.lookThrough()
+        asked[1].answer(TASK)
+        await pass(0)
+        expect([found(), session.look.runs.get(8).count, readNotes(old).length]).toEqual([[], 0, 1])
+    })
+    it('a second try takes the place of what the first one has found, except for what somebody has settled', async () => {
+        fill(8)
+        await open(8)
+        const add = answer => session.notes.addFound(answer)
+        const { ids } = await add({ answers: ['### 1 Decisions\nThe tent is ordered from Miller [00:00:00]\nThe tent gets three walls [00:00:10]\n\n### 2 Tasks\nPaul: Get three quotes for the tent [00:00:10]'] })
+        expect(ids).toHaveLength(3)
+        const quotes = session.notes.suggestions.value.find(({ kind }) => kind === 'task').id
+        await session.notes.dismiss(session.notes.suggestions.value.find(({ text }) => text.includes('walls')))
+        const { count } = await add({ answers: [TASK], replaced: ids })
+        expect([found(), count]).toEqual([['Paul: Get three quotes for the tent on Saturday (Nov 21)', 'Who pays for the tent?'], 1])
+        expect(session.notes.suggestions.value.find(({ kind }) => kind === 'task').id).toBe(quotes)
+    })
+    it('goes on while another transcript is open, and what it has found waits there', async () => {
+        const onLooked = vi.fn()
+        app.unmount()
+        mount({ onLooked })
+        fill(8)
+        fill(9)
+        await open(8)
+        session.lookThrough()
+        await open(9)
+        asked[0].answer(TASK)
+        await pass(0)
+        expect([asked[0].signal.aborted, found()]).toEqual([false, []])
+        expect(onLooked).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'Summer party', state: 'ready', count: null }))
+        await open(8)
+        expect(found()).toHaveLength(2)
+    })
+    it('a voice gets its name meanwhile', async () => {
+        fill(8)
+        await open(8)
+        session.lookThrough()
+        session.namePerson('name:Paul', { name: 'Paul Novak', userId: null })
+        await pass(1100)
+        asked[0].answer(TASK)
+        await pass(0)
+        expect(found()[0]).toMatch(/^Paul Novak: Get three quotes/)
+    })
+    it('whoever may only read gets nothing, because nothing could be accepted', async () => {
+        fill(8).isEditable = false
+        await open(8)
+        expect(session.isReadonly.value).toBe(true)
+    })
+})
+
 describe('somebody was added by mistake', () => {
     const names = () => session.speakers.value.map(({ name }) => name)
     const add = (name, isClick = false) => { const { id } = session.addSpeaker({ name }); if (!session.detectsSpeakers.value) session.selectSpeaker(id, { isClick }); return id }
@@ -721,6 +854,31 @@ describe('somebody was added by mistake', () => {
         await pass(40_000)
         await stopping
         expect(takeBack()).toBe(false)
+    })
+    it('nor does a typed name of somebody who is there: it chooses them, but they can still be removed', async () => {
+        start()
+        await pass(100)
+        const ben = add('Ben')
+        session.selectSpeaker(session.speakers.value[0].id)
+        session.selectSpeaker(ben, { isClick: false })
+        expect(typeof session.removeSpeaker(ben)).toBe('function')
+    })
+    it('undo does not make a second one of somebody who was added anew meanwhile', async () => {
+        start()
+        await pass(100)
+        const takeBack = session.removeSpeaker(add('Ben'))
+        const again = add('Ben')
+        expect([takeBack(), names(), session.selectedSpeakerId.value]).toEqual([true, ['Anna', 'Ben'], again])
+    })
+    it('it can say before why somebody stays, also if all of their text was given to somebody else: it is the voice that stands there', async () => {
+        start()
+        await pass(100)
+        const [{ id: anna }] = session.speakers.value
+        expect(session.whyStays(anna)).toBe('only')
+        const ben = add('Ben')
+        expect([session.whyStays(anna), session.whyStays(ben)]).toEqual([null, null])
+        await say('Ich bin Eva.', 5)
+        expect([session.whyStays(ben), session.removeSpeaker(ben)]).toEqual(['text', null])
     })
     it('if somebody else has their place by now, both are there', async () => {
         start()

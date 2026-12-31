@@ -345,11 +345,8 @@ function writeBlock({ type, level, runs, items, start, rows }) {
     }
 }
 
-/** As Nextcloud Text stores it */
+/** As Nextcloud Text stores it. The whole file: nothing stands above it, so that a letter can be sent as it is. */
 export const writeMarkdown = (blocks) => blocks.map(writeBlock).join('\n\n') + '\n'
-
-/** The whole file: title and date as in the dictation, see useTextEditor */
-export const writeTidied = (title, moment, blocks) => `# ${writeRuns([{ text: title }])}\n\n${moment && `*Scribe - ${escape(moment)}*\n\n`}---\n\n${writeMarkdown(blocks)}`
 
 /**
  * Every line and every cell of a table, with its place: "3" is the fourth block, "3 1" the second line in it, "3 1 0" the first
@@ -373,14 +370,31 @@ export function listPieces(blocks) {
 export const textOf = (blocks) => blocks.flatMap(listTexts).join('\n')
 
 /** Pieces of a line in which what has to be checked is marked: [{ text, isBold, isMarked }]. ranges: [from, to] in this line */
-export function markRuns(runs, ranges = []) {
+export function markRuns(runs, ranges = [], removed = []) {
     let position = 0
     return runs.flatMap(({ text, isBold }) => {
         const from = position
         position += text.length
-        const cuts = [...new Set([0, text.length, ...ranges.flat().map(at => at - from).filter(at => at > 0 && at < text.length)])].sort((a, b) => a - b)
-        return cuts.slice(1).map((end, i) => ({ text: text.slice(cuts[i], end), isBold, isMarked: ranges.some(([start, stop]) => start <= from + cuts[i] && stop >= from + end) }))
+        const cuts = [...new Set([0, text.length, ...[...ranges, ...removed].flat().map(at => at - from).filter(at => at > 0 && at < text.length)])].sort((a, b) => a - b)
+        return cuts.slice(1).map((end, i) => {
+            const isIn = (all) => all.some(([start, stop]) => start <= from + cuts[i] && stop >= from + end)
+            return { text: text.slice(cuts[i], end), isBold, isMarked: isIn(ranges), ...(isIn(removed) && { isRemoved: true }) }
+        })
     })
+}
+
+/** What somebody has removed in the preview stays there until the text is saved, so that nothing moves and everything can come back */
+export function dropRemoved(blocks, places) {
+    const removed = {}
+    for (const { spots, written, isRemoved } of places) if (isRemoved) for (const { at, start } of spots) (removed[at] ??= []).push([start, start + written.length])
+    const drop = (runs, at) => {
+        if (!removed[at]) return runs
+        const kept = markRuns(runs, [], removed[at]).filter(({ isRemoved }) => !isRemoved)
+        // The space in front of what is gone, and behind it
+        return kept.map(({ text, isBold }, i) => ({ isBold, text: / $/.test(kept[i - 1]?.text ?? ' ') ? text.trimStart() : text })).filter(({ text }) => text)
+    }
+    return blocks.map(({ runs, items, ...block }, i) => ({ ...block, ...(runs && { runs: drop(runs, `${i}`) }), ...(items && { items: items.map((item, n) => drop(item, `${i} ${n}`)).filter(item => item.length) }) }))
+        .filter(({ runs, items, rows }) => (runs ?? items ?? rows).length)
 }
 
 /** Small models now and then translate a dictation into the language of the request */

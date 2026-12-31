@@ -64,15 +64,52 @@ class TalkRooms {
 
     /** The name of the Call Summary Bot if it listens in this conversation */
     public function findSummaryBot(string $token): ?string {
+        return $this->findBot($token, self::SUMMARY_BOT);
+    }
+
+    /**
+     * @param string $address how the address of the bot begins
+     * @return string|null its name if it listens in this conversation
+     */
+    public function findBot(string $token, string $address): ?string {
         try {
             foreach ($this->container->get(BotService::class)->getBotsForToken($token, null) as $bot) {
-                if ($bot->isEnabled() && str_starts_with($bot->getBotServer()->getUrl(), self::SUMMARY_BOT)) {
+                if ($bot->isEnabled() && str_starts_with($bot->getBotServer()->getUrl(), $address)) {
                     return $bot->getBotServer()->getName();
                 }
             }
         } catch (\Throwable $e) {
-            $this->logger->debug('[Scribe] Could not look for the Call Summary Bot: ' . Failure::describe($e));
+            $this->logger->debug('[Scribe] Could not look for a bot: ' . Failure::describe($e));
         }
         return null;
+    }
+
+    /**
+     * @param string $address how the address of the bot begins
+     * @return string|null the rest of it if one listens in this conversation. Of several always the same one: Talk promises no order.
+     */
+    public function findBotAddress(string $token, string $address): ?string {
+        $found = [];
+        try {
+            foreach ($this->container->get(BotService::class)->getBotsForToken($token, null) as $bot) {
+                if ($bot->isEnabled() && str_starts_with($bot->getBotServer()->getUrl(), $address)) {
+                    $found[] = substr($bot->getBotServer()->getUrl(), strlen($address));
+                }
+            }
+        } catch (\Throwable $e) {
+            $this->logger->debug('[Scribe] Could not look for a bot: ' . Failure::describe($e));
+        }
+        sort($found, SORT_STRING);
+        return $found[0] ?? null;
+    }
+
+    /** Since when a call is running there, null if there is none */
+    public function callStarted(string $token): ?int {
+        try {
+            return $this->container->get(Manager::class)->getRoomByToken($token)->getActiveSince()?->getTimestamp();
+        } catch (\Throwable $e) {
+            $this->logger->debug('[Scribe] Talk does not tell since when a call is running: ' . Failure::describe($e));
+            return null;
+        }
     }
 }

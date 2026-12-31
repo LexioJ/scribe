@@ -99,6 +99,25 @@ const isSaid = (word, topics) => [word, word.replace(PREFIX, '')].some(form => t
 const none = new Set()
 const holds = (text, name) => new RegExp(`(?<!\\p{L})${name}(?!\\p{L})`, 'iu').test(text)
 const topicsOf = (text) => [...listTopics(text, none)]
+/** An AI says the same with other words, and mostly with these: they are no sign that nobody has dictated it. A greeting does no harm. */
+const COMMON = /^(?:komm|erledig|aufgab|folg|perso|werd|hoff|klar|insgesam|aktuell|benotig|rechtzeitig|spatest|vorgang|geplan|plan|statt|fand|muss|soll|wichti|person|sprech|durchge|plea|possibl|soon|confirm|deliv|allow|time$|am$|pm$|retur|eith|schedul|requir|includ|curren|total|provid|ensur|remain|expect|check|contact|kontakt|inform|bespr|klar|prüf|pruf|notwend|nötig|notig|dank|herzlich|freundlich|gru[sß]|thank|regard|sincer|greet)/u
+/** Fewer words than that are a remark, and they may stand for anything */
+const MIN_INVENTED = 2
+/** In a longer sentence, a single word may have been said about something else */
+const MOSTLY = 0.75
+/**
+ * A sentence nobody has dictated: "Please send us a photo as well." Only if hardly any of its words, or of those that belong to them,
+ * was said anywhere, and nothing else in it that was: a name, a number or a day. So only a part is found, but right ones have no mark.
+ */
+export function findInvented(sentence, body, said = topicsOf(body).map(([word]) => word)) {
+    if (/:$/.test(sentence.trim())) return false // it leads to a list
+    const own = topicsOf(sentence)
+    const matters = own.filter(([word, { isTime }]) => !isTime && !FILLING.test(word) && !COMMON.test(word))
+    const gone = matters.filter(([word]) => !isSaid(word, said))
+    if (gone.length < MIN_INVENTED || gone.length < matters.length * (matters.length > 3 ? MOSTLY : 1)) return false
+    return !own.some(([word, { isTime }]) => isTime && said.includes(word))
+}
+
 /** Whether there are nouns to be seen: in German, but not if speech recognition has left out the capital letters */
 const showsNouns = (text) => languageOf(text) === 'German' && (text.match(/(?<=\p{Ll} )\p{Lu}\p{Ll}/gu)?.length ?? 0) > countWords(text) / 20
 const countWords = (text) => text.split(/\s+/).filter(Boolean).length
@@ -156,7 +175,7 @@ export function listPeople(text) {
  * @returns {{places: Array<{written: string, said: string, instead: string|null, spots: Array<{at: string, start: number}>}>, missing: Array<{kind: string, before: string, text: string, after: string}>, more: number}}
  *   places: numbers and foreign words in the text that nobody has dictated. said: what was said about it, '' if nothing was
  *   found; instead: the number from there, only if it is certain that it belongs to this place; spots: where it stands, by
- *   line, see listPieces(). With a button there is only one.
+ *   line, see listPieces(). With a button there is only one. isInvented: a whole sentence, see findInvented().
  *   missing: what stands only in the dictation, the most important first. kind: 'person', 'warning', 'task', 'subject' (what it is about) or 'number'.
  *   more: how many of these are left out
  */
@@ -191,6 +210,7 @@ function readDifferences(blocks, body) {
     const text = textOf(blocks)
     const topics = topicsOf(text).map(([word]) => word)
     const evidence = createEvidence(body)
+    const saidTopics = topicsOf(body).map(([word]) => word)
     const thoughts = listThoughts(body)
     // "The two fifteen train" is 2:15 now
     const times = findTimes(text).map(({ minutes }) => minutes)
@@ -405,8 +425,19 @@ function readDifferences(blocks, body) {
         if (CONDITION.test(part)) add('warning', thought)
         else if (DUTY.test(part) || isPromise(part) || isRequest(part)) add('task', thought)
     })
+    const covered = (at, from, to) => places.some(({ written, spots }) => spots.some(spot => spot.at === at && spot.start < to && spot.start + written.length > from))
+    // A heading sums up, and the cells of a table are too short
+    const invented = !['German', 'English'].includes(languageOf(body)) ? [] : pieces.filter(({ at }) => !blocks[at.split(' ')[0]].rows && blocks[at.split(' ')[0]].type !== 'heading').flatMap(({ at, text: line }) => {
+        let next = 0
+        return splitSentences(line).flatMap((written) => {
+            const start = line.indexOf(written, next)
+            if (start < 0) return [] // with two spaces in it
+            next = start + written.length
+            return !covered(at, start, next) && findInvented(written, body, saidTopics) ? [{ written, said: '', instead: null, spots: [{ at, start }], isInvented: true }] : []
+        })
+    })
     const ranked = missing.map(({ kind, sentence, from, to }) => ({ kind, ...shorten(sentence, from, to) })).sort((a, b) => RANKS[a.kind] - RANKS[b.kind])
-    return { places, missing: ranked.slice(0, MAX_MISSING), more: Math.max(0, ranked.length - MAX_MISSING) }
+    return { places: [...places, ...invented], missing: ranked.slice(0, MAX_MISSING), more: Math.max(0, ranked.length - MAX_MISSING) }
 }
 /** Where the words of digits end: "two fifteen" is 2|15 */
 const listEnds = (said) => [0, ...[...said.matchAll(/(?<=[\p{L}\d])(?=[ -]|$)/gu)].map(({ index }) => findDigits(said.slice(0, index), 1)[0]?.digits.length)]

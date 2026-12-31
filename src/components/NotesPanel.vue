@@ -35,6 +35,8 @@
                         ref="suggested"
                         in-app
                         :suggestions="suggestions"
+                        :held-count="live.heldCount.value"
+                        :show-held="live.showHeld"
                         :ai-state="live.aiState.value"
                         :has-rest="live.hasRest.value"
                         :people="people"
@@ -44,10 +46,20 @@
                         :accept="live.accept"
                         :dismiss="live.dismiss"
                         :undismiss="live.undismiss"
+                        :is-looked-through="look?.state === 'done'"
+                        :hint-for="hintFor"
                         @edit="$emit('edit')"
                         @goto="(...place) => $emit('goto', ...place)"
                         @read="$emit('read')"
                         @skip="live.skipRest" />
+                    <LookThrough
+                        v-if="canLook && live.aiState.value !== 'working' && !live.hasRest.value"
+                        :run="look"
+                        :has-title="!suggested?.isShown"
+                        :is-text-coming="isTextComing"
+                        @start="$emit('look')"
+                        @cancel="$emit('look-cancel')"
+                        @shown="suggested.show()" />
                     <NcButton v-if="isLongList" class="notes-panel__next" @click="$emit('minutes')">
                         <template #icon><MinutesIcon :size="20" /></template>
                         {{ t('scribe', 'Create minutes') }}
@@ -65,12 +77,14 @@ import { NcButton } from '@nextcloud/vue'
 import HideIcon from 'vue-material-design-icons/ChevronRight.vue'
 import CopyIcon from 'vue-material-design-icons/ContentCopy.vue'
 import MinutesIcon from 'vue-material-design-icons/FileDocumentEditOutline.vue'
+import LookThrough from './LookThrough.vue'
 import NotesView from './NotesView.vue'
 import OpenSuggestions from './OpenSuggestions.vue'
 import { useLongList } from '../composables/useLongList.js'
 import { keepPlace } from '../utils/keepPlace.js'
 import { error } from '../utils/logger.js'
 import { copyOverview } from '../utils/overviewText.js'
+import { keepHints } from '../utils/suggestionHints.js'
 import { focusOn } from '../utils/focus.js'
 import { tell, tellError } from '../utils/tell.js'
 
@@ -94,6 +108,12 @@ const props = defineProps({
     isShown: { type: Boolean, default: true },
     /** It stands beside the text, and can make room for it */
     canHide: { type: Boolean, default: true },
+    /** The AI may look through the finished text, see useLookThrough() */
+    canLook: { type: Boolean, default: false },
+    /** … and how far it is */
+    look: { type: Object, default: null },
+    /** The more accurate text is on its way */
+    isTextComing: { type: Boolean, default: false },
     /** What somebody was typing when they left this transcript, see unsaved() */
     draft: { type: Object, default: null },
 })
@@ -101,7 +121,7 @@ const props = defineProps({
  * goto: with the time and the note, see NotesView.
  * leave: with the ID of the transcript, what somebody was typing, or null, and its title.
  */
-const emit = defineEmits(['edit', 'goto', 'hide', 'minutes', 'read', 'leave'])
+const emit = defineEmits(['edit', 'goto', 'hide', 'minutes', 'read', 'look', 'look-cancel', 'leave'])
 
 const root = ref(null)
 const view = ref(null)
@@ -112,11 +132,14 @@ const notes = computed(() => props.live.notes.value)
 const suggestions = computed(() => props.live.suggestions.value.filter(({ id }) => id !== view.value?.editedId))
 const isLongList = useLongList(() => props.isOver ? notes.value.length + suggestions.value.length : null)
 
+const findHint = keepHints(() => props.live.listSpoken())
+const hintFor = (suggestion) => findHint(suggestion, suggestions.value)
+
 const copyHint = t('scribe', 'To paste it into an e-mail or a chat')
 async function copy() {
     try {
         await copyOverview(props.title, notes.value)
-        const count = suggestions.value.length
+        const count = suggestions.value.length + props.live.heldCount.value
         tell([t('scribe', 'Overview copied'), count && t('scribe', 'Without the suggestions that are still open: {count}', { count })].filter(Boolean).join('. '))
     } catch (err) {
         error('Could not copy the overview', err)

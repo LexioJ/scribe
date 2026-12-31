@@ -66,7 +66,7 @@ export function createPaper({ listSections, isEditable }) {
         isEmpty: () => notes.length === 0,
         getMarkdown: () => writeOverview(notes, {
             title: text => `## ${escapeMarkdown(text)}`,
-            kind: text => `**${escapeMarkdown(text)}**`,
+            kind: text => `#### ${escapeMarkdown(text)}`,
             list: (items, kind) => items.map(({ line, time }) => `- ${kind === 'task' ? '[ ] ' : ''}${escapeMarkdown(line)}${time && ` *${time}*`}`).join('\n'),
         }),
         getText: () => writeOverview(notes, {
@@ -86,5 +86,5 @@ function writeOverview(notes, write) {
             line: `${person && `${person}: `}${text}`,
             time: at === null ? '' : `(${formatTimestamp(at)})`,
         })), kind),
-    ])].join('\n\n')
+    ]), write.title(t('scribe', 'Transcript'))].join('\n\n')
 }

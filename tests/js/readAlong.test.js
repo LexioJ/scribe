@@ -6,18 +6,22 @@ vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => 
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/router', () => ({ generateUrl: path => path, generateOcsUrl: path => path }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: async () => ({ data: {} }), post: async () => ({}) } }))
-vi.mock('@nextcloud/vue', () => ({ NcButton: defineComponent({ render() { return h('button', this.$slots.default?.()) } }) }))
+vi.mock('@nextcloud/vue', () => ({
+    NcButton: defineComponent({ render() { return h('button', this.$slots.default?.()) } }),
+    NcDialog: defineComponent({ props: ['name'], render() { return h('div', { role: 'dialog' }, [h('h2', this.name), this.$slots.default?.(), this.$slots.actions?.()]) } }),
+}))
 const fake = vi.hoisted(() => ({}))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: () => fake.upload() }))
 vi.mock('../../src/composables/useTranscriptionEngine.js', async original => ({ ...await original(), useTranscriptionEngine: () => fake.engine }))
 vi.mock('../../src/composables/useAudioCapture.js', () => ({ useAudioCapture: () => fake.capture }))
 
+import ConsentModal from '../../src/components/ConsentModal.vue'
 import StartView from '../../src/components/StartView.vue'
 import { useSession } from '../../src/composables/useSession.js'
 import { readStartChoice, soundToKeep } from '../../src/utils/startChoice.js'
 import { createFakeTiptap } from './fakeTiptap.js'
 
-/** Reading along: the people present have agreed that nothing is saved but the text somebody keeps */
+/** Reading along: whoever is speaking has agreed that no sound is stored, and the text only if somebody keeps it */
 let app
 beforeEach(() => {
     const values = new Map()
@@ -39,12 +43,40 @@ it.each(['text-audio', 'audio'])('the start page asks for no sound, and remember
     select.dispatchEvent(new Event('change'))
     await nextTick()
     const [meeting, , captions] = root.querySelectorAll('.card')
-    expect(captions.textContent).toContain('Only text you keep is saved.')
+    expect(captions.textContent).toContain('Nothing is saved until you choose “Keep text”.')
     captions.click()
     expect(starts.at(-1)).toMatchObject({ purpose: 'captions', keep: 'text' })
     expect(readStartChoice().keep).toBe(keep)
     meeting.click()
     expect(starts.at(-1)).toMatchObject({ purpose: 'meeting', keep })
+})
+
+describe('the question before the start', () => {
+    const ask = (purpose, more = {}) => {
+        const answers = []
+        const root = document.createElement('div')
+        app = createApp({ render: () => h(ConsentModal, { show: true, purpose, ...more, onConfirm: () => answers.push('confirm'), onCancel: () => answers.push('cancel') }) })
+        app.mount(root)
+        return { answers, text: root.textContent, buttons: [...root.querySelectorAll('button')] }
+    }
+
+    it('in a hall nobody can ask everyone: it is about whoever is speaking, and says what is stored', () => {
+        const { answers, text, buttons } = ask('captions')
+        expect(text).not.toMatch(/everyone present|Everyone agrees/)
+        expect(text).toContain('Tell whoever is speaking before you start')
+        // Both are true, see "a recording" below
+        expect(text).toContain('It does not store the sound, and the text only if you choose “Keep text”.')
+        buttons.forEach(button => button.click())
+        expect(answers).toEqual(['cancel', 'confirm'])
+    })
+
+    it('for a meeting it stays as it was', () => {
+        const { text } = ask('meeting', { keepsSound: true })
+        expect(text).toContain('Please confirm that everyone present knows about the recording and agrees to it.')
+        expect(text).toContain('Then Scribe deletes its copy.')
+        expect(text).toContain('Everyone agrees, start')
+        expect(text).not.toContain('Tell whoever is speaking')
+    })
 })
 
 describe('a recording', () => {
@@ -69,7 +101,7 @@ describe('a recording', () => {
             startCapture: vi.fn(async () => { fake.capture.isRecording.value = true }), prepareDisplay: async () => {}, discardPrepared() {}, pauseCapture() {}, resumeCapture() {}, changeFormat() {},
             // Even if there was some sound
             stopCapture: () => { fake.capture.isRecording.value = false; return new Blob(['sound']) },
-            isRecording: ref(false), micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(5), formattedTime: ref('00:05'),
+            isRecording: ref(false), micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(5), exactSeconds: () => 5, formattedTime: ref('00:05'),
         }
         const tiptap = createFakeTiptap()
         window.OCA = { Text: { createEditor: async ({ el, onLoaded }) => { el.innerHTML = '<div class="ProseMirror"></div>'; el.firstChild.editor = tiptap; setTimeout(onLoaded); return { save: async () => {}, destroy() {}, insertAtCursor() {} } } } }

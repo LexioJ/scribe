@@ -190,7 +190,9 @@ async function stop() {
 }
 
 describe('the keyboard focus while the language pack is loading', () => {
-    afterEach(() => { Recognition.available = async () => 'available'; delete Recognition.install; globalThis.localStorage?.clear?.() })
+    // The others ask somebody first, and there nobody waits
+    beforeEach(() => Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { brands: [{ brand: 'Google Chrome', version: '159' }] } }))
+    afterEach(() => { delete navigator.userAgentData; Recognition.available = async () => 'available'; delete Recognition.install; globalThis.localStorage?.clear?.() })
     async function wait() {
         Recognition.available = async () => 'downloadable'
         Recognition.install = () => new Promise(() => {})

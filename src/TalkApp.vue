@@ -66,6 +66,8 @@
             <OpenSuggestions
                 ref="suggestions"
                 :suggestions="notes.suggestions.value"
+                :held-count="notes.heldCount.value"
+                :show-held="notes.showHeld"
                 :ai-state="notes.aiState.value"
                 :has-rest="notes.hasRest.value"
                 :is-shared="isShared"
@@ -120,6 +122,7 @@
     </NcNoteCard>
 
     <template v-if="state === 'recording'">
+        <AgendaLine v-if="shownAgenda && !isLow" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" @open="showAgenda" />
         <ChoiceBar v-model="view" class="talk__views" :label="t('scribe', 'What to show')" :choices="views" @update:model-value="showNew" @again="showNew" />
         <!-- Kept while hidden: somebody may be writing there -->
         <NotesView
@@ -140,6 +143,8 @@
             @post="postAndFinish"
             @finish="session.stop"
             @back="isClosing = false">
+            <!-- At 200 % there is no room for a line of its own -->
+            <template v-if="isLow && hasPlan" #label><AgendaLine class="talk__agenda talk__agenda--low" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" @open="showAgenda" /></template>
             <!-- As below, for whoever goes backwards from here: every entry above has up to three buttons -->
             <template #way-out><button v-if="isInCall" type="button" class="talk__skip" @click="page.focusCall">{{ t('scribe', 'Go to the buttons of the call') }}</button></template>
         </NotesView>
@@ -160,6 +165,7 @@
     <footer v-if="state === 'recording' && view === 'text'" class="talk__source">
         <button v-if="isInCall" type="button" class="talk__skip" @click="page.focusCall">{{ t('scribe', 'Go to the buttons of the call') }}</button>
         <SourceWarning v-if="warning" :text="warning" />
+        <AgendaLine v-else-if="shownAgenda && isLow && !switchedFrom" class="talk__agenda" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" @open="showAgenda" />
         <template v-else-if="!isHelping">
             <p v-if="switchedFrom" role="status">
                 {{ t('scribe', 'No text arrived from “{source}”. Scribe now uses “{other}”.', { source: sourceName(switchedFrom), other: sourceName(provider) }) }}
@@ -169,21 +175,24 @@
         <!-- Whoever has switched it on once has it on in every call, and maybe only looks at the text -->
         <AiSign v-if="isAiReading" class="talk__ai" in-call @off="switchAiOff" />
         <!-- In the same place as below the overview: its name does not say that decisions and tasks are written down there -->
-        <KindButtons class="talk__kinds" :label="t('scribe', 'Write down the following:')" @choose="writeDown" />
+        <KindButtons class="talk__kinds" :label="t('scribe', 'Write down the following:')" @choose="kind => writeDown(kind)" />
     </footer>
+
+    <KeysDialog v-if="showsKeys" is-in-talk :is-off="keysOff" :letters="letters" :works="{ write: true }" @close="showsKeys = false" />
 
     <!-- Only in sight for whoever gets here with the keyboard. It lies over the rest, so that nothing moves. -->
     <button v-if="isInCall" type="button" class="talk__skip" @click="page.focusCall">{{ t('scribe', 'Go to the buttons of the call') }}</button>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch } from 'vue'
 import { getCurrentUser } from '@nextcloud/auth'
 import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
 import CheckIcon from 'vue-material-design-icons/Check.vue'
 import { NcButton, NcLoadingIcon, NcNoteCard } from '@nextcloud/vue'
 import SuggestionIcon from 'vue-material-design-icons/CreationOutline.vue'
+import AgendaLine from './components/AgendaLine.vue'
 import AiSign from './components/AiSign.vue'
 import AudienceSelect from './components/AudienceSelect.vue'
 import ChoiceBar from './components/ChoiceBar.vue'
@@ -192,6 +201,7 @@ import OpenSuggestions from './components/OpenSuggestions.vue'
 import SaveWarning from './components/SaveWarning.vue'
 import SourceWarning from './components/SourceWarning.vue'
 import TalkStart from './components/TalkStart.vue'
+import KeysDialog from './components/KeysDialog.vue'
 import KindButtons from './components/KindButtons.vue'
 import NotesList from './components/NotesList.vue'
 import { useCallInfo } from './composables/useCallInfo.js'
@@ -201,6 +211,7 @@ import { usePageTitle } from './composables/usePageTitle.js'
 import { useLongList } from './composables/useLongList.js'
 import { usePostNotes } from './composables/usePostNotes.js'
 import { useTranscriptFiles } from './composables/useTranscriptFiles.js'
+import { findPresent, timeOf } from './talk/agendaTime.js'
 import { NOBODY } from './talk/announcement.js'
 import { findAudience, saveAudience } from './talk/audienceChoice.js'
 import { findRecord } from './talk/callRecord.js'
@@ -212,9 +223,13 @@ import { announce } from './utils/announce.js'
 import { packQuestion } from './utils/engineProblem.js'
 import { focusOn, isNowhere } from './utils/focus.js'
 import { warn } from './utils/logger.js'
+import { findPassage } from './utils/notes.js'
+import { loadOwnWords } from './utils/ownWords.js'
 import { platformName } from './utils/platform.js'
 import { releaseFile } from './utils/releaseFile.js'
-import { parseHeading } from './utils/transcriptDocument.js'
+import { isAgendaHeading } from './utils/noteKinds.js'
+import { areKeysOff, isWithoutKeyboard, lettersForTalk } from './utils/shortcuts.js'
+import { highlightPassage } from './utils/showPassage.js'
 
 const props = defineProps({
     call: { type: Object, required: true },
@@ -230,13 +245,14 @@ const emit = defineEmits(['gone', 'progress'])
 
 const config = loadState('scribe', 'config', {})
 const user = getCurrentUser()
+let words = config.words ?? []
 const session = useCallSession({
     user,
     files: useTranscriptFiles({ userId: user.uid, folder: config.defaultFolder || '/Scribe' }),
     wsUrl: config.wsUrl,
-    words: config.words,
+    getWords: () => words,
 })
-const { notes, state, problem, step, file, provider, switchedFrom, isSilent, isBusy, time, seconds, startedAt, live, audience, hasAudienceFailed, isHelping, hasSaveFailed } = session
+const { notes, state, problem, step, file, provider, switchedFrom, isSilent, isBusy, time, seconds, startedAt, live, agenda, agendaTitle, audience, hasAudienceFailed, isHelping, hasSaveFailed } = session
 const { hasAi, summaryBot, transcript, isKnown, ask } = useCallInfo(props.call.token)
 
 /** It took so long that somebody has to press a button again before anything begins */
@@ -311,7 +327,13 @@ function changeAudience(wanted) {
     session.setAudience(wanted)
 }
 
+/** Somebody may have entered some since the page was opened. Nobody waits for them. */
+async function readWords() {
+    words = await loadOwnWords() ?? words
+}
+
 function start() {
+    readWords()
     saveAudience(props.room.token, wantedAudience.value)
     return session.start({
         call: props.call, sources: sources.value, language: language.value, container: container.value, record: record.value, audience: wantedAudience.value,
@@ -405,11 +427,29 @@ async function switchAiOff() {
 }
 const notesView = ref(null)
 const suggestions = ref(null) // of the AI, after the end
-async function writeDown(kind) {
+/** @param {HTMLElement|null} backTo see capture() in NotesView */
+async function writeDown(kind, backTo = null) {
     view.value = 'notes'
     await nextTick()
-    notesView.value.capture(kind)
+    notesView.value.capture(kind, backTo)
 }
+
+// One letter for each kind. What else is pressed on this page is up to createTalkKeys().
+const letters = lettersForTalk()
+const keysOff = areKeysOff()
+const showsKeys = ref(false)
+const isWritable = computed(() => state.value === 'recording' && notes.isRunning.value && !isClosing.value)
+provide('scribeKeys', isWithoutKeyboard() ? null : reactive({ letters, isOff: keysOff, isInTalk: true, isActive: isWritable, show: () => { showsKeys.value = true } }))
+if (!keysOff) {
+    props.page.keys.listen({
+        letters,
+        canWrite: () => isWritable.value && props.page.isTabVisible(),
+        // Whoever is in the overview stays there. All others are at the tab afterwards, where the next letter works.
+        write: kind => writeDown(kind, view.value === 'notes' && notesView.value.hasFocus() ? null : props.page.tab),
+    })
+}
+onBeforeUnmount(() => props.page.keys.listen(null))
+
 /** What somebody was still typing when the transcript ended. It stays until it is saved or thrown away, also if the transcript goes on. */
 const unsaved = shallowRef(null)
 let unsavedIn = null // ID of the document
@@ -442,13 +482,48 @@ async function lookAround() {
 }
 watch(() => tellsWhoHelps(), (does) => { if (does) lookAround() }, { flush: 'post' })
 
-/** Show what was said at the time of a note */
-async function showPassage(at) {
+/** Show what was said about a note, and mark it. As in the app. */
+async function showPassage(at, note) {
     view.value = 'text'
     await nextTick()
-    const heading = [...container.value.querySelectorAll('.ProseMirror > p')].findLast(({ textContent }) => parseHeading(textContent)?.start <= at)
+    const sections = session.getSections()
+    const section = sections[findPassage({ ...note, at }, sections)]
+    const quote = section && highlightPassage(session.getSectionElement(section), { ...note, at }, section)
+    if (quote) announce(quote)
+    scroller.value.focus({ preventScroll: true })
+}
+
+/** The line with the present item, null without an agenda */
+const shownAgenda = shallowRef(null)
+/** At 200 %, a line of its own left no text in sight. There it takes the place of the least important line: in the overview, of the words above the four buttons, and only if there is a planned time. */
+const lowWindow = window.matchMedia?.('(max-height: 500px)')
+const isLow = ref(lowWindow?.matches === true)
+const measure = () => { isLow.value = lowWindow.matches }
+lowWindow?.addEventListener('change', measure)
+onBeforeUnmount(() => lowWindow?.removeEventListener('change', measure))
+/** It moves everything below it, so it only comes and goes while nobody has the mouse there. In the first seconds nobody has aimed at anything yet. */
+const SETTLING_S = 5
+function followAgenda() {
+    const items = state.value === 'recording' && agenda.value?.length ? agenda.value : null
+    const isMoving = Boolean(items) !== Boolean(shownAgenda.value)
+    if (!isMoving || state.value !== 'recording' || seconds.value < SETTLING_S || !props.page.tab.matches(':hover')) shownAgenda.value = items
+}
+watch([agenda, state], followAgenda)
+const hasPlan = computed(() => shownAgenda.value?.some(({ planned }) => planned) ?? false)
+/** Titles whose time was over. A screen reader says it once for each, and not after a reload: it speaks while others do. */
+const told = new Set()
+const presentItem = computed(() => findPresent(shownAgenda.value))
+watch(() => [presentItem.value?.title, presentItem.value && timeOf(presentItem.value, seconds.value)?.isOver === true], ([title, isOver], [before, wasOver]) => {
+    if (!isOver || wasOver || title !== before || told.has(title)) return
+    told.add(title)
+    announce(t('scribe', 'The planned time for “{title}” is over.', { title }, undefined, plain))
+})
+async function showAgenda() {
+    view.value = 'text'
+    await nextTick()
+    // On the page, Text puts a "#" in front of a heading, for a link to it
+    const heading = [...container.value.querySelectorAll('.ProseMirror > h2')].find(({ textContent }) => isAgendaHeading(textContent.replace(/^\s*#\s*/, '')))
     heading?.scrollIntoView({ block: 'start' })
-    heading?.animate?.([{ background: 'var(--color-primary-element-light)' }, { background: 'transparent' }], 2500)
     scroller.value.focus({ preventScroll: true })
 }
 
@@ -522,6 +597,7 @@ function look() {
     // The document opens with the tab: it needs rights, and a lock on the file
     if (joinsBySelf.value && isVisible) join()
     if (tellsWhoHelps() && ++glances % LOOK_AROUND_EVERY_S === 0) lookAround()
+    followAgenda()
     showsHint.value = props.page.hasTab() && !isVisible && (isConfirming.value || isBusy.value || isOffered.value ? isConfirming.value || isWriting.value : canStart && state.value !== 'done')
 
     // The result stays until the user goes to another conversation
@@ -650,6 +726,16 @@ defineExpose({
 }
 .talk__source > p {
     margin: 0;
+}
+.talk__agenda.talk__agenda.talk__agenda {
+    margin: 0;
+}
+/* As high as the words in whose place it stands */
+.talk__agenda--low.talk__agenda--low.talk__agenda--low {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 24px;
+    margin-block: -2px;
 }
 /* Enlarged pages: the text needs the room */
 @media (max-height: 500px) {

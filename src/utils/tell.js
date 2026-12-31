@@ -18,10 +18,18 @@ export function tell(message) {
     announce(message)
 }
 
-/** Something is under way that nobody has asked for */
-export function tellNews(message) {
-    shown.push(showInfo(escapeHTML(message)))
+/**
+ * Something is under way that nobody has asked for
+ *
+ * @param {string} message
+ * @returns {{hideToast: () => void}|undefined} for one that is over before
+ * @param {number} [forMs] how long it stays, for a long one that comes together with something else. Otherwise 7 s.
+ */
+export function tellNews(message, forMs) {
+    const toast = forMs ? showInfo(escapeHTML(message), { timeout: forMs }) : showInfo(escapeHTML(message))
+    shown.push(toast)
     announce(message)
+    return toast
 }
 
 export function tellError(message) {

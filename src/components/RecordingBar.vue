@@ -73,6 +73,8 @@ const props = defineProps({
     /** 'soon' | 'quiet' | null, see useHearing() */
     hearing: { type: String, default: null },
     isServerAway: { type: Boolean, default: false },
+    /** The computer is too slow for the recognition in the browser at the moment */
+    isOverloaded: { type: Boolean, default: false },
     /** Nothing recognizes speech any more, and what there will be all the same: 'text' | 'sound' | null */
     hasStopped: { type: Boolean, default: false },
     goesOnWith: { type: String, default: null },
@@ -125,6 +127,7 @@ const warning = computed(() => {
             // The sound of a tab or the computer, without a microphone
             : [t('scribe', 'There is hardly any sound.'), t('scribe', 'Check whether the meeting can be heard on this computer.')]
     }
+    if (props.isOverloaded) return [t('scribe', 'Some words may be missing.'), t('scribe', 'This computer is very busy at the moment.'), t('scribe', 'If this stays, close other programs.')]
     return props.hasOnlyText ? [t('scribe', 'The text is collected here and saved at the end.'), t('scribe', 'The document with the transcript does not open.'), t('scribe', 'After the end you can reload the page.')] : null
 })
 /** It took so long that somebody has to press a button again */
@@ -146,7 +149,8 @@ const statusText = computed(() => {
     if (props.state === 'recording') return t('scribe', 'Listening')
     if (props.state === 'paused') return t('scribe', 'Paused')
     if (props.state === 'finishing') return t('scribe', 'Writing down the last words …')
-    const question = ['language-pack', 'language-pack-slow'].includes(props.step) && packQuestion()
+    // Also after a long time: the question may still be open
+    const question = props.step.startsWith('language-pack') && packQuestion()
     if (question) return question
     return {
         'language-pack': t('scribe', 'Downloading the language pack. This happens only once.'),
@@ -243,6 +247,13 @@ const statusText = computed(() => {
     flex: none;
     color: var(--color-element-warning, var(--color-warning-text));
 }
+/* What is too long loses its end, never its beginning: the bold part says what becomes of people's words. A screen reader reads all of it. */
+.bar__warning > :last-child {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
 /*
  * Not enough room for all of it: the warning says more than "Listening" and the sound level. A screen reader still says both.
  * Only during the recording, where the red sign and the time go on. In every other state people have to read what is going on.
@@ -266,6 +277,9 @@ const statusText = computed(() => {
         gap: 6px;
         font-size: 13px;
         line-height: 1.12;
+    }
+    .bar__warning > :last-child {
+        -webkit-line-clamp: 3;
     }
 }
 @container (max-width: 720px) {
@@ -309,6 +323,10 @@ const statusText = computed(() => {
 @container (max-width: 560px) {
     .bar--loads .bar__status {
         min-height: 110px;
+    }
+    .bar:not(.bar--loads) > .bar__actions {
+        flex: 1 0 100%;
+        justify-content: flex-end;
     }
     .bar__warning--shown {
         flex-basis: calc(100% - 100px);

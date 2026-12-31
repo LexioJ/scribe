@@ -53,6 +53,8 @@ class TalkPageListener implements IEventListener {
             || version_compare($this->apps->getAppVersion(self::TALK), self::MIN_TALK_VERSION, '<')) {
             return;
         }
+        // Before all apps: whoever listens to keys first can keep them from the others, see src/talk/firstKeys.js
+        Util::addInitScript(Application::APP_ID, 'scribe-talk-first');
         Util::addScript(Application::APP_ID, 'scribe-talk', self::TALK);
         $this->page->prepare($userId);
 

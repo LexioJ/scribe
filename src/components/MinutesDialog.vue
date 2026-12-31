@@ -45,10 +45,13 @@
                 </NcNoteCard>
             </template>
 
-            <div v-else-if="step === 'working'" class="minutes__working" role="status">
+            <div v-else-if="step === 'working'" class="minutes__working">
                 <NcProgressBar :value="Math.round(doneCount / taskCount * 100)" size="medium" />
-                <p>{{ t('scribe', 'The AI is reading the transcript. This usually takes a few minutes.') }}</p>
-                <p v-if="taskCount > 1">{{ t('scribe', 'Step {current} of {total}', { current: Math.min(doneCount + 1, taskCount), total: taskCount }) }}</p>
+                <div role="status">
+                    <p>{{ t('scribe', 'The AI is reading the transcript. This usually takes a few minutes.') }}</p>
+                    <p v-if="taskCount > 1">{{ t('scribe', 'Step {current} of {total}', { current: Math.min(doneCount + 1, taskCount), total: taskCount }) }}</p>
+                </div>
+                <NoConnection keeps-room />
             </div>
 
             <template v-else-if="step === 'review'">
@@ -84,7 +87,7 @@
                 </NcNoteCard>
                 <p class="minutes__hint">{{ t('scribe', 'Each line becomes its own paragraph or bullet point.') }} {{ t('scribe', 'You can close this window and go on later: the draft stays.') }}</p>
                 <div v-for="field in shownFields" :key="field.name" class="minutes__field" :data-marked="(!isDraftList(field) && doubt(field) !== '') || undefined">
-                    <NcTextField v-if="field.kind === 'fact'" v-model="values[field.name]" :label="field.name" />
+                    <NcTextField v-if="field.kind === 'fact' && field.fact !== 'agenda'" v-model="values[field.name]" :label="field.name" />
                     <DraftLines
                         v-else-if="isDraftList(field)"
                         v-model="values[field.name]"
@@ -211,6 +214,7 @@ import CheckIcon from 'vue-material-design-icons/Check.vue'
 import ShareIcon from 'vue-material-design-icons/ShareVariant.vue'
 import DownloadIcon from 'vue-material-design-icons/TrayArrowDown.vue'
 import DraftLines from './DraftLines.vue'
+import NoConnection from './NoConnection.vue'
 import PleaseCheck from './PleaseCheck.vue'
 import SaidBelow from './SaidBelow.vue'
 import { runTextTask } from '../composables/useAiTask.js'
@@ -225,17 +229,21 @@ import { fileUrl } from '../utils/fileUrl.js'
 import { error } from '../utils/logger.js'
 import { isRepeatedFrom, splitPerson } from '../utils/notes.js'
 import { toQuestion } from '../utils/openQuestion.js'
-import { buildMergePrompt, buildPrompt, isProse, parseAnswer, placeholderKind, readTranscript, splitText } from '../utils/minutes.js'
+import { buildMergePrompt, buildPrompt, isProse, parseAnswer, placeholderKind, readTranscript, splitText, withoutItemNumbers } from '../utils/minutes.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
 import { findDraft, forgetDraft, keepDraft } from '../utils/keptDrafts.js'
 import { isUnnamed } from '../utils/overview.js'
 import { platformName } from '../utils/platform.js'
 import { titleAlone } from '../utils/purposes.js'
 import { shareWithConversation } from '../utils/shareWithConversation.js'
+import { markElement } from '../utils/showPassage.js'
 import { tell } from '../utils/tell.js'
 import { certainLanguage, isDraftInOther } from '../utils/textLanguage.js'
 import { mergeOverview } from '../utils/mergeOverview.js'
 import { nameWeeks, withoutWeeks } from '../utils/weeks.js'
+import { useOwnDialog } from '../utils/ownDialogs.js'
+
+useOwnDialog()
 
 const props = defineProps({
     file: { type: Object, required: true },
@@ -314,6 +322,7 @@ function reviewText() {
 }
 
 const transcript = readTranscript(props.text)
+const knownText = withoutItemNumbers(props.text)
 /** 'German' | 'English' | null: decided once, for all of it */
 const spokenLanguage = certainLanguage(transcript.body)
 const unnamed = transcript.participants.filter(isUnnamed)
@@ -537,6 +546,7 @@ function goToNextMark() {
     const next = marked.find(field => lastField && lastField.compareDocumentPosition(field) === Node.DOCUMENT_POSITION_FOLLOWING) ?? marked[0]
     next.focus({ preventScroll: true })
     next.closest('[data-marked]').scrollIntoView?.({ block: 'center' })
+    markElement(next)
 }
 
 /** What in a text of the AI cannot come from the conversation. It goes once somebody has corrected it, or finds it right. */
@@ -546,8 +556,8 @@ const hadDoubt = (field) => drafted.has(field.name) && !isDraftList(field) && do
 function findDoubts(text, field) {
     const [foreign, numbers] = [findForeignWords, findNewNumbers].map((find) => {
         // Whoever types a number knows why
-        const ofAi = find(originalOf(drafted.get(field.name)), props.text)
-        return ofAi.length ? find(text, props.text).filter(word => ofAi.includes(word)) : []
+        const ofAi = find(originalOf(drafted.get(field.name)), knownText)
+        return ofAi.length ? find(text, knownText).filter(word => ofAi.includes(word)) : []
     })
     return { foreign, numbers }
 }
@@ -603,6 +613,7 @@ function showReview() {
         start: transcript.start,
         end: transcript.end,
         duration: durationText(transcript.seconds),
+        agenda: transcript.agenda.join('\n'),
         participants: transcript.participants.join(', '),
         transcript: transcript.body,
     }
@@ -669,11 +680,14 @@ function cancelDraft() {
     showReview()
 }
 
+const templateName = () => templates.value.find(({ id }) => id === templateId.value).name
 function documentName() {
     // Somebody may have given the minutes another title than the transcript. Otherwise the file keeps the day: there may be one for every week.
     const written = values[titleField.value?.name]?.trim()
     const title = !written || written === ownTitle.value ? props.title : written
-    const names = { title, template: templates.value.find(({ id }) => id === templateId.value).name }
+    // "Protokoll Protokoll der Vorstandssitzung"
+    if (new RegExp(`^${t('scribe', 'Minutes')}(?!\\p{L})`, 'iu').test(title)) return templates.value.length > 1 ? `${title} (${templateName()})` : title
+    const names = { title, template: templateName() }
     return templates.value.length > 1
         ? t('scribe', 'Minutes {title} ({template})', names, undefined, plain)
         : t('scribe', 'Minutes {title}', names, undefined, plain)
@@ -824,10 +838,13 @@ onBeforeUnmount(() => controller?.abort())
     justify-content: center;
     gap: 8px;
 }
-.minutes__working {
+.minutes__working,
+.minutes__working > [role=status] {
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+.minutes__working {
     margin: auto 0;
 }
 </style>

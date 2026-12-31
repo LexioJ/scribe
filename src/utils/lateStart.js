@@ -1,5 +1,4 @@
-/** Whoever has pressed the button is still there, and so are those who have agreed */
-const SOON_MS = 20_000
+import { SOON_MS } from './startLimits.js'
 
 /**
  * The people present have agreed to a recording that begins now, not to one in ten minutes. So after a long wait nothing

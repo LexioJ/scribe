@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { currentPerson } from '../utils/currentPerson.js'
 import { warn } from '../utils/logger.js'
+import { personKey } from '../utils/transcriptDocument.js'
 
 const SEARCH_MS = 250
 
@@ -26,10 +27,12 @@ export function usePeopleSearch({ people, search, without = () => [] }) {
     const user = currentPerson()
     const me = user && { ...user, detail: t('scribe', 'You') }
 
-    const matches = ({ key, name, email = '' }) => !without().includes(key) && [name, email].some(text => text.toLowerCase().includes(query.value.toLowerCase()))
+    /** Contacts without an account have no key of their own, only a number: there it is the name */
+    const isLeftOut = ({ key, name, userId = null }) => without().includes(key) || without().includes(personKey({ name, userId }))
+    const matches = ({ email = '', ...person }) => !isLeftOut(person) && [person.name, email].some(text => text.toLowerCase().includes(query.value.toLowerCase()))
     const present = computed(() => people().filter(matches))
     // The server finds more than that, but until it has answered nobody wants to see those from before
-    const found = computed(() => (isAnswered() ? contacts.value.filter(({ key }) => !without().includes(key)) : contacts.value.filter(matches))
+    const found = computed(() => (isAnswered() ? contacts.value.filter(person => !isLeftOut(person)) : contacts.value.filter(matches))
         .filter(({ key }) => !people().some(person => person.key === key)))
 
     async function find() {

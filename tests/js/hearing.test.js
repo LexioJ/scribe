@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createApp, effectScope, h, nextTick, ref, shallowReactive } from 'vue'
+import { createApp, effectScope, h, nextTick, reactive, ref, shallowReactive } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 vi.mock('@nextcloud/vue', async () => {
@@ -73,5 +73,17 @@ it('stands beside the clock, but no screen reader has to say it every few second
     await nextTick()
     expect(root.textContent).not.toContain('The text is coming …')
     expect(root.querySelector('.hidden-visually')).toBeNull()
+    app.unmount()
+})
+
+it('on a busy computer the bar says first what becomes of the words, and more important things win', async () => {
+    const root = document.createElement('div')
+    const props = reactive({ state: 'recording', isOverloaded: true, hasOnlyText: true })
+    const app = createApp({ render: () => h(RecordingBar, props) })
+    app.mount(root)
+    expect(root.querySelector('.bar__warning strong').textContent).toBe('Some words may be missing.')
+    props.isServerAway = true
+    await nextTick()
+    expect(root.querySelector('.bar__warning strong').textContent).toBe('The recording goes on, the text may come later.')
     app.unmount()
 })

@@ -82,7 +82,7 @@
 			<NcCheckboxRadioSwitch
 				type="switch"
 				:model-value="settings.requireConsent"
-				:description="t('scribe', 'Before meetings and captions, users confirm that everyone has agreed. Dictations start right away.')"
+				:description="t('scribe', 'Before a meeting, users confirm that everyone has agreed, and before reading along that whoever speaks there has. Dictations start right away.')"
 				@update:model-value="value => save({ requireConsent: value })">
 				{{ t('scribe', 'Ask for confirmation before recording') }}
 			</NcCheckboxRadioSwitch>
@@ -103,7 +103,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import axios from '@nextcloud/axios'
 import '@nextcloud/dialogs/style.css'
 import { loadState } from '@nextcloud/initial-state'
@@ -216,26 +216,49 @@ async function checkServer() {
 // Whisper model
 const modelStatus = ref(config.modelStatus)
 const isDownloading = ref(false)
+const LOOK_AGAIN_MS = 5000
+/** So many looks in a row may fail */
+const MAX_FAILED = 5
+let isGone = false
+onUnmounted(() => { isGone = true })
 
 async function downloadModel() {
-	const params = { id: WHISPER_MODEL.id }
 	isDownloading.value = true
+	let answer = null
 	try {
-		await axios.post(generateUrl('/apps/scribe/api/models/download'), null, { params })
+		await axios.post(generateUrl('/apps/scribe/api/models/download'), null, { params: { id: WHISPER_MODEL.id } })
 	} catch (err) {
 		// A proxy may give up waiting although the download goes on; the status decides
 		error('Model download request failed', err)
+		answer = err.response?.data
 	}
-	try {
-		const { data } = await axios.get(generateUrl('/apps/scribe/api/models/status'), { params })
-		modelStatus.value = data.data.status
-	} catch (err) {
-		error('Could not read the model status', err)
-	}
+	await followModel(answer)
+}
+
+/** As long as the server is loading it, also if somebody else has begun or this page was opened anew */
+async function followModel(answer = null) {
+	isDownloading.value = true
+	let failed = 0 // in a row. A short gap in the network does not mean that the server has stopped.
+	do {
+		try {
+			const { data } = await axios.get(generateUrl('/apps/scribe/api/models/status'), { params: { id: WHISPER_MODEL.id } })
+			modelStatus.value = data.data.status
+			failed = 0
+		} catch (err) {
+			error('Could not read the model status', err)
+			if (++failed >= MAX_FAILED) break
+		}
+		if (modelStatus.value === 'loading' || failed) await new Promise(resolve => setTimeout(resolve, LOOK_AGAIN_MS))
+	} while ((modelStatus.value === 'loading' || failed) && !isGone)
 	isDownloading.value = false
-	if (modelStatus.value !== 'available') {
-		tellError(t('scribe', 'The model is not complete yet. Check whether your Nextcloud may access huggingface.co, then try again.'))
-	}
+	if (modelStatus.value !== 'available' && !isGone) tellError(whyNotLoaded(answer))
+}
+if (modelStatus.value === 'loading') followModel()
+
+function whyNotLoaded(answer) {
+	if (answer?.reason === 'space') return t('scribe', 'There is not enough free space on the server: {needed} MB are needed, {free} MB are free.', { needed: answer.needed, free: answer.free })
+	if (answer?.reason === 'storage') return t('scribe', 'The model could not be stored. Maybe the disk of the server is full. The log of your Nextcloud says more.')
+	return t('scribe', 'The model is not complete yet. Check whether your Nextcloud may access huggingface.co, then try again.')
 }
 
 const modelText = computed(() => {

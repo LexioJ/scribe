@@ -210,15 +210,6 @@ describe('useWebSpeechAdapter', () => {
         expect(adapter.connectionState.value).toBe('failed')
     })
 
-    it('clearSegments empties the segment list', async () => {
-        const adapter = useWebSpeechAdapter({ language: 'de' })
-        await adapter.connect({})
-        await flush()
-        MockRecognition.instances[0].emitResult([{ transcript: 'x', isFinal: true }])
-        adapter.clearSegments()
-        expect(adapter.segments.value).toHaveLength(0)
-    })
-
     it('finish() delivers the last result, then stops for good', async () => {
         const adapter = useWebSpeechAdapter({ language: 'de' })
         await adapter.connect({})

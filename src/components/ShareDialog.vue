@@ -49,6 +49,9 @@ import PersonForm from './PersonForm.vue'
 import { fileUrl } from '../utils/fileUrl.js'
 import { error, warn } from '../utils/logger.js'
 import { findReaders, listShares, mayShareLinks, removeShare, shareForReading } from '../utils/shares.js'
+import { useOwnDialog } from '../utils/ownDialogs.js'
+
+useOwnDialog()
 
 /**
  * Let somebody read a transcript or minutes, without leaving Scribe. Reading only, which is what most people want.

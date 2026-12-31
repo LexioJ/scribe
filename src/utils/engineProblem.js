@@ -1,7 +1,6 @@
 import { getCurrentUser } from '@nextcloud/auth'
 import { translate as t } from '@nextcloud/l10n'
-import { firefoxAsks, isFirefox } from './browserPack.js'
-import { isGoogleChrome } from './computerSound.js'
+import { asksFirst, firefoxAsks, isFirefox } from './browserPack.js'
 
 /** Nothing can recognize speech right now. `problem` says why, for engineProblemText() */
 export class NoEngine extends Error {
@@ -49,7 +48,7 @@ const chromeHelp = () => t('scribe', 'Or use Chrome on a computer.')
  * @returns {string|null} null in Chrome: it is loading already
  */
 export function packQuestion() {
-    if (isGoogleChrome()) return null
+    if (!asksFirst()) return null
     return isFirefox() ? firefoxAsks() : t('scribe', 'Your browser may ask whether it may load its speech recognition. This happens only once.')
 }
 

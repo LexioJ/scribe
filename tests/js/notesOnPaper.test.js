@@ -44,6 +44,6 @@ describe('the overview without a document', () => {
         expect(paper.getMarkdown()).toBe('')
         paper.work(addNote, note('point', 'Die *Miete*', 1))
         paper.work(addNote, note('task', 'Anrufen (bis Mi., 30. Dez. 2026)', 2, 'Eva'))
-        expect(paper.getMarkdown()).toBe('## Overview\n\n**Tasks**\n\n- [ ] Eva: Anrufen (bis Mi., 30. Dez. 2026) *(00:00:02)*\n\n**Notes**\n\n- Die \\*Miete\\* *(00:00:01)*')
+        expect(paper.getMarkdown()).toBe('## Overview\n\n#### Tasks\n\n- [ ] Eva: Anrufen (bis Mi., 30. Dez. 2026) *(00:00:02)*\n\n#### Notes\n\n- Die \\*Miete\\* *(00:00:01)*\n\n## Transcript')
     })
 })

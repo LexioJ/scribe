@@ -82,6 +82,7 @@ Moderators can write them down while the call goes on. Notes are for everything 
 - **Faster answers:** Nextcloud starts AI tasks about once a minute. A worker avoids the wait, see "Improve AI task pickup speed" in the [Nextcloud manual](https://docs.nextcloud.com/server/latest/admin_manual/ai/overview.html).
 - **Several people:** whoever starts the transcript can let all moderators, or everybody with an account, work on the overview. While that is allowed, open suggestions and the state of the entries are kept in the database of Nextcloud, for a day at most. Without it they stay in the browser. In public conversations, those who join also get the right to edit this one document. They keep it after the call. They lose it if the invitation is taken back, or if they leave the conversation, while the transcript is running.
 - **[Call Summary Bot](https://github.com/nextcloud/call_summary_bot):** if it is switched on in the conversation, Scribe posts the entries in its format, and the bot adds them to its summary after the call.
+- **[Agenda Bot](https://apps.nextcloud.com/apps/agenda_bot):** if it is switched on in the conversation, its agenda stands at the top of the transcript and follows the call. There is nothing to set up in Scribe.
 
 ## The list of transcripts
 

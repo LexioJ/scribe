@@ -32,6 +32,7 @@ vi.mock('@nextcloud/vue', async () => {
 })
 
 import { showSuccess } from '@nextcloud/dialogs'
+import { waitForAnswer } from '../../src/composables/useReachable.js'
 import MinutesDialog from '../../src/components/MinutesDialog.vue'
 import { forgetDraft } from '../../src/utils/keptDrafts.js'
 
@@ -84,6 +85,18 @@ describe('minutes dialog', () => {
         await open({ text: text.replace('08:30', '08:30:12 – 09:15:40') })
         await press('Continue')
         expect(['Uhrzeit', 'Beginn', 'Ende'].map(name => field(name).value)).toEqual(['08:30 – 09:15', '08:30', '09:15'])
+    })
+    it('puts the agenda of a call into its section, and its numbers prove nothing', async () => {
+        const list = ['Tagesordnung', 'Zusammenfassung'].map(name => ({ name, instruction: '' }))
+        env.axios.get = vi.fn(async () => ({ data: { templates: [{ id: 'a.docx', name: 'A', placeholders: list }], hasAi: true } }))
+        env.runTextTask = vi.fn(async () => '### 1 Zusammenfassung\nDie Lizenzen werden für 2 Euro gekündigt.')
+        const [title, date, ...rest] = text.split('\n\n')
+        await open({ text: [title, date, 'Agenda', '1. Budget (00:00:05)', '2. Hiring – not reached', ...rest].join('\n\n') })
+        await press('Draft with AI')
+        expect(field('Tagesordnung').value).toBe('1. Budget\n2. Hiring – not reached')
+        expect(field('Tagesordnung').localName).toBe('textarea')
+        expect(env.runTextTask.mock.calls[0][0]).not.toContain('Hiring')
+        expect(root.textContent).toContain('“2 Euro” could not be found in the conversation.')
     })
     it('marks words of another script: some local models mix them in, and nobody shall send that by accident', async () => {
         env.runTextTask = vi.fn(async () => '### 1 Beschlüsse\n- Lizenzen in der 繁忙zeit kündigen\n### 2 Aufgaben\n-')
@@ -315,8 +328,13 @@ describe('minutes dialog', () => {
             // … and a screen reader reads the question together with it
             expect(document.activeElement.textContent).toContain('Show the next one')
             expect(root.querySelector(`[id="${document.activeElement.getAttribute('aria-describedby')}"]`).textContent).toContain('Still to be checked: 3')
+            const marked = []
+            Element.prototype.animate = function() { marked.push(this) }
             await press('Show the next one')
+            delete Element.prototype.animate
             expect(current()).toBe('Der Drucker wird repariert.')
+            // With the same mark as a place in the transcript
+            expect(marked).toEqual([document.activeElement])
             expect(buttons()).toContain('Create Word document')
             // Whoever goes on with the draft has answered
             await press('Create Word document')
@@ -1045,6 +1063,22 @@ describe('minutes dialog', () => {
         expect(field('Beschlüsse').value).toBe('')
     })
 
+    it('says that there is no connection while it waits, and whoever does not want to wait goes on without the AI', async () => {
+        env.runTextTask = vi.fn(() => new Promise(() => {}))
+        await open()
+        await press('Draft with AI')
+        const line = root.querySelector('.no-connection')
+        expect([line.getAttribute('role'), line.textContent.trim()]).toEqual(['status', ''])
+        vi.useFakeTimers()
+        const isBack = waitForAnswer(new AbortController().signal)
+        await vi.advanceTimersByTimeAsync(10_000)
+        vi.useRealTimers()
+        expect(line.textContent).toContain('cannot be reached at the moment. Scribe goes on trying by itself.')
+        await press('Continue without AI')
+        expect(root.querySelector('.minutes__working')).toBeNull()
+        isBack()
+    })
+
     it('works without AI', async () => {
         env.axios.get = vi.fn(async () => ({ data: { templates: [{ id: 'a.docx', name: 'A', placeholders }], hasAi: false } }))
         await open()
@@ -1186,6 +1220,17 @@ describe('minutes dialog', () => {
         await flush()
         await press('Create Word document')
         expect(env.axios.post.mock.lastCall[1].name).toBe('Minutes Budget für 2027')
+    })
+
+    it.each([['Minutes of the board', 'Minutes of the board'], ['minutes', 'minutes'], ['Minutesman', 'Minutes Minutesman']])('and do not say twice that they are minutes: %s', async (typed, name) => {
+        await open()
+        await press('Continue without AI')
+        const title = field('Titel')
+        title.value = typed
+        title.dispatchEvent(new Event('input'))
+        await flush()
+        await press('Create Word document')
+        expect(env.axios.post.mock.lastCall[1].name).toBe(name)
     })
 
     describe('about a recording that carries the day in its title', () => {

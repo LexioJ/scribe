@@ -15,7 +15,7 @@ vi.mock('@nextcloud/vue', () => {
 })
 const stub = vi.hoisted(() => name => async () => ({ default: { name, render: () => null } }))
 vi.mock('../../src/components/TranscriptList.vue', () => ({ default: { emits: ['open', 'new'], setup: (props, { emit }) => { fake.list = emit; return () => null } } }))
-vi.mock('../../src/components/StartView.vue', stub('StartView'))
+vi.mock('../../src/components/StartView.vue', () => ({ default: { emits: ['start'], setup: (props, { emit }) => { fake.start = options => emit('start', options); return () => null } } }))
 vi.mock('../../src/components/MinutesDialog.vue', stub('MinutesDialog'))
 vi.mock('../../src/components/TranscriptOverview.vue', stub('TranscriptOverview'))
 vi.mock('../../src/components/SectionPerson.vue', () => ({ default: { setup(props, { expose }) { expose({ isInUse: () => false, open() {}, openUnnamed() {} }); return () => null } } }))
@@ -60,7 +60,7 @@ beforeEach(async () => {
         state: ref('recording'), problem: ref(null), purpose: ref('meeting'), title: ref('Sommerfest'), file: shallowRef({ fileId: 7, title: 'Sommerfest', path: '/x.md' }),
         audioFile: ref(null), audioFailed: ref(false), isBusy: ref(true), isTooQuiet: ref(false), hearing: ref(null), level: ref(0), isServerAway: ref(false), hasStopped: ref(false), goesOnWith: ref(null), lacksCall: ref(false), other: ref(null), isTextIncomplete: ref(false), isTextUnsaved: ref(false), hasOnlyText: ref(false), collectedText: ref(''), isTextAway: ref(false), isTitleComing: ref(false), isTextComing: ref(false), isWaitingForUser: ref(false), isDictation: ref(false),
         step: ref('idle'), time: ref('00:10'), speakers: ref([{ id: 'A', name: 'Anna', color: 'red', assignedUser: null }]), selectedSpeakerId: ref('A'), detectsSpeakers: ref(false), hasLostVoices: ref(false), liveText: ref(''), liveSpeaker: ref(null), spokenSegments: ref([]), saidBy: ref({}),
-        soundsUnderWay: ref(0), notesOf: computed(() => fake.session.file.value.fileId), notes: live, hasNotes: ref(true), expectsNotes: ref(false), isReadonly: ref(false), listPeople: () => [{ key: 'name:Anna', name: 'Anna', user: null }], readRest: vi.fn(),
+        soundsUnderWay: ref(0), notesOf: computed(() => fake.session.file.value.fileId), notes: live, hasNotes: ref(true), expectsNotes: ref(false), isReadonly: ref(false), listPeople: () => [{ key: 'name:Anna', name: 'Anna', user: null }], readRest: vi.fn(), look: { runs: new Map(), find: () => null, cancel: vi.fn() }, lookThrough: vi.fn(),
         getText: () => editor.getText(), isEditorReady: ref(true), getSections: () => listSections(editor), getSectionElement: ({ start }) => root.querySelector(`[data-start="${start}"]`), getCurrentSection: () => -1, getCuts: () => [],
         getSelectedWord: () => '', countWord: () => 0, namePerson() {}, renameSpeaker() {}, addSpeaker: () => ({}), selectSpeaker() {}, replaceText: vi.fn(async change => change()), pause() {}, resume() {}, stop: async () => {}, close: async () => {}, open: async () => {},
     }
@@ -181,9 +181,47 @@ it('the time of an entry leads to what was said, and tells it to whoever does no
     await nextTick()
     delete Element.prototype.animate
     expect(isSeen('.workspace__document')).toBe(true)
-    expect(marked).toEqual(['Anna (00:01:00 - 00:01:10)', 'Wir beschließen, das Fest findet im Stadtpark statt.'])
+    expect(marked).toEqual(['Wir beschließen, das Fest findet im Stadtpark statt.'])
     expect(root.querySelector('[role=status]').textContent).toContain('Stadtpark')
     expect(document.activeElement).toBe(root.querySelector('.workspace__document'))
+})
+
+it('"Skip to the text" shows the text first where the overview takes its place, otherwise nothing gets the cursor', async () => {
+    session.state.value = 'done'
+    session.isBusy.value = false
+    session.hasOnlyText = ref(false)
+    const seen = []
+    session.focusText = vi.fn(() => seen.push(isSeen('.workspace__document')))
+    await setRoom(683)
+    await choose('Overview')
+    expect(isSeen('.workspace__document')).toBe(false)
+    root.querySelector('.workspace__skip').click()
+    await vi.waitFor(() => expect(session.focusText).toHaveBeenCalledWith({ fromBeginning: true }))
+    expect(seen).toEqual([true])
+})
+
+describe('own words that were entered elsewhere since the page was opened', () => {
+    const words = () => session.options.getWords().map(({ word }) => word)
+    const start = async () => { fake.start({ purpose: 'dictation', source: 'microphone', keep: 'text', language: 'de' }); await nextTick() }
+    beforeEach(async () => { session.start = vi.fn(); session.isBusy.value = false; session.state.value = 'idle'; await nextTick() })
+
+    it('are read with every start, and nobody waits for them', async () => {
+        let answer
+        axios.get.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+        await start()
+        expect(session.start).toHaveBeenCalledOnce()
+        expect(axios.get).toHaveBeenLastCalledWith('/apps/scribe/api/settings')
+        expect(words()).toEqual([])
+        answer({ data: { allWords: [{ word: 'Szczepanski', heard: ['Czepanski'] }] } })
+        await new Promise(resolve => setTimeout(resolve))
+        expect(words()).toEqual(['Szczepanski'])
+        // Without an answer everything stays as it was
+        axios.get.mockRejectedValue(new Error('offline'))
+        await start()
+        await new Promise(resolve => setTimeout(resolve))
+        expect(session.start).toHaveBeenCalledTimes(2)
+        expect(words()).toEqual(['Szczepanski'])
+    })
 })
 
 describe('the more accurate text is ready', () => {
@@ -238,6 +276,23 @@ describe('the more accurate text is ready', () => {
         expect(writeText).not.toHaveBeenCalled()
         session.isTextAway.value = false
         await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce())
+    })
+    it('of a dictation only what was dictated is copied: a letter shall be ready to send', async () => {
+        const writeText = vi.fn(async () => {})
+        vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }))
+        const copied = async (text, isDictation) => {
+            session.getText = () => text
+            session.isDictation.value = isDictation
+            await nextTick()
+            await click('Copy text')
+            await vi.waitFor(() => expect(writeText).toHaveBeenCalled())
+            const [[last]] = writeText.mock.calls.splice(0)
+            return last
+        }
+        const letter = 'Sommerfest\n\nScribe - 14.12.2026, 08:30:37 – 08:32:10\n\nSehr geehrte Frau Huber,\n\nalles ist bestellt.'
+        expect(await copied(letter, true)).toBe('Sehr geehrte Frau Huber,\n\nalles ist bestellt.')
+        expect(await copied('Sehr geehrte Frau Huber', true)).toBe('Sehr geehrte Frau Huber')
+        expect(await copied(letter, false)).toBe(letter)
     })
     describe('a button was pressed while the text is away', () => {
         let writeText

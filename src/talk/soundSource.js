@@ -6,7 +6,7 @@ import { warn } from '../utils/logger.js'
 import { dropRepeatedStart } from '../utils/sections.js'
 import { createServerText } from '../utils/serverText.js'
 import { NoEngine } from '../utils/engineProblem.js'
-import { prepareRecognizer } from '../utils/languagePack.js'
+import { isThere, prepareRecognizer, whenKnown } from '../utils/languagePack.js'
 import { findModel } from '../utils/modelCache.js'
 import { mapToBcp47 } from '../utils/webSpeech.js'
 import { spread, spreadBefore } from '../utils/whisperWords.js'
@@ -212,18 +212,22 @@ export function createSoundSource({
     async function connect() {
         if (provider === Provider.WEBSPEECH) {
             // It listens as soon as it is connected, so only see to it that it can
-            const hasOther = hasWhisper() && findModel().then(model => model === 'ready')
+            const lookForWhisper = () => findModel().then(isThere)
+            const hasOther = hasWhisper() && lookForWhisper()
+            let isDone = false
+            const knownOther = hasOther && whenKnown(lookForWhisper, hasOther, () => isDone || isOver)
             let isWaiting = false
             const problem = await prepareRecognizer(mapToBcp47(language), {
                 onLoading() {
                     isWaiting = true
                     onStep('language-pack')
-                    Promise.resolve(hasOther).then((is) => { if (is && isWaiting) onStep('language-pack-other') })
+                    Promise.resolve(knownOther).then((is) => { if (is && isWaiting) onStep('language-pack-other') })
                 },
                 canWait: canWait(),
                 hasOther,
+                knownOther,
                 until: new Promise((resolve) => { stopWaiting = resolve }),
-            })
+            }).finally(() => { isDone = true })
             isWaiting = false
             if (problem) throw new NoEngine(problem)
             return

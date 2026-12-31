@@ -1,9 +1,11 @@
 <template>
     <div class="kinds">
         <div class="kinds__label">
-            <p :id="id">{{ label }}</p>
+            <p :id="id" :class="{ 'hidden-visually': $slots.label }">{{ label }}</p>
+            <!-- Something more important, where there is no room for both -->
+            <slot name="label" />
             <!-- Here, because the letters below are what makes people ask -->
-            <button v-if="keys" type="button" class="kinds__keys" data-keys :aria-label="t('scribe', 'Keyboard shortcuts')" :title="t('scribe', 'Keyboard shortcuts')" :aria-keyshortcuts="keys.isOff ? undefined : '?'" @click="keys.show()">
+            <button v-if="hasKeys" type="button" class="kinds__keys" data-keys :aria-label="t('scribe', 'Keyboard shortcuts')" :title="t('scribe', 'Keyboard shortcuts')" :aria-keyshortcuts="keys.isOff || keys.isInTalk ? undefined : '?'" @click="keys.show()">
                 <KeyboardIcon :size="18" />
             </button>
         </div>
@@ -19,7 +21,7 @@
 </template>
 
 <script setup>
-import { inject, useId } from 'vue'
+import { computed, inject, useId } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton } from '@nextcloud/vue'
 import KeyboardIcon from 'vue-material-design-icons/KeyboardOutline.vue'
@@ -33,9 +35,10 @@ defineProps({
 })
 defineEmits(['choose'])
 const id = useId()
-/** { letters, isOff, show }, see App. null in Talk, which has keys of its own, and on a phone. */
+/** { letters, isOff, show }, see App, and in Talk { isInTalk, isActive } as well: there they only work during a transcript. null on a phone. */
 const keys = inject('scribeKeys', null)
-const letterOf = (kind) => keys && !keys.isOff ? keys.letters[kind] ?? undefined : undefined
+const hasKeys = computed(() => keys !== null && keys.isActive !== false)
+const letterOf = (kind) => hasKeys.value && !keys.isOff ? keys.letters[kind] ?? undefined : undefined
 </script>
 
 <style scoped>

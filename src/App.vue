@@ -39,7 +39,7 @@
                 :class="[{ 'workspace--finished': session.state.value === 'done', 'workspace--folded': isPanelHidden }, hasPanel && `workspace--${layout}`]"
                 tabindex="-1">
                 <!-- Only in sight for whoever gets here with the keyboard: otherwise the whole toolbar of the text lies in between -->
-                <button v-if="session.state.value === 'done' && session.file.value && !session.hasOnlyText.value" type="button" class="workspace__skip" @click="session.focusText({ fromBeginning: true })">{{ t('scribe', 'Skip to the text') }}</button>
+                <button v-if="session.state.value === 'done' && session.file.value && !session.hasOnlyText.value" type="button" class="workspace__skip" @click="skipToText">{{ t('scribe', 'Skip to the text') }}</button>
                 <RecordingBar
                     v-if="session.isBusy.value"
                     :state="session.state.value"
@@ -50,6 +50,7 @@
                     :hearing="session.hearing.value"
                     :meter="hasMicrophone ? session.meter : null"
                     :is-server-away="session.isServerAway.value"
+                    :is-overloaded="session.isOverloaded?.value"
                     :has-stopped="session.hasStopped.value"
                     :goes-on-with="session.goesOnWith.value"
                     :lacks-call="session.lacksCall.value"
@@ -137,6 +138,7 @@
                     :can-be-me="canBeMe"
                     :can-name="improvement.state.value !== 'working'"
                     :can-undo="session.state.value === 'done'"
+                    :is-away="session.isTextAway.value"
                     @done="isForMinutes && openMinutes()" />
 
                 <!-- One of them at a time, where both do not fit beside each other -->
@@ -160,6 +162,8 @@
                             :has-lost-voices="session.hasLostVoices.value"
                             :said-by="session.saidBy.value"
                             @select="session.selectSpeaker"
+                            :why-stays="session.whyStays"
+                            @remove="removePerson"
                             @rename="renamePerson"
                             @me="nameMe"
                             @add="addPerson" />
@@ -232,7 +236,12 @@
                         @goto="showPassage"
                         @hide="hidePanel(true)"
                         @minutes="openMinutes"
+                        :can-look="hasAi && !isAiOff && !session.hasOnlyText.value"
+                        :look="session.look.runs.get(session.notesOf.value)"
+                        :is-text-coming="improvement.state.value === 'working'"
                         @read="session.readRest"
+                        @look="session.lookThrough"
+                        @look-cancel="session.look.cancel(session.notesOf.value)"
                         @leave="keepTyped" />
                     <!-- Until the document is there, nothing can be written down -->
                     <section v-else-if="hasPanel" v-show="showsPanel" class="workspace__notes workspace__notes--soon" :aria-label="t('scribe', 'Overview')">
@@ -342,10 +351,10 @@ import { useSession } from './composables/useSession.js'
 import { useTranscriptFiles } from './composables/useTranscriptFiles.js'
 import { improvesLive } from './utils/engineChoice.js'
 import { Purpose, PURPOSES } from './utils/purposes.js'
-import { readDate } from './utils/due.js'
 import { error } from './utils/logger.js'
-import { readTranscript } from './utils/minutes.js'
+import { dayOfTranscript } from './utils/recordingDay.js'
 import { findPassage } from './utils/notes.js'
+import { loadOwnWords } from './utils/ownWords.js'
 import { releaseFile } from './utils/releaseFile.js'
 import { isUnnamed } from './utils/overview.js'
 import { readCaptionLook, rememberReadAlong, wasReadAlong } from './utils/captionLook.js'
@@ -371,7 +380,7 @@ const folder = config.defaultFolder || '/Scribe'
 const files = useTranscriptFiles({ userId: user.uid, folder })
 let words = config.words ?? []
 const improves = improvesLive(config)
-const session = useSession({ user, files, improves, getWords: () => words, hasAi, isNeeded: () => Boolean(panel.value?.unsaved()), isOccupied })
+const session = useSession({ user, files, improves, getWords: () => words, hasAi, onLooked: tellLooked, isNeeded: () => Boolean(panel.value?.unsaved()), isOccupied })
 /**
  * Forms change the document, and dialogs know its file by the name it has now. The more accurate text does not wait for
  * dialogs: the one for the minutes waits for that text itself.
@@ -446,6 +455,18 @@ watch(sharesSide, () => { typedIn = document.activeElement?.closest('.people') ?
 watch(sharesSide, () => { if (typedIn?.isConnected) typedIn.focus({ preventScroll: true }) }, { flush: 'post' })
 const showsPanel = computed(() => hasPanel.value && (isNarrow.value ? view.value === 'notes' : !isPanelHidden.value && (!sharesSide.value || side.value === 'notes')))
 const showsPeople = computed(() => isNarrow.value ? view.value === (hasPeopleView.value ? 'people' : 'text') : !sharesSide.value || side.value === 'people')
+/** Until the page is loaded again */
+const isAiOff = ref(false)
+/** It takes minutes, so most people are somewhere else by then */
+function tellLooked({ title, state, count, isOff }) {
+    const plain = { escape: false, sanitize: false }
+    if (state === 'off' || isOff) {
+        isAiOff.value = true
+        tellError(t('scribe', 'The administrators have switched off the AI for texts.'))
+    } else if (state === 'failed') tellError(t('scribe', 'The AI did not answer about “{title}”.', { title }, undefined, plain))
+    else if (count === null) tellNews(t('scribe', 'The AI has read “{title}”. Its suggestions stand in the overview there.', { title }, undefined, plain))
+    else tellNews(count === 0 ? t('scribe', 'The AI has found nothing new.') : t('scribe', 'New suggestions: {count}', { count }))
+}
 /** For every meeting, once somebody has switched it on. They have to see it wherever they are on the page. */
 const isAiReading = computed(() => session.hasNotes.value && session.notes.hasAi.value && session.notes.aiState.value !== 'off')
 async function switchAiOff() {
@@ -505,11 +526,17 @@ watch(session.speakers, () => { if (session.hasNotes.value) loadPeople() }, { de
 /** For "bis Mittwoch": the day of the recording, not today */
 const day = computed(() => {
     if (session.state.value !== 'done' || !session.isEditorReady.value) return null
-    const written = readDate(readTranscript(session.getText()).date)
-    return written ? new Date(`${written}T00:00`) : null
+    return dayOfTranscript(session.getText())
 })
 
-/** Show what was said about an entry, and mark it for a moment */
+/** In a small window the overview may stand in its place, and nothing out of sight gets the cursor */
+async function skipToText() {
+    if (isNarrow.value) view.value = 'text'
+    await nextTick()
+    session.focusText({ fromBeginning: true })
+}
+
+/** Show what was said about an entry, and mark it */
 async function showPassage(at, note) {
     const sections = session.getSections()
     const section = sections[findPassage({ ...note, at }, sections)]
@@ -563,6 +590,7 @@ function start(options) {
     lastStart = options
     hasMicrophone.value = options.source !== 'tab'
     showText()
+    readWords()
     return session.start({ ...options, container: editorContainer.value })
 }
 
@@ -743,6 +771,7 @@ async function removeTranscript(file) {
         // The new title has asked for the list as well, and that answer may still know this file
         if (now.path !== file.path) await loadFiles()
         drafts.delete(file.fileId)
+        session.look.cancel(file.fileId)
         tell(t('scribe', '“{title}” is deleted', { title: file.title }, undefined, plain))
     } catch (err) {
         error('Could not delete a transcript', err)
@@ -855,7 +884,7 @@ async function openCorrection() {
 async function openMinutes() {
     if (!await isTextThere()) return tellNotThere()
     isForMinutes = false
-    minutesText.value = session.getText()
+    minutesText.value = session.getText({ isForMinutes: true })
 }
 /** Back to where people came from. After naming somebody, that button is long gone, and Tab would begin at the top of the page. */
 async function closeMinutes() {
@@ -870,6 +899,8 @@ function nameForMinutes() {
     sectionPerson.value.openUnnamed()
 }
 const hasPeople = ref(false)
+/** Together with all other buttons, and not a moment later: then everything below moved away from under the mouse */
+watch(session.isDictation, (is) => { hasPeople.value = is === false && session.getSections().length > 0 }, { flush: 'sync' })
 /** "That's me" makes sense: somebody has taken part, and may change it */
 const canBeMe = computed(() => !session.isReadonly.value && readingSize.value === null && session.purpose.value !== Purpose.CAPTIONS)
 /** Which source a call had is not stored. Whoever only allows this device never gets the captions of Talk. */
@@ -905,6 +936,13 @@ async function correctWord({ wrong, right, count, remembers, goesOn }) {
         const before = await remembered
         if (before) await saveWords(before.before, before.words)
     }, { isSaid: goesOn })
+}
+
+/** Another tab may have entered some since this page was opened. The start does not wait for them. */
+async function readWords() {
+    const before = words
+    const now = await loadOwnWords()
+    if (now && words === before) words = now
 }
 
 /** @returns {Promise<{before: Array, words: Array}|null>} the own words before and after, null if it failed */
@@ -1009,7 +1047,9 @@ watch([session.step, session.other], () => { if (!isFocusLost()) keepFocus() })
 async function copy() {
     if (!await isTextThere()) return tellNotThere()
     try {
-        await navigator.clipboard.writeText(session.getText())
+        // A dictation may be a letter: whoever copies it wants to send it, without a title and the time above it
+        const text = session.getText()
+        await navigator.clipboard.writeText(session.isDictation.value === true && readDictation(text, session.title.value).body || text)
         tell(t('scribe', 'Text copied'))
     } catch (err) {
         error('Copy failed', err)
@@ -1036,6 +1076,8 @@ const works = computed(() => {
         people: choosesPeople ? people : 0,
         add: changesPeople,
         remove: changesPeople && people > (session.detectsSpeakers.value ? 0 : 1),
+        // CaptionView looks after these itself
+        lookBack: state !== 'done' && session.purpose.value === Purpose.CAPTIONS,
         // Also after the end, as long as the four buttons are there
         write: hasPanel.value && session.hasNotes.value && !session.isReadonly.value,
     }
@@ -1144,14 +1186,17 @@ async function addWithKey() {
 function removeLowest() {
     // A name that is just being typed would go with the person
     if (peoplePanel.value?.findTyped()) return goOnTyping()
-    const { id, name } = session.speakers.value.at(-1)
+    removePerson(session.speakers.value.at(-1).id)
+    keepFocus()
+}
+function removePerson(id) {
+    const { name } = session.speakers.value.find(speaker => speaker.id === id)
     const plain = { escape: false, sanitize: false }
     const takeBack = session.removeSpeaker(id)
     if (!takeBack) return tellNews(t('scribe', '“{name}” stays: there is text from this person already, or it may still arrive.', { name }, undefined, plain))
     offerUndo(t('scribe', '“{name}” is removed', { name }, undefined, plain), () => {
         if (!takeBack()) tellError(t('scribe', 'The recording is over. Nobody can be brought back any more.'))
     })
-    keepFocus()
 }
 
 /** The dialog gives the focus back to the button that has opened it, but not to the page itself */
@@ -1201,7 +1246,7 @@ async function openFromLink() {
         return
     }
     await openTranscript(file)
-    if (link.has('minutes') && session.state.value === 'done') minutesText.value = session.getText()
+    if (link.has('minutes') && session.state.value === 'done') minutesText.value = session.getText({ isForMinutes: true })
 }
 
 onMounted(() => {
@@ -1521,6 +1566,10 @@ onBeforeUnmount(() => {
         inset-block-start: 0;
         height: calc(100vh - 60px);
     }
+    /* Whoever has no mouse has to see where they are: the browser scrolls there, and the buttons would lie over it */
+    .workspace--finished.workspace--narrow {
+        scroll-padding-block: 8px var(--kinds-height, 60px);
+    }
     /* In its place, it scrolls with the page as well. Its buttons stay. */
     .workspace--finished.workspace--narrow .workspace__notes :deep(:is(.notes, .notes__list)) {
         flex: none;
@@ -1592,11 +1641,6 @@ onBeforeUnmount(() => {
 </style>
 
 <style>
-/* What was said about an entry of the overview, see highlightPassage() */
-::highlight(scribe-passage) {
-    background-color: var(--color-primary-element-light);
-    color: var(--color-primary-element-light-text);
-}
 /* The messages of Nextcloud would lie over the title and the buttons, which people often need next */
 @media (min-height: 600px) {
     body:has(.workspace--finished):not(:has(.modal-mask)) .toastify.dialogs.toastify-top {

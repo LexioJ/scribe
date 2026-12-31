@@ -17,6 +17,7 @@
             <div v-else-if="step === 'working'" class="tidy__working">
                 <NcLoadingIcon :size="32" />
                 <p>{{ t('scribe', 'The AI is tidying up your dictation. This usually takes a minute or two.') }}</p>
+                <NoConnection keeps-room />
             </div>
 
             <NcNoteCard v-else-if="step === 'failed'" type="warning">
@@ -37,8 +38,9 @@
                     </ul>
                     <p>{{ t('scribe', 'If you do not need it, everything is fine. Otherwise you can add it after saving.') }}</p>
                 </section>
-                <p v-if="openPlaces" class="tidy__open">{{ t('scribe', 'Marked in the text, please check: {count}', { count: openPlaces }) }}</p>
-                <TidyPreview :blocks="blocks" :places="places" @correct="correct" @leave="settle" />
+                <!-- Its place stays, otherwise the text would move away from under the mouse with the last one -->
+                <p v-if="places.length" class="tidy__open" :class="{ 'tidy__open--done': !openPlaces }">{{ t('scribe', 'Marked in the text, please check: {count}', { count: openPlaces }) }}</p>
+                <TidyPreview :blocks="blocks" :places="places" @correct="correct" @leave="settle" @remove="remove" />
                 <NcNoteCard v-if="saveFailed" type="error" role="alert">
                     {{ t('scribe', 'The text could not be saved. Check whether you may write to the folder and whether your storage is full.') }}
                 </NcNoteCard>
@@ -66,6 +68,7 @@ import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcDialog, NcLoadingIcon, NcNoteCard } from '@nextcloud/vue'
 import TidyIcon from 'vue-material-design-icons/CreationOutline.vue'
 import TidyPreview from './TidyPreview.vue'
+import NoConnection from './NoConnection.vue'
 import { runTextTask } from '../composables/useAiTask.js'
 import { cutToBytes } from '../utils/cutToBytes.js'
 import { findDraft, forgetDraft, keepDraft } from '../utils/keptDrafts.js'
@@ -73,7 +76,7 @@ import { error } from '../utils/logger.js'
 import { splitText } from '../utils/minutes.js'
 import { platformName } from '../utils/platform.js'
 import { checkTidied, correctTidied } from '../utils/tidyCheck.js'
-import { buildTidyPrompt, isTranslated, MAX_DICTATION, readDictation, readTidied, writeTidied } from '../utils/tidyText.js'
+import { buildTidyPrompt, dropRemoved, isTranslated, MAX_DICTATION, readDictation, readTidied, writeMarkdown } from '../utils/tidyText.js'
 
 /** Tidies up a finished dictation. The result becomes a file of its own, only after somebody has seen it. */
 const props = defineProps({
@@ -104,7 +107,7 @@ const blocks = shallowRef(kept?.blocks ?? [])
 const places = shallowRef(kept?.places ?? [])
 const missing = shallowRef(kept?.missing ?? [])
 const more = ref(kept?.more ?? 0)
-const openPlaces = computed(() => places.value.filter(({ isChecked }) => !isChecked).length)
+const openPlaces = computed(() => places.value.filter(({ isChecked, isRemoved }) => !isChecked && !isRemoved).length)
 const keep = () => keepDraft(key, props.text, { blocks: blocks.value, places: places.value, missing: missing.value, more: more.value })
 
 /** What was said takes the place of what the AI has written. Its hint stays as "Checked", so that nothing moves. If it is not certain any more, only the button goes. */
@@ -118,6 +121,11 @@ function correct(place) {
 }
 function settle(place) {
     places.value = places.value.map(other => other === place ? { ...place, isChecked: true } : other)
+    keep()
+}
+/** Or takes it back */
+function remove(place, isRemoved) {
+    places.value = places.value.map(other => other === place ? { ...place, isRemoved } : other)
     keep()
 }
 const isSaving = ref(false)
@@ -171,7 +179,7 @@ async function save() {
         const [before, after] = t('scribe', '{title} (tidied)', {}, undefined, plain).split('{title}')
         const name = props.title.endsWith(after) ? props.title.slice(0, -after.length) : props.title
         const title = `${before}${cutToBytes(name, 180)}${after}`
-        const file = await props.create(title, writeTidied(title, dictation.moment, blocks.value))
+        const file = await props.create(title, writeMarkdown(dropRemoved(blocks.value, places.value)))
         forgetDraft(key)
         emit('saved', file)
     } catch (err) {
@@ -209,6 +217,9 @@ onBeforeUnmount(() => controller?.abort())
 }
 .tidy p {
     margin: 0;
+}
+.tidy__open--done {
+    visibility: hidden;
 }
 .tidy__working {
     display: flex;

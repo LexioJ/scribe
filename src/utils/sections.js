@@ -136,6 +136,8 @@ function countWords(text) {
 }
 
 const bareWord = (word) => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+/** "%" alone, as Whisper cuts it off */
+const signOf = (text) => text.match(/^\s*([%°€$])/)?.[1] ?? ''
 const splitWords = (text) => text.trim().split(/\s+/).filter(Boolean)
 
 /** Between two words, and before what Whisper cuts off: "48" and ".000", "E" and "-Mail", "15" and "%". A window may end or begin there. */
@@ -151,10 +153,12 @@ export function dropRepeatedStart(previous, next, maxWords = 15) {
     const cut = (text) => text.trim().split(BETWEEN_PIECES)
     const isPiece = (_, i) => i % 2 === 0
     const written = cut(previous).filter(isPiece)
-    const before = written.map(bareWord)
+    // A sign alone may be heard twice as well
+    const bare = (piece) => bareWord(piece) || signOf(piece)
+    const before = written.map(bare)
     const isEnd = (piece) => /^[.,:/&-]/.test(piece)
     const pieces = cut(next)
-    const words = pieces.filter(isPiece).map(bareWord)
+    const words = pieces.filter(isPiece).map(bare)
     for (let n = Math.min(maxWords, before.length, words.length); n > 0; n--) {
         const start = words.slice(0, n)
         // "30 Leute" does not repeat the end of "um 9.30". With more words behind it, it does: the window began within the number.

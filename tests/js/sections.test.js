@@ -78,6 +78,15 @@ describe('dropRepeatedStart', () => {
         expect(dropRepeatedStart('das kostet 48.000', '48.000 Euro und 9.30 Uhr')).toBe('Euro und 9.30 Uhr')
         expect(dropRepeatedStart('per E', 'E-Mail, also 15% mehr')).toBe('-Mail, also 15% mehr')
     })
+    it.each([
+        ['es waren 15%', '% mehr als letztes Jahr', 'mehr als letztes Jahr'],
+        ['es waren 15 %', '%, also mehr', 'also mehr'],
+        ['es waren 15 %', '15 % mehr', 'mehr'],
+        ['es kostet 20 €', '€ im Monat', 'im Monat'],
+        // The first window has heard only the number, and "80%" is no repetition of "15%"
+        ['es waren 15', '% mehr', '% mehr'],
+        ['es waren 15%', '80% davon', '80% davon'],
+    ])('a sign both windows have heard stands there once: %s | %s', (before, after, expected) => expect(dropRepeatedStart(before, after)).toBe(expected))
     it('does not take a number for the end of the one before', () => {
         expect(dropRepeatedStart('um 9.30', '30 Leute kommen')).toBe('30 Leute kommen')
         expect(dropRepeatedStart('kostet 1.250', '250 Euro')).toBe('250 Euro')

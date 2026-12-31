@@ -35,12 +35,14 @@ const choices = computed(() => ({
 	// Not disabled without an app: it is the default, and works as soon as there is one
 	nextcloud: {
 		name: t('scribe', 'AI of this Nextcloud'),
-		description: {
+		// Chosen without an AI, it looked like a fault
+		waits: nextcloud.value === 'ready' ? '' : t('scribe', 'Waits for an AI'),
+		description: [['off', 'missing'].includes(nextcloud.value) && t('scribe', 'Until there is one, no text goes to an AI. If you do not want one, you do not have to do anything.'), {
 			ready: t('scribe', 'Uses "Free text to text prompt". The app that offers it decides where the text is processed.'),
 			off: t('scribe', 'Not available: "Free text to text prompt" is switched off. You can switch it on in the AI settings, see below.'),
 			soon: t('scribe', '"Free text to text prompt" is switched on. Nextcloud can take up to a minute to notice that. Scribe asks again by itself.'),
 			missing: t('scribe', 'Nothing is set up yet: no app offers "Free text to text prompt". "OpenAI and LocalAI integration" does, for example, as soon as a service there has a model for "Text generation".'),
-		}[nextcloud.value],
+		}[nextcloud.value]].filter(Boolean).join(' '),
 	},
 	server: {
 		name: t('scribe', 'Own server or service'),

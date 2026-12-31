@@ -14,7 +14,7 @@
 				:disabled="choice.disabled"
 				:description="choice.description"
 				@update:model-value="choose">
-				{{ choice.name }}
+				{{ choice.name }}<template v-if="choice.waits && choice.value === source">{{ ' ' }}<span class="waits">{{ choice.waits }}</span></template>
 			</NcCheckboxRadioSwitch>
 		</fieldset>
 		<p v-if="needsAiSettings" class="ai-settings">
@@ -79,7 +79,7 @@ const props = defineProps({
 	path: { type: String, required: true },
 	/** { source, url, model, hasKey } as the server has it */
 	saved: { type: Object, required: true },
-	/** Of the radio buttons: { off, nextcloud, server }, each with name, description and perhaps disabled */
+	/** Of the radio buttons: { off, nextcloud, server }, each with name, description and perhaps disabled, or what it waits for while it is chosen */
 	choices: { type: Object, required: true },
 	exampleUrl: { type: String, required: true },
 	exampleModel: { type: String, required: true },
@@ -222,6 +222,14 @@ async function removeKey() {
 	margin: 0;
 	padding: 0;
 	border: 0;
+}
+.waits {
+	display: inline-block;
+	margin-inline-start: 4px;
+	padding: 0 8px;
+	border: 1px solid var(--color-border-maxcontrast);
+	border-radius: var(--border-radius-pill, 100px);
+	font-size: .9em;
 }
 .server {
 	display: flex;

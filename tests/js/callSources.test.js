@@ -67,4 +67,12 @@ describe('sources for a call', () => {
         env.model = 'missing'
         expect(await findSources('de', { ...config, provider: null })).toEqual(['webspeech'])
     })
+
+    it('nor with one that somebody has refused a few days ago', async () => {
+        env.speech = 'downloadable'
+        localStorage.setItem('scribe-language-pack-refused', JSON.stringify({ de: Date.now() - 5 * 24 * 3600_000 }))
+        expect(await findSources('de', { ...config, provider: null })).toEqual(['transformers'])
+        localStorage.setItem('scribe-language-pack-refused', JSON.stringify({ de: Date.now() - 8 * 24 * 3600_000 }))
+        expect(await findSources('de', { ...config, provider: null })).toEqual(['webspeech', 'transformers'])
+    })
 })

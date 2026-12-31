@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace OCA\Scribe\Controller;
 
 use OCA\Scribe\AppInfo\Application;
+use OCA\Scribe\Service\ModelProblem;
 use OCA\Scribe\Service\ModelService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
@@ -145,6 +146,15 @@ class ModelController extends Controller {
 				'status' => 'error',
 				'message' => $e->getMessage(),
 			], 400);
+		} catch (ModelProblem $e) {
+			// ModelService has written it into the log
+			return new DataResponse([
+				'status' => 'error',
+				'message' => 'Download failed: ' . $e->getMessage(),
+				'reason' => $e->reason,
+				'needed' => $e->needed,
+				'free' => $e->free,
+			], ['space' => 507, 'loading' => 409][$e->reason] ?? 500);
 		} catch (\RuntimeException $e) {
 			$this->logger->error('[Scribe] Model download failed', [
 				'modelId' => $id,

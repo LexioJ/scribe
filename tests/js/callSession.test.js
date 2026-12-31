@@ -120,7 +120,7 @@ beforeEach(() => {
         sources.push(source)
         return source
     }
-    app = createApp({ setup() { session = useCallSession({ user: { uid: 'anna', displayName: 'Anna Berger' }, files, wsUrl: '', words: [{ word: 'ConnectX', heard: ['Konnektiks'] }], createSource }); return () => null } })
+    app = createApp({ setup() { session = useCallSession({ user: { uid: 'anna', displayName: 'Anna Berger' }, files, wsUrl: '', getWords: () => [{ word: 'ConnectX', heard: ['Konnektiks'] }], createSource }); return () => null } })
     app.mount(document.createElement('div'))
 })
 afterEach(() => {
@@ -404,6 +404,68 @@ describe('a transcript of a call', () => {
         expect(isOver()).toEqual([false])
         await vi.advanceTimersByTimeAsync(200)
         expect(isOver()).toEqual([true])
+    })
+})
+
+describe('the agenda of the Agenda Bot', () => {
+    let items
+    const agenda = () => tiptap.getText().split('\n\n').slice(3, 5)
+    beforeEach(() => {
+        items = [{ id: 1, number: 1, title: 'Budget', startedAgo: 0, doneAgo: null, isDone: false, isOver: false }, { id: 2, number: 2, title: 'Aufgaben', startedAgo: null, doneAgo: null, isDone: false, isOver: false }]
+        const { get } = http
+        http.get = async (url, ...rest) => url.endsWith('/abc/agenda') ? { data: { isActive: true, items } } : get(url, ...rest)
+    })
+
+    it('has the word of the bot somebody has chosen, also for whoever only reads', async () => {
+        const { get } = http
+        http.get = async (url, ...rest) => url.endsWith('/abc/agenda') ? { data: { isActive: true, language: 'de_DE', items } } : get(url, ...rest)
+        await start()
+        await vi.advanceTimersByTimeAsync(2500)
+        expect(agenda()[0]).toBe('Tagesordnung')
+        expect(session.agendaTitle.value).toBe('Tagesordnung')
+    })
+
+    it('stands there before anybody has said a word, and is kept up to date until the end', async () => {
+        await start()
+        await vi.advanceTimersByTimeAsync(1500)
+        expect(agenda()).toEqual(['Agenda', '1. Budget (00:00:01) – now2. Aufgaben'])
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(session.agenda.value).toEqual([{ number: 1, title: 'Budget', at: 1, mark: 'now' }, { number: 2, title: 'Aufgaben', at: null, mark: null }])
+        say('s1', 'Guten Morgen.', 3, 5)
+        Object.assign(items[0], { startedAgo: 300, doneAgo: 0, isDone: true })
+        await vi.advanceTimersByTimeAsync(12_000)
+        expect(session.agenda.value[0].mark).toBeNull()
+        await inTime(session.stop())
+        expect(agenda()).toEqual(['Agenda', '1. Budget (00:00:01)2. Aufgaben – not reached'])
+        expect(tiptap.getText()).toContain('Guten Morgen.')
+        expect(steps).not.toContain('remove')
+    })
+
+    it('alone is no transcript: if nobody has said anything, no file stays behind', async () => {
+        await start()
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(agenda()[0]).toBe('Agenda')
+        await inTime(session.stop())
+        expect(files.remove).toHaveBeenCalled()
+        expect(session.file.value).toBeNull()
+    })
+
+    it('… but whatever somebody has written into it does', async () => {
+        await start()
+        await vi.advanceTimersByTimeAsync(5000)
+        tiptap.type('1. Budget', '1. Budget 2027')
+        await inTime(session.stop())
+        expect(files.remove).not.toHaveBeenCalled()
+        expect(agenda()[1]).toContain('Budget 2027')
+    })
+
+    it('stands above entries of the overview, also those from after the end', async () => {
+        await start()
+        await vi.advanceTimersByTimeAsync(1500)
+        say('s1', 'Guten Morgen.', 3, 5)
+        addNote(tiptap, { kind: 'decision', text: 'Wir kaufen.', person: '', at: 3 })
+        const blocks = tiptap.getText().split('\n\n').slice(3)
+        expect(blocks.slice(0, 5)).toEqual(['Agenda', expect.any(String), 'Overview', 'Decisions', 'Wir kaufen. (00:00:03)'])
     })
 })
 
@@ -988,7 +1050,7 @@ describe('notes', () => {
         await vi.advanceTimersByTimeAsync(1000)
         expect(note.at).toBe(3)
         expect(lines()).toEqual([
-            'Overview', 'Decisions', 'Start im März (00:00:03)',
+            'Overview', 'Decisions', 'Start im März (00:00:03)', 'Transcript',
             '@Anna Berger (00:00:03 - 00:00:05)', 'Dann ist das so beschlossen.', expect.stringContaining('(00:00:06 - 00:00:08)'), 'Gut, weiter geht es.',
         ])
         tiptap.type('März', 'April')

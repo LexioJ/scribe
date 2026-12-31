@@ -38,6 +38,24 @@ const say = (person, text, startTime, endTime) => editor.insertFinalizedSegment(
 /** Text of the sections without title, date and headings */
 const spoken = () => tiptap.getText().split('\n\n').slice(3).filter(line => line && !/\(\d\d:\d\d/.test(line))
 
+describe('a dictation, and the server hears more than one voice', () => {
+    // The same as in TranscriptWriter: nobody sees a name there, so no voice may end a paragraph
+    beforeEach(() => editor.beginPart())
+    it('stays in one paragraph, whatever voice a piece has', () => {
+        say(anna, 'Bitte bestell', 0, 2)
+        say(ben, 'die Tische', 2, 4)
+        say(anna, 'bis Freitag', 4, 5)
+        say(ben, '. Danke.', 5, 6)
+        expect(tiptap.getText().split('\n\n').filter(Boolean).at(-1)).toBe('Bitte bestell die Tische bis Freitag. Danke.')
+        expect(editor.isEdited()).toBe(false)
+    })
+    it('a silence still begins a new one', () => {
+        say(anna, 'Der erste Gedanke ist fertig.', 0, 3)
+        say(ben, 'Jetzt der zweite.', 12, 14)
+        expect(tiptap.getText().split('\n\n').filter(Boolean).slice(-2)).toEqual(['Der erste Gedanke ist fertig.', 'Jetzt der zweite.'])
+    })
+})
+
 describe('punctuation that arrives with the next sentence', () => {
     it('belongs to the sentence before', () => {
         say(anna, 'Ich mache das bis Freitag', 0, 4)
@@ -82,6 +100,14 @@ it('shows a new name above everything the person has said so far', () => {
     editor.refreshSpeakers(people.speakers.value)
     expect(tiptap.getText()).toContain('Anna Berger (00:00:00 - 00:00:02)')
     expect(tiptap.getText()).toContain('Anna Berger (00:00:05 - 00:00:06)')
+})
+
+it('a new title takes the place of the old one, but never that of a heading in the text: a tidied dictation has no title', () => {
+    editor.setTitle('Budget 2027')
+    expect(tiptap.getText()).toContain('Budget 2027')
+    tiptap.commands.setContent('<h2>Offene Punkte</h2><p>Die Fliesen sind verlegt.</p>')
+    editor.setTitle('Brief an Frau Huber')
+    expect(tiptap.getText().split('\n\n').slice(0, 2)).toEqual(['Offene Punkte', 'Die Fliesen sind verlegt.'])
 })
 
 describe('an entry that somebody else has written before the first section reached them', () => {

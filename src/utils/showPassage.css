@@ -1,0 +1,26 @@
+/* Like a text marker. The same for every place Scribe leads to, see showPassage.js */
+:root {
+    --scribe-marker: #ffe97d;
+    --scribe-marker-text: #1a1a1a;
+}
+[data-theme-dark],
+[data-theme-dark-highcontrast] {
+    --scribe-marker: #6b5600;
+    --scribe-marker-text: #fff;
+}
+@media (prefers-color-scheme: dark) {
+    [data-theme-default] {
+        --scribe-marker: #6b5600;
+        --scribe-marker-text: #fff;
+    }
+}
+::highlight(scribe-marker) {
+    background-color: var(--scribe-marker);
+    color: var(--scribe-marker-text);
+}
+@media (forced-colors: active) {
+    ::highlight(scribe-marker) {
+        background-color: Mark;
+        color: MarkText;
+    }
+}

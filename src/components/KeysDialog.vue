@@ -15,6 +15,7 @@
             </NcHotkeyList>
             <!-- Without this, the keys seem to be broken after a click into the text -->
             <p class="keys__more">{{ t('scribe', 'The keys rest while you are writing. If you have clicked into the text, press Esc first.') }}</p>
+            <p v-if="isInTalk" class="keys__more">{{ t('scribe', 'These letters work while this tab is open. The keys of Talk go on working, for example M for the microphone.') }}</p>
             <!-- After an entry was changed, the focus is on its button -->
             <p v-if="works.pause" class="keys__more">{{ t('scribe', 'If a button is selected, the space bar presses it instead.') }}</p>
         </div>
@@ -28,20 +29,25 @@ import { generateUrl } from '@nextcloud/router'
 import { NcDialog, NcHotkey, NcHotkeyList, NcKbd } from '@nextcloud/vue'
 import { KINDS, kindName } from '../utils/noteKinds.js'
 import { platformName } from '../utils/platform.js'
+import { useOwnDialog } from '../utils/ownDialogs.js'
+
+useOwnDialog()
 
 /** Only what works here and now: nobody shall try a key in vain */
 const props = defineProps({
     /** The user has switched them off for all apps */
     isOff: { type: Boolean, default: false },
+    /** Only the letters. Talk has keys of its own, and “?” could be one of them one day. */
+    isInTalk: { type: Boolean, default: false },
     /** See kindLetters() */
     letters: { type: Object, required: true },
-    /** { pause: 'pause' | 'resume' | null, people: how many can be chosen, add, remove, write } */
+    /** { pause: 'pause' | 'resume' | null, people: how many can be chosen, add, remove, write, lookBack } */
     works: { type: Object, required: true },
 })
 defineEmits(['close'])
 
 const groups = computed(() => {
-    const { pause, people, add, remove, write } = props.works
+    const { pause, people, add, remove, write, lookBack } = props.works
     const row = (isThere, label, ...keys) => isThere ? [{ label, keys }] : []
     return [
         {
@@ -62,10 +68,17 @@ const groups = computed(() => {
             ],
         },
         {
+            label: t('scribe', 'Read along'),
+            rows: [
+                ...row(lookBack, t('scribe', 'One passage back'), '←'),
+                ...row(lookBack, t('scribe', 'One passage on'), '→'),
+            ],
+        },
+        {
             label: t('scribe', 'Recording'),
             rows: pause ? row(true, pause === 'pause' ? t('scribe', 'Pause') : t('scribe', 'Continue'), t('scribe', 'Space bar')) : [],
         },
-        { label: t('scribe', 'Help'), rows: row(true, t('scribe', 'Show the keyboard shortcuts'), '?') },
+        { label: t('scribe', 'Help'), rows: row(!props.isInTalk, t('scribe', 'Show the keyboard shortcuts'), '?') },
     ].filter(({ rows }) => rows.length)
 })
 

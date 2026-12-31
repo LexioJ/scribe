@@ -71,6 +71,8 @@ const INSTALL_TIMEOUT_MS = 45_000
  * Trigger the browser-managed language pack download (Chrome 100 to 150 MB, Firefox up to 785).
  * Resolves true on success. Browsers may take very long to answer: Firefox asks the
  * user first, and says nothing until all of it is there. The download goes on in the background, so the next recording can use it.
+ *
+ * @returns {Promise<boolean|null>} null: an error, so nobody was asked. Firefox refuses without a fresh click, for example.
  */
 export async function installWebSpeechLanguage(bcp47Lang, timeoutMs = INSTALL_TIMEOUT_MS) {
     const Ctor = getSpeechRecognitionCtor()
@@ -82,7 +84,7 @@ export async function installWebSpeechLanguage(bcp47Lang, timeoutMs = INSTALL_TI
     try {
         return await Promise.race([Ctor.install({ langs: [bcp47Lang], processLocally: true }), timeout])
     } catch (e) {
-        return false
+        return null
     } finally {
         clearTimeout(timer)
     }

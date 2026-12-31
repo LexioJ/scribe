@@ -7,7 +7,8 @@
 
 import { splitRemark } from './moment.js'
 import { translate as t } from '@nextcloud/l10n'
-import { isHeadingOf, KINDS, kindOfHeading, kindTitle, WRITTEN } from './noteKinds.js'
+import { parseLine } from './agendaDocument.js'
+import { isAgendaHeading, isHeadingOf, KINDS, kindOfHeading, kindTitle, WRITTEN } from './noteKinds.js'
 import { withoutNobody, withoutPlace } from './nobody.js'
 import { splitSentences } from './sections.js'
 import { interfaceLanguage } from './textLanguage.js'
@@ -20,6 +21,7 @@ const FACTS = {
     start: ['beginn', 'start'],
     end: ['ende', 'end'],
     duration: ['dauer', 'duration'],
+    agenda: ['tagesordnung', 'agenda'],
     participants: ['teilnehmende', 'teilnehmer', 'participants'],
     transcript: ['transkript', 'transcript'],
 }
@@ -91,18 +93,52 @@ export function placeholderKind({ name, instruction }) {
     return note ? { kind: 'notes', ...note } : { kind: 'manual' }
 }
 
-/** What was written down during a call or a recording stands above what was said, see notesDocument.js */
+/**
+ * What was written down during a call or a recording stands above what was said, see notesDocument.js, and the agenda of a call
+ * above that, see agendaDocument.js. If both were written in the same moment, it may be the other way round.
+ */
 function readNotes(blocks) {
     const notes = {}
+    const agenda = []
     let kind = null
-    for (const block of blocks) {
+    let isAgenda = false
+    const isTitle = (block) => kindOfHeading(block) !== undefined || isHeadingOf('overview', block) || isAgendaHeading(block)
+    const lastTranscript = blocks.findLastIndex(block => isHeadingOf('transcript', block))
+    for (const [i, block] of blocks.entries()) {
         const title = kindOfHeading(block)
-        if (title) kind = title
+        const isTranscript = isHeadingOf('transcript', block) && (i === blocks.length - 1 || isTitle(blocks[i + 1]) || (!isAgenda && i === lastTranscript))
         // Two people may have written it at the same moment
-        else if (isHeadingOf('overview', block)) kind = null
+        if (isTranscript || isHeadingOf('overview', block)) [kind, isAgenda] = [null, false]
+        else if (isAgendaHeading(block)) [kind, isAgenda] = [null, true]
+        // An item may be called "Tasks"
+        else if (isAgenda) agenda.push(block)
+        else if (title) kind = title
         else if (kind) (notes[kind] ??= []).push(block.replace(/\s*\(\d\d:\d\d:\d\d\)$/, ''))
     }
-    return notes
+    return { notes, agenda: agenda.map(agendaLine) }
+}
+
+/** For the minutes, only what was not talked about needs a word */
+function agendaLine(block) {
+    const { number, title, planned, mark } = parseLine(block)
+    const minutes = mark?.match(/^took:(\d+)/)?.[1]
+    // TRANSLATORS: Stands behind an item of an agenda in the minutes: "2. Budget (10 min planned, took 12 min)"
+    const both = () => t('scribe', '{planned} min planned, took {minutes} min', { planned, minutes })
+    // Somebody may have deleted the planned minutes
+    const plan = planned ? (minutes ? both() : t('scribe', '{planned} min planned', { planned })) : minutes ? t('scribe', 'took {minutes} min', { minutes }) : ''
+    return `${number === null ? '' : `${number}. `}${title}${plan && ` (${plan})`}${mark === 'notReached' ? ` – ${t('scribe', 'not reached')}` : ''}`
+}
+
+/** The text in which the numbers of a draft are looked for. Nobody has said "2. Hiring (10 min)", and an invented "2. März" would pass for right. */
+export function withoutItemNumbers(text) {
+    let isAgenda = false
+    return text.split('\n').map((line) => {
+        if (isAgendaHeading(line)) isAgenda = true
+        else if (isHeadingOf('overview', line) || parseHeading(line.trim())) isAgenda = false
+        if (!isAgenda) return line
+        const { title, planned, mark } = parseLine(line)
+        return planned || /\d/.test(mark ?? '') ? title : line.replace(/^\s*\d+\. /, '')
+    }).join('\n')
 }
 
 /** The format depends on the language of the browser, for example "12/24/2026, 8:30:37 AM" */
@@ -129,10 +165,10 @@ function secondsBetween(start, end) {
  * What the transcript itself tells, without AI.
  *
  * @param {string} text Plain text of the transcript, paragraphs separated by empty lines
- * @returns {{date: string, start: string, end: string, participants: string[], seconds: number, body: string, notes: Object<string, string[]>, remark: string}}
+ * @returns {{date: string, start: string, end: string, participants: string[], seconds: number, body: string, notes: Object<string, string[]>, agenda: string[], remark: string}}
  *   start and end are times of day, '' if unknown, and seconds the time between them, otherwise the last time in the text;
  *   body is the text without the title lines;
- *   notes are those from a call, by kind; remark: what everybody has to know, for example that the video call is missing
+ *   notes are those from a call, by kind, and agenda its items; remark: what everybody has to know, for example that the video call is missing
  */
 export function readTranscript(text) {
     const blocks = text.split(/\n+/).map(block => block.trim()).filter(Boolean)
@@ -150,13 +186,13 @@ export function readTranscript(text) {
         participants.add(heading.name)
         seconds = Math.max(seconds, heading.end)
     })
-    // Nobody has said anything, but something was written down
-    if (start < 0 && blocks.some(block => isHeadingOf('overview', block))) start = blocks.length
-    const notes = start < 0 ? {} : readNotes(blocks.slice(0, start))
+    // Nobody has said anything, but something was written down, or there is an agenda
+    if (start < 0 && (blocks.some(block => isHeadingOf('overview', block)) || (isHeadingOf('transcript', blocks.at(-1) ?? '') && blocks.slice(subtitle + 1).some(isAgendaHeading)))) start = blocks.length
+    const { notes, agenda } = start < 0 ? { notes: {}, agenda: [] } : readNotes(blocks.slice(subtitle + 1, start)) // The title may be "Agenda"
     // Dictations have no names and times, only the two title lines
     if (start < 0) start = subtitle + 1
     const body = blocks.slice(start).map(block => parseHeading(block) ? block.replace(/^@/, '') : block).join('\n')
-    return { date, start: startTime, end: endTime, participants: [...participants], seconds: secondsBetween(startTime, endTime) || seconds, body, notes, remark }
+    return { date, start: startTime, end: endTime, participants: [...participants], seconds: secondsBetween(startTime, endTime) || seconds, body, notes, agenda, remark }
 }
 
 /**

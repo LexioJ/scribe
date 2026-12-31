@@ -271,7 +271,9 @@ describe('WhisperLiveKit', () => {
 })
 
 describe('speech recognition of the browser', () => {
-    afterEach(() => { speech.status = 'available'; speech.model = 'missing'; forgetPacks() })
+    // Chrome loads its pack without a question
+    beforeEach(() => Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { brands: [{ brand: 'Google Chrome', version: '159' }] } }))
+    afterEach(() => { speech.status = 'available'; speech.model = 'missing'; forgetPacks(); delete navigator.userAgentData })
 
     it('loads its language pack first', async () => {
         speech.status = 'downloadable'
@@ -307,6 +309,27 @@ describe('speech recognition of the browser', () => {
         await pass(0.1)
         expect(steps).toEqual(['language-pack'])
         source.stop()
+    })
+
+    it('does not wait for a browser that asks somebody first, if Whisper is ready', async () => {
+        delete navigator.userAgentData
+        Object.assign(speech, { status: 'downloadable', model: 'ready', install: vi.fn(() => new Promise(() => {})) })
+        const steps = []
+        await expect(open('webspeech', { onStep: step => steps.push(step) })).rejects.toMatchObject({ problem: 'pack-late' })
+        expect([steps, speech.install.mock.calls.length]).toEqual([[], 1])
+    })
+
+    it('… also if the server says only later that Whisper is there', async () => {
+        delete navigator.userAgentData
+        Object.assign(speech, { status: 'downloadable', model: 'unknown', install: () => new Promise(() => {}) })
+        const steps = []
+        let problem = null
+        open('webspeech', { onStep: step => steps.push(step) }).catch((err) => { problem = err.problem })
+        await pass(8)
+        expect([steps, problem]).toEqual([['language-pack'], null])
+        speech.model = 'ready'
+        await pass(8)
+        expect(problem).toBe('pack-late')
     })
 
     it('listens to the call and needs no capture', async () => {

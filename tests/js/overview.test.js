@@ -77,7 +77,7 @@ describe('who can be chosen for a voice', () => {
 })
 
 describe('TranscriptOverview', () => {
-    let page, root, app, editor, element
+    let page, root, app, editor, element, marked
     const mount = async (sections, props = {}) => {
         editor = write(sections)
         app = createApp(TranscriptOverview, {
@@ -101,11 +101,19 @@ describe('TranscriptOverview', () => {
         vi.stubGlobal('matchMedia', () => ({ matches: true }))
         page = document.createElement('div')
         root = document.body.appendChild(document.createElement('div'))
-        element = { scrollIntoView: vi.fn(), animate: vi.fn() }
+        const text = document.createElement('div')
+        text.innerHTML = '<p>Person 1 (00:02:00 - 00:03:00)</p><p>Weiter.</p><p>Ben (00:03:00 - 00:04:00)</p>'
+        document.body.append(text)
+        element = Object.assign(text.firstChild, { scrollIntoView: vi.fn() })
+        const highlights = new Map()
+        marked = () => [...highlights.get('scribe-marker')?.ranges ?? []].map(String)
+        vi.stubGlobal('CSS', { highlights })
+        vi.stubGlobal('Highlight', class { constructor(...ranges) { this.ranges = ranges } })
     })
     afterEach(() => {
         app.unmount()
         root.remove()
+        element.parentElement.remove()
         vi.useRealTimers()
         vi.unstubAllGlobals()
         vi.restoreAllMocks()
@@ -199,6 +207,10 @@ describe('TranscriptOverview', () => {
         await nextTick()
         expect(root.querySelector('.overview__spoken').textContent).toContain('Weiter.')
         expect(element.scrollIntoView).toHaveBeenCalledOnce()
+        // The name and what was said, until somebody does something: see showPassage()
+        expect(marked()).toEqual(['Person 1 (00:02:00 - 00:03:00)', 'Weiter.'])
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }))
+        expect(marked()).toEqual([])
     })
 
     it('names a person from the contacts and shows the avatar', async () => {

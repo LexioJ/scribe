@@ -502,6 +502,11 @@ describe('something was still being typed when the call ended', () => {
     const DRAFT = { kind: 'decision', text: 'Die Schulung', person: '', at: 40 }
     const buttons = () => [...root.querySelectorAll('form .note__actions button')].map(flat)
 
+    it('others get to know what it is, but not for whom: maybe it is only half a name', async () => {
+        await show({ notes: [], unsaved: { note: { ...DRAFT, kind: 'task', person: 'Omar Had' }, original: null } })
+        expect(writing).toEqual({ kind: 'task', person: '' })
+    })
+
     it('and once it is saved, it is an entry like all others', async () => {
         app.unmount()
         await show({ notes: [], unsaved: { note: DRAFT, original: null } })

@@ -125,7 +125,7 @@ beforeEach(() => {
         getProviderInfo: () => ({ supportsDiarization: false }),
     }
     fake.capture = {
-        micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), formattedTime: ref(''), isRecording: ref(false),
+        micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), exactSeconds() { return this.elapsedSeconds.value }, formattedTime: ref(''), isRecording: ref(false),
         startCapture: async () => {}, stopCapture: () => null, discardPrepared() {}, getStream: () => null, pauseCapture() {}, resumeCapture() {}, prepareDisplay: async () => {},
     }
 })
@@ -1283,8 +1283,8 @@ describe.each([35, 34])('the overview of a document that does not open (Nextclou
         session.renameSpeaker(session.speakers.value[0].id, 'Eva')
         expect(session.notes.notes.value).toEqual([{ kind: 'task', person: 'Eva', text: 'Anrufen', at: 12 }])
         await stop()
-        expect(Object.values(contents())[0]).toContain('---\n\n## Overview\n\n**Tasks**\n\n- [ ] Eva: Anrufen *(00:00:12)*\n\n**Eva** *(00:00:12')
-        expect(session.getText()).toContain('Overview\n\nTasks\n\nEva: Anrufen (00:00:12)\n\nEva (00:00:12')
+        expect(Object.values(contents())[0]).toContain('---\n\n## Overview\n\n#### Tasks\n\n- [ ] Eva: Anrufen *(00:00:12)*\n\n## Transcript\n\n**Eva** *(00:00:12')
+        expect(session.getText()).toContain('Overview\n\nTasks\n\nEva: Anrufen (00:00:12)\n\nTranscript\n\nEva (00:00:12')
         expect([session.hasNotes.value, session.isReadonly.value, session.notes.notes.value.length]).toEqual([true, true, 1])
     })
 
@@ -1510,7 +1510,7 @@ describe('the title has the time of the start, rounded down to the quarter of an
     })
     afterEach(() => { document.documentElement.lang = '' })
 
-    it.each([['meeting', 'Meeting'], ['dictation', 'Dictation'], ['captions', 'Conversation']])('%s: the line below it keeps the exact one', async (purpose, name) => {
+    it.each([['meeting', 'Meeting'], ['dictation', 'Dictation'], ['captions', 'Lecture']])('%s: the line below it keeps the exact one', async (purpose, name) => {
         await record(9, 9, { purpose, keepCaptions: true })
         expect(names()).toEqual([`${name}, ${DAY}, 9.00.md`])
         expect(session.title.value).toBe(`${name}, ${DAY}, 9.00`)
@@ -1544,7 +1544,7 @@ describe('the title has the time of the start, rounded down to the quarter of an
         const kept = session.keepCaptions()
         await pass(2000)
         await kept
-        expect(names()).toEqual([`Conversation, ${DAY}, 9.00.md`])
+        expect(names()).toEqual([`Lecture, ${DAY}, 9.00.md`])
     })
     it('the sound has the same name as the text, also alone', async () => {
         fake.capture.stopCapture = () => new Blob(['sound'])

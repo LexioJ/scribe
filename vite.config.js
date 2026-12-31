@@ -47,6 +47,7 @@ export default createAppConfig(
 		adminSettings: resolve('src/admin-settings.js'),
 		personalSettings: resolve('src/personal-settings.js'),
 		talk: resolve('src/talk.js'),
+		'talk-first': resolve('src/talk/firstKeys.js'),
 		'transcription.worker': resolve('src/workers/transcription.worker.js'),
 	},
 	{

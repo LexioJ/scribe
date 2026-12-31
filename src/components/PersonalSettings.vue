@@ -116,7 +116,8 @@ import { focusOn, isNowhere } from '../utils/focus.js'
 import { error } from '../utils/logger.js'
 import { canCacheModels, deleteModel, deleteOldModels, downloadModel, findModel, isModelCached } from '../utils/modelCache.js'
 import { isFirefox, packMegabytes } from '../utils/browserPack.js'
-import { expectLate, FOLLOW_MS, loadPack, LONG_WAIT_MS, mayLook, needsPack, pack, wasUnanswered } from '../utils/languagePack.js'
+import { expectLate, loadPack, mayLook, needsPack, pack, wasUnanswered } from '../utils/languagePack.js'
+import { FOLLOW_MS, LONG_WAIT_MS } from '../utils/startLimits.js'
 import { canLoadLanguages, checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
 import { platformName } from '../utils/platform.js'
 import { WHISPER_MODEL } from '../utils/whisperModel.js'
@@ -269,7 +270,6 @@ async function keepPlace() {
 
 async function installLanguagePack() {
 	const language = packLanguage.value
-	const begun = Date.now()
 	packRequest.value = { language, state: 'asked' }
 	const own = packRequest.value
 	stopLooking()
@@ -285,7 +285,7 @@ async function installLanguagePack() {
 	const end = await work
 	clearTimeout(timer)
 	// After an hour nobody looks any more, but it may still be loading
-	if (end === 'failed') show(Date.now() - begun < FOLLOW_MS ? 'failed' : 'late')
+	if (end !== 'ready') show(end === 'failed' ? 'failed' : 'late')
 	// After a "no", nobody looks any more. It would go to Mozilla.
 	if (end === 'ready' || !isFirefox()) await checkSpeech()
 }

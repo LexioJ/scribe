@@ -23,7 +23,6 @@
 							popup-role="dialog"
 							placement="bottom-start"
 							shift-cross-axis
-							@after-show="focusForm"
 							@update:shown="isShown => setNaming(person.key, isShown)">
 							<template #trigger>
 								<button
@@ -47,7 +46,8 @@
 								:voice="canBeMe && !isMe(person) ? person.name : null"
 								:people="listChoices(overview.people, known).filter(other => !isSamePerson(person, other) && !isUnnamed(other.name))"
 								@submit="(name, user) => assign(person, name, user)"
-								@cancel="cancelNaming(person.key)">
+								@cancel="cancelNaming(person.key)"
+								@focusin="focusForm">
 								<p v-if="quoteOf(person)" class="person__quote"><q>{{ quoteOf(person) }}</q></p>
 							</PersonForm>
 						</NcPopover>
@@ -113,6 +113,7 @@ import { focusOn } from '../utils/focus.js'
 import { isSamePerson, isUnnamed, listChoices, sectionAt, summarize } from '../utils/overview.js'
 import { withPrimary } from '../utils/personColors.js'
 import { shorten } from '../utils/shorten.js'
+import { markSection } from '../utils/showPassage.js'
 import { formatTimestamp, personKey } from '../utils/transcriptDocument.js'
 import { offerUndo, tellError } from '../utils/tell.js'
 
@@ -261,18 +262,23 @@ function jumpTo(section) {
 	if (!element) return
 	const isCalm = matchMedia('(prefers-reduced-motion: reduce)').matches
 	element.scrollIntoView({ block: 'center', behavior: isCalm ? 'auto' : 'smooth' })
-	// An animation, because the editor undoes changed attributes
-	element.animate([{ backgroundColor: 'var(--color-primary-element-light)' }, { backgroundColor: 'transparent' }], { duration: 2500, easing: 'ease-in' })
+	markSection(element)
 }
 
 function setNaming(key, isShown) {
-	if (isShown && props.canName) namingKey.value = key
+	if (isShown && props.canName) {
+		namingKey.value = key
+		isOpening = true
+	}
 	else if (namingKey.value === key) namingKey.value = null
 }
 
-/** The form is mounted before it is visible, and only then can it take the focus */
+/** The form is mounted before it is visible, and only then can it take the focus: when the popover puts it anywhere in there, see SectionPerson */
+let isOpening = false
 function focusForm() {
-	document.querySelector('.person__form input')?.select()
+	if (!isOpening) return
+	isOpening = false
+	setTimeout(() => document.querySelector('.person__form input')?.select())
 }
 
 function focusPerson(key) {

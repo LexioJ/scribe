@@ -69,6 +69,7 @@
             {{ ' ' }}<ForYou :person="note.person" />
             {{ ' ' }}<span v-if="chatState === 'outdated'" class="note__sent">· {{ t('scribe', 'older version in the chat') }}</span>
         </p>
+        <slot />
         <div v-if="isSuggestion" class="note__actions">
             <!-- Screen readers list buttons without what stands around them -->
             <NcButton variant="secondary" :aria-label="t('scribe', 'Accept: {note}', { note: note.text }, undefined, plain)" @click="$emit('accept')">{{ t('scribe', 'Accept') }}</NcButton>
@@ -121,6 +122,8 @@ const props = defineProps({
     isNew: { type: Boolean, default: false },
     /** Not if the form opens by itself while somebody writes elsewhere */
     takesFocus: { type: Boolean, default: true },
+    /** 'person': where somebody was typing when this form was made anew */
+    startsAt: { type: String, default: null },
     /** What was typed is on its way. The buttons stay as they are, otherwise the focus is lost. */
     isSaving: { type: Boolean, default: false },
     /** Everybody in the call, see listPeople() in talkCall.js */
@@ -239,6 +242,8 @@ function textWithDate(words) {
 
 if (isTask.value) {
     fillIn(props.isNew ? withDeadline(props.note.text) : props.note.text, props.note.person)
+    // Only a draft without any words has one, see draft()
+    if (props.note.due) due.value = props.note.due
     proposed = tidy(text.value)
 }
 else text.value = props.note.text
@@ -273,15 +278,17 @@ const withWeek = (words) => nameWeeks(words, props.day, props.note.text)
 function compose(name = tidy(person.value)) {
     const whole = tidy(text.value)
     if (!whole) return null
-    if (!isTask.value) return { ...props.note, kind: kind.value, text: withWeek(whole), person: '' }
+    const { due: _, ...note } = props.note
+    if (!isTask.value) return { ...note, kind: kind.value, text: withWeek(whole), person: '' }
     // "Jonas Wolf: Räume buchen", although there is a field for the person
     const typed = whole === proposed ? { text: whole } : splitPerson(whole, listNames())
-    return { ...props.note, kind: kind.value, text: withWeek(textWithDate(typed.text)), person: typed.person || name }
+    return { ...note, kind: kind.value, text: withWeek(textWithDate(typed.text)), person: typed.person || name }
 }
-/** What must not get lost: also half a name, and a name without any task so far */
+/** What must not get lost: also half a name, and a name or a date without any task so far */
 function draft() {
     const name = isTask.value ? tidy(typedName.value ?? person.value) : ''
-    return compose(name) ?? (name && name !== proposedPerson ? { ...props.note, kind: kind.value, text: '', person: name } : null)
+    const day = isTask.value && due.value !== written.due && isMeantYear(due.value) ? withWholeYear(due.value) : ''
+    return compose(name) ?? ((name && name !== proposedPerson) || day ? { ...props.note, kind: kind.value, text: '', person: name, ...(day ? { due: day } : {}) } : null)
 }
 watch([kind, text, person, due, typedName], () => emit('typing', draft(), { kind: kind.value, person: isTask.value ? tidy(person.value) : '' }))
 
@@ -303,10 +310,22 @@ function confirm(event) {
     if (!isText && !event.target.matches('input')) return // a button
     event.preventDefault()
     // Firefox only tells a year that is not finished when the field is left. Until then the old one counts, and was saved.
-    if (event.target === dueField.value && isFirefox() && text.value.trim()) firstButton().focus()
+    const leavesDate = event.target === dueField.value && isFirefox() && text.value.trim() !== ''
+    if (leavesDate) firstButton().focus()
     checkYear()
     form.requestSubmit()
+    if (leavesDate) goBackToDate()
 }
+
+/** Nothing was saved, for example without a connection. On “Save” a letter would not stand in the date, and the calendar need not open again. */
+async function goBackToDate() {
+    await nextTick()
+    if (!dueField.value?.isConnected || document.activeElement !== firstButton()) return
+    isComingBack = true
+    dueField.value.focus({ preventScroll: true })
+    isComingBack = false
+}
+let isComingBack = false
 
 const firstButton = () => actions.value.querySelector('button:not(:disabled)')
 /** In the browser, day, month, year and calendar are four stops. For Tab they are one, the arrows lead from one to the next. */
@@ -322,7 +341,7 @@ function backToDate(event) {
  * browser opens it itself.
  */
 function openPicker() {
-    if (!isFirefox() || isWithMouse() || props.isSaving) return
+    if (!isFirefox() || isWithMouse() || props.isSaving || isComingBack) return
     try {
         dueField.value.showPicker()
     } catch {
@@ -349,8 +368,9 @@ onMounted(async () => {
     if (!props.isEditing || !props.takesFocus) return
     await nextTick()
     field.value.focus({ preventScroll: true })
+    if (props.startsAt === 'person' && personField.value) personField.value.goOn()
     // Whoever begins to write replaces the proposal
-    field.value.setSelectionRange(props.isNew || props.isSuggestion ? 0 : text.value.length, text.value.length)
+    else field.value.setSelectionRange(props.isNew || props.isSuggestion ? 0 : text.value.length, text.value.length)
     // All of it, not only the line with the cursor: its buttons would cover what somebody types. In a small window begin at its top.
     const { form } = field.value
     form.scrollIntoView?.({ block: form.offsetHeight > scrollerOf(form)?.clientHeight ? 'start' : 'nearest' })

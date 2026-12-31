@@ -400,6 +400,5 @@ export function useWhisperLiveKitAdapter(wsUrl, { catchesUp = true } = {}) {
         finish,
         disconnect,
         sendAudio,
-        clearSegments: () => { segments.value = [] },
     }
 }

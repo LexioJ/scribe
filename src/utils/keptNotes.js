@@ -30,6 +30,14 @@ export function saveNotes(fileId, notes) {
     }
 }
 
+export function forgetNotes(fileId) {
+    try {
+        sessionStorage.removeItem(PREFIX + fileId)
+    } catch {
+        // see above
+    }
+}
+
 /** Keep nothing longer than necessary */
 export function forgetOldNotes() {
     try {

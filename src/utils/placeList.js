@@ -2,6 +2,8 @@ const HEIGHT = 260
 /** Less than this below the field, and there is a better place */
 const MIN_HEIGHT = 180
 const WIDTH = 280
+/** Two people and a half. With less, whoever is highlighted may be out of sight. */
+const LEAST = 80
 const GAP = 2
 /** To the edge of the page */
 const EDGE = 8
@@ -32,7 +34,8 @@ export function findPlace({ field, form, text, width, height }) {
         const high = Math.min(HEIGHT, height - 2 * EDGE)
         return { left: isLeft ? form.left - GAP - WIDTH : form.right + GAP, top: within(field.top, EDGE, height - EDGE - high), width: WIDTH, height: high }
     }
-    const bottom = text.top - GAP
+    // At 400 % there is no such room, and the text has to give way
+    const bottom = (text.top - GAP - EDGE < LEAST ? field.top : text.top) - GAP
     const high = Math.min(HEIGHT, bottom - EDGE)
     return { left, top: bottom - high, width: wide, height: high }
 }

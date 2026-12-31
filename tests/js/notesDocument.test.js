@@ -41,11 +41,11 @@ describe('notes in the document', () => {
         expect(lines()).toEqual([
             '# Budgetrunde', '_Scribe - 25.12.2026, 10:02:00_', '---',
             '## Overview',
-            '**Decisions**', '- Die Einführung startet am 1. März. _(00:12:31)_', '- Homeoffice bleibt. _(00:20:00)_',
-            '**Tasks**', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_',
-            '**Open questions**', '- Wer schult? _(00:13:20)_',
-            '**Notes**', '- Das Budget beträgt 40.000 Euro. _(00:11:40)_',
-            '**@Anna Berger** _(00:00:01 - 00:00:05)_', 'Guten Morgen zusammen.', '',
+            '#### Decisions', '- Die Einführung startet am 1. März. _(00:12:31)_', '- Homeoffice bleibt. _(00:20:00)_',
+            '#### Tasks', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_',
+            '#### Open questions', '- Wer schult? _(00:13:20)_',
+            '#### Notes', '- Das Budget beträgt 40.000 Euro. _(00:11:40)_',
+            '## Transcript', '**@Anna Berger** _(00:00:01 - 00:00:05)_', 'Guten Morgen zusammen.', '',
         ])
     })
 
@@ -75,7 +75,7 @@ describe('notes in the document', () => {
 
     describe('can become something else', () => {
         const point = { kind: 'point', text: 'Das Budget beträgt 40.000 Euro.', person: '', at: 700 }
-        const overview = () => { const all = lines(); return all.slice(all.indexOf('## Overview'), all.indexOf('**@Anna Berger** _(00:00:01 - 00:00:05)_')) }
+        const overview = () => { const all = lines(); return all.slice(all.indexOf('## Overview'), all.indexOf('## Transcript')) }
         const change = (note, changed) => {
             editor.transactions.length = 0
             expect(changeNote(editor, note, changed)).toBe(true)
@@ -88,20 +88,20 @@ describe('notes in the document', () => {
             change(decision, { ...decision, kind: 'point', text: 'Vielleicht startet es am 1. März.' })
             expect(overview()).toEqual([
                 '## Overview',
-                '**Decisions**', '- Homeoffice bleibt. _(00:20:00)_',
-                '**Tasks**', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_',
-                '**Notes**', '- Das Budget beträgt 40.000 Euro. _(00:11:40)_', '- Vielleicht startet es am 1. März. _(00:12:31)_',
+                '#### Decisions', '- Homeoffice bleibt. _(00:20:00)_',
+                '#### Tasks', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_',
+                '#### Notes', '- Das Budget beträgt 40.000 Euro. _(00:11:40)_', '- Vielleicht startet es am 1. März. _(00:12:31)_',
             ])
         })
 
         it('with a heading that comes and goes, whichever is first', () => {
             for (const note of [decision, task]) addNote(editor, note)
             change(task, { ...task, kind: 'question', text: 'Wer holt Angebote ein?', person: '' })
-            expect(overview()).toEqual(['## Overview', '**Decisions**', '- Die Einführung startet am 1. März. _(00:12:31)_', '**Open questions**', '- Wer holt Angebote ein? _(00:12:20)_'])
+            expect(overview()).toEqual(['## Overview', '#### Decisions', '- Die Einführung startet am 1. März. _(00:12:31)_', '#### Open questions', '- Wer holt Angebote ein? _(00:12:20)_'])
             change({ ...task, kind: 'question', text: 'Wer holt Angebote ein?', person: '' }, task)
-            expect(overview()).toEqual(['## Overview', '**Decisions**', '- Die Einführung startet am 1. März. _(00:12:31)_', '**Tasks**', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_'])
+            expect(overview()).toEqual(['## Overview', '#### Decisions', '- Die Einführung startet am 1. März. _(00:12:31)_', '#### Tasks', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_'])
             change(decision, { ...decision, kind: 'point' })
-            expect(overview()).toEqual(['## Overview', '**Tasks**', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_', '**Notes**', '- Die Einführung startet am 1. März. _(00:12:31)_'])
+            expect(overview()).toEqual(['## Overview', '#### Tasks', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_', '#### Notes', '- Die Einführung startet am 1. März. _(00:12:31)_'])
             change({ ...decision, kind: 'point' }, decision)
             expect(readNotes(editor)).toEqual([decision, task])
         })
@@ -109,7 +109,7 @@ describe('notes in the document', () => {
         it('also if there is nothing else', () => {
             addNote(editor, decision)
             for (const [from, to] of [['decision', 'point'], ['point', 'task'], ['task', 'question'], ['question', 'decision']]) change({ ...decision, kind: from }, { ...decision, kind: to })
-            expect(overview()).toEqual(['## Overview', '**Decisions**', '- Die Einführung startet am 1. März. _(00:12:31)_'])
+            expect(overview()).toEqual(['## Overview', '#### Decisions', '- Die Einführung startet am 1. März. _(00:12:31)_'])
         })
 
         it('and what others have added below goes along', () => {
@@ -121,8 +121,8 @@ describe('notes in the document', () => {
             editor.view.dispatch(state.tr.insert(end, state.schema.nodes.paragraph.create(null, state.schema.text('Mit dem Personalrat geklärt'))))
             change(decision, { ...decision, kind: 'task', person: 'Jonas Wolf' })
             expect(overview()).toEqual([
-                '## Overview', '**Decisions**', '- Homeoffice bleibt. _(00:20:00)_',
-                '**Tasks**', '- [ ] Jonas Wolf: Die Einführung startet am 1. März. _(00:12:31)_ / Mit dem Personalrat geklärt',
+                '## Overview', '#### Decisions', '- Homeoffice bleibt. _(00:20:00)_',
+                '#### Tasks', '- [ ] Jonas Wolf: Die Einführung startet am 1. März. _(00:12:31)_ / Mit dem Personalrat geklärt',
             ])
         })
     })
@@ -135,7 +135,7 @@ describe('notes in the document', () => {
         removeNote(editor, later)
         expect(readNotes(editor)).toEqual([decision, task])
         removeNote(editor, task)
-        expect(lines()).not.toContain('**Tasks**')
+        expect(lines()).not.toContain('#### Tasks')
         removeNote(editor, decision)
         expect(lines()).toEqual(before)
     })
@@ -175,14 +175,14 @@ describe('other people edit the document', () => {
         addNote(editor, task)
         removeNote(editor, decision)
         removeNote(editor, task)
-        expect(lines().slice(3, 6)).toEqual(['## Overview', 'Nicht vergessen: Kuchen', '**@Anna Berger** _(00:00:01 - 00:00:05)_'])
+        expect(lines().slice(3, 6)).toEqual(['## Overview', 'Nicht vergessen: Kuchen', '## Transcript'])
     })
 
     it('a deleted section is written anew', () => {
         addNote(editor, decision)
         editor.commands.setContent('<h1>Budgetrunde</h1><p><strong>Anna</strong> <em>(00:00:01 - 00:00:05)</em></p><p>Guten Morgen.</p>')
         addNote(editor, task)
-        expect(lines()).toEqual(['# Budgetrunde', '## Overview', '**Tasks**', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_', '**Anna** _(00:00:01 - 00:00:05)_', 'Guten Morgen.', ''])
+        expect(lines()).toEqual(['# Budgetrunde', '## Overview', '#### Tasks', '- [ ] Miriam Kaya: zwei Angebote einholen, bis Mittwoch _(00:12:20)_', '## Transcript', '**Anna** _(00:00:01 - 00:00:05)_', 'Guten Morgen.', ''])
     })
 })
 
@@ -238,7 +238,7 @@ describe('somebody with another language has begun the overview', () => {
     it('a heading of their own says nothing about the language', () => {
         editor.commands.setContent('<h1>x</h1><hr><h2>Tagesordnung</h2>')
         addNote(editor, decision)
-        expect(lines()).toContain('**Decisions**')
+        expect(lines()).toContain('#### Decisions')
     })
 })
 

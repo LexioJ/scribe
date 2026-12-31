@@ -161,6 +161,48 @@ describe('the audio context stops by itself', () => {
         await vi.advanceTimersByTimeAsync(3000)
         expect(capture.hasNoSound.value).toBe(false)
     })
+    it('during our own pause nothing is missing, however long it lasts', async () => {
+        await capture.startCapture('both', null, 'both')
+        capture.pauseCapture()
+        refuses = true
+        change('suspended')
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(onNoSound).not.toHaveBeenCalled()
+        // Whoever goes on wakes it up again
+        refuses = false
+        capture.resumeCapture()
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(context.state).toBe('running')
+        expect(capture.hasNoSound.value).toBe(false)
+        expect(onNoSound).not.toHaveBeenCalled()
+    })
+    it('… but if it stays away after the pause, that is told', async () => {
+        await capture.startCapture('both', null, 'both')
+        capture.pauseCapture()
+        refuses = true
+        change('suspended')
+        await vi.advanceTimersByTimeAsync(10_000)
+        capture.resumeCapture()
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(onNoSound).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(onNoSound).toHaveBeenCalledOnce()
+    })
+    it('… and not if the recording has ended or paused again meanwhile', async () => {
+        await capture.startCapture('both', null, 'both')
+        capture.pauseCapture()
+        refuses = true
+        change('suspended')
+        await vi.advanceTimersByTimeAsync(10_000)
+        capture.resumeCapture()
+        await vi.advanceTimersByTimeAsync(1000)
+        capture.pauseCapture()
+        await vi.advanceTimersByTimeAsync(5000)
+        capture.resumeCapture()
+        capture.stopCapture()
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(onNoSound).not.toHaveBeenCalled()
+    })
     it.each([['microphone', 'whisperlivekit', false], ['microphone', 'transformers', true], ['tab', 'transformers', true]])('only where the sound comes through it: %s, %s → %s', async (source, format, expected) => {
         await capture.startCapture(source, () => {}, 'both', format)
         refuses = true

@@ -34,4 +34,10 @@ describe('where the list of people stands', () => {
         expect(place.top).toBeGreaterThanOrEqual(8)
         expect(place.height).toBeGreaterThanOrEqual(130)
     })
+    it('over the text at 400 %, where above it nobody would see who is highlighted', () => {
+        const [text, field] = [box(12, 60, 296, 48), box(12, 128, 120, 34)]
+        const place = findPlace({ field, form: box(0, 20, 320, 236), text, width: 320, height: 256 })
+        expect(place.height).toBeGreaterThanOrEqual(100)
+        expect([place.top >= 8, place.top + place.height <= field.top]).toEqual([true, true])
+    })
 })

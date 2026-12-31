@@ -44,6 +44,8 @@ class SettingsController extends Controller {
                 'defaultFolder' => $this->configService->getDefaultFolder($this->userId),
                 'requireConsent' => $this->configService->getRequireConsent(),
                 'transcriptionMode' => $this->configService->getUserTranscriptionMode($this->userId),
+                // For a page that was opened before somebody entered a word elsewhere
+                'allWords' => $this->configService->getAllWords($this->userId),
             ]);
         } catch (\Exception $e) {
             return new JSONResponse(['error' => 'Failed to retrieve settings'], 500);

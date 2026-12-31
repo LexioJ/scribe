@@ -89,7 +89,7 @@ describe.each(['8.0.0', '9.0.0', '9.0.3'])('no conflict in Text %s', (version) =
             getProviderInfo: () => ({ supportsDiarization: false }),
         }
         fake.capture = {
-            micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), formattedTime: ref(''), isRecording: ref(false),
+            micLevel: ref(0), screenLevel: ref(0), elapsedSeconds: ref(0), exactSeconds: () => 0, formattedTime: ref(''), isRecording: ref(false),
             startCapture: async () => {}, stopCapture: () => null, discardPrepared() {}, getStream: () => null, pauseCapture() {}, resumeCapture() {}, prepareDisplay: async () => {},
         }
         mount()

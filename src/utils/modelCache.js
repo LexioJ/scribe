@@ -42,7 +42,7 @@ export async function findModel() {
     if (canCacheModels() && await isModelCached().catch(() => false)) return 'ready'
     try {
         const { data } = await axios.get(generateUrl('/apps/scribe/api/models/status'), { params: { id: WHISPER_MODEL.id }, timeout: STATUS_TIMEOUT_MS })
-        return { available: 'ready', partial: 'missing', not_downloaded: 'missing' }[data?.data?.status] ?? 'unknown'
+        return { available: 'ready', loading: 'missing', partial: 'missing', not_downloaded: 'missing' }[data?.data?.status] ?? 'unknown'
     } catch (err) {
         return err.code === 'ERR_NETWORK' ? 'offline' : 'unknown'
     }

@@ -22,6 +22,7 @@ let began
 let samples // where Whisper in the browser gets its sound
 let isServerUp
 let whisperHears
+let whisper
 let micTrack
 let ownWords // see utils/words.js
 
@@ -47,6 +48,7 @@ class Socket extends EventTarget {
 class Whisper extends EventTarget {
     constructor() {
         super()
+        whisper = this
         setTimeout(() => this.emit({ type: 'ready' }))
     }
 
@@ -876,5 +878,148 @@ describe('a recording with WhisperLiveKit', () => {
         // Not from the beginning again
         expect(tiptap.getText()).toMatch(/Person 3 \(00:01:\d\d - 00:01:\d\d\)\s+Jetzt/)
         expect(session.speakers.value).toHaveLength(3)
+    })
+})
+
+describe('Whisper in the browser, and somebody clicks along', () => {
+    const [ANNA, BEN, EVA] = [0, 1, 2]
+    const id = (n) => session.speakers.value[n].id
+    /** A piece of Whisper: [text, start, end] for each word, as it arrives some seconds later */
+    const hear = async (words, segment = {}) => {
+        whisper.emit({ type: 'segment', data: { text: words.map(([text]) => text).join(' '), start: words[0][1], end: words.at(-1)[2], speaker: null, words: words.map(([text, start, end]) => ({ text, start, end })), ...segment } })
+        await vi.advanceTimersByTimeAsync(10)
+    }
+    const talk = [['Wer', 1, 1.2], ['holt', 1.2, 1.5], ['die', 1.5, 1.6], ['Tische?', 1.6, 2.1], ['Das', 2.9, 3.1], ['mache', 3.1, 3.4], ['ich.', 3.4, 3.7], ['Sehr', 4.6, 4.8], ['gut,', 4.8, 5.1], ['danke.', 5.1, 5.5]]
+    const click = async (seconds, n) => { await until(seconds); session.selectSpeaker(id(n)) }
+    beforeEach(async () => {
+        upload.finish.mockClear()
+        isServerUp = false
+        await start()
+        expect(session.detectsSpeakers.value).toBe(false)
+        session.addSpeaker({ name: 'Ben' })
+        session.addSpeaker({ name: 'Eva' })
+    })
+    const finish = async () => {
+        const stopped = session.stop()
+        await vi.advanceTimersByTimeAsync(31_000)
+        await stopped
+        return upload.finish.mock.calls[0]?.[0]
+    }
+
+    it('three people in one piece: each of them gets their own words', async () => {
+        await click(4.4, BEN)
+        await click(6.1, EVA)
+        await until(12)
+        await hear(talk)
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written()).toEqual(['@Anna: Wer holt die Tische?', 'Ben: Das mache ich.', 'Eva: Sehr gut, danke.'])
+        // The more accurate text gets the moment at which they began to speak, and not that of the click
+        const { turns } = await finish()
+        const at = (time) => turns.findLast(({ from }) => from <= time).name
+        expect([2, 3.6, 4, 5.2].map(at)).toEqual(['@Anna', 'Ben', 'Ben', 'Eva'])
+        expect(turns.map(({ kind }) => kind)).toEqual(['added', 'clicked', 'clicked'])
+    })
+    it('a section ends with its words, and not with the click that came later', async () => {
+        await click(4.4, BEN)
+        await click(9, EVA)
+        await until(12)
+        await hear(talk.slice(0, 7))
+        await vi.advanceTimersByTimeAsync(4000)
+        const times = [...tiptap.getText().matchAll(/\(00:00:(\d\d) - 00:00:(\d\d)\)/g)].map(m => [+m[1], +m[2]])
+        expect(times).toEqual([[1, 2], [3, 3]])
+    })
+    it('own words are still corrected', async () => {
+        ownWords = [{ word: 'Tischerl', heard: ['Tische'] }]
+        await finish()
+        isServerUp = false
+        await start()
+        session.addSpeaker({ name: 'Ben' })
+        await click(4.4, BEN)
+        await until(12)
+        await hear(talk.slice(0, 7))
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written().slice(-2)).toEqual(['@Anna: Wer holt die Tischerl?', 'Ben: Das mache ich.'])
+    })
+    it('a click for the same person changes nothing', async () => {
+        await click(4.4, BEN)
+        await click(5.6, BEN)
+        await click(6.2, EVA)
+        await until(12)
+        await hear(talk)
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written()).toEqual(['@Anna: Wer holt die Tische?', 'Ben: Das mache ich.', 'Eva: Sehr gut, danke.'])
+        // Eva has begun before that second click
+        const { turns } = await finish()
+        expect(turns.findLast(({ from }) => from <= 5.8).name).toBe('Eva')
+        expect(turns.at(-1).name).toBe('Eva')
+    })
+    it('a click whose words have not come has its whole second for the more accurate text, as with the recognizer of the browser', async () => {
+        await until(12)
+        await hear(talk)
+        await click(21.4, BEN)
+        const { from, name } = (await finish()).turns.at(-1)
+        expect([name, Number.isInteger(from)]).toEqual(['Ben', true])
+    })
+    it('a wrong key that is put right at once does not count', async () => {
+        await click(3.9, EVA)
+        await click(4.4, BEN)
+        await until(12)
+        await hear(talk)
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written()).toEqual(['@Anna: Wer holt die Tische?', 'Ben: Das mache ich. Sehr gut, danke.'])
+        expect((await finish()).turns.map(({ name }) => name)).toEqual(['@Anna', 'Ben'])
+    })
+    it('… also if somebody goes back to whoever is speaking', async () => {
+        await click(3, EVA)
+        await click(3.5, ANNA)
+        await until(12)
+        await hear(talk)
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written()).toEqual(['@Anna: Wer holt die Tische? Das mache ich. Sehr gut, danke.'])
+    })
+    it('two people who really take turns within a second and a half both count', async () => {
+        await click(3.9, BEN)
+        await click(5.4, EVA)
+        await until(12)
+        await hear(talk)
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written()).toEqual(['@Anna: Wer holt die Tische?', 'Ben: Das mache ich.', 'Eva: Sehr gut, danke.'])
+    })
+    it('without times for the words, the end of a sentence close to the click decides', async () => {
+        await click(8, BEN)
+        await until(14)
+        await hear(talk, { words: null, start: 1, end: 11, text: 'Wer holt am Samstag in der Früh die Tische aus dem Lager? Das mache ich gern, aber nur mit einem Auto.' })
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written()).toEqual(['@Anna: Wer holt am Samstag in der Früh die Tische aus dem Lager?', 'Ben: Das mache ich gern, aber nur mit einem Auto.'])
+    })
+    it('a section that was given to somebody by hand keeps its name', async () => {
+        await until(12)
+        await hear(talk.slice(0, 4))
+        await vi.advanceTimersByTimeAsync(4000)
+        const [section] = session.getSections?.() ?? []
+        expect(session.namePerson(section?.key ?? 'name:Anna', { name: 'Eva', userId: null }, section)).toBeTruthy()
+        await click(17, BEN)
+        await until(24)
+        await hear([['Das', 15.5, 15.7], ['mache', 15.7, 16], ['ich.', 16, 16.4]])
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(written()).toEqual(['Eva: Wer holt die Tische?', 'Ben: Das mache ich.'])
+    })
+    it('on a busy computer the page says that words may be missing, for a while and at the end', async () => {
+        await until(5)
+        expect(session.isOverloaded.value).toBe(false)
+        whisper.emit({ type: 'dropped' })
+        expect(session.isOverloaded.value).toBe(true)
+        await until(50)
+        whisper.emit({ type: 'dropped' })
+        await until(100)
+        expect(session.isOverloaded.value).toBe(true)
+        await until(111)
+        expect(session.isOverloaded.value).toBe(false)
+        await hear(talk)
+        await finish()
+        expect(session.isTextIncomplete.value).toBe(true)
+        // The next recording begins afresh
+        await start()
+        expect(session.isOverloaded.value).toBe(false)
     })
 })

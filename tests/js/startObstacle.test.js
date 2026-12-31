@@ -27,6 +27,7 @@ async function open(choice = {}) {
 }
 const hint = () => { const found = root.querySelector('.start__obstacle'); return found && !found.classList.contains('start__hint--away') ? found.textContent.replace(/\s+/g, ' ').trim() : '' }
 const press = async (name) => { [...root.querySelectorAll('.card')].find(card => card.textContent.includes(name)).click(); await settle() }
+/** 0: sound, 1: language, 2: what to keep */
 const choose = async (index, value) => { const select = root.querySelectorAll('select')[index]; select.value = value; select.dispatchEvent(new Event('change')); await settle() }
 
 beforeEach(() => { Object.assign(env, { config: { language: 'de', provider: null, transcriptionMode: 'auto', wsUrl: '' }, model: 'missing', speech: 'downloadable', user: { uid: 'anna' } }) })
@@ -57,6 +58,14 @@ describe('whether nothing can recognize a sound', () => {
 })
 
 describe('the start page', () => {
+    it('has short labels, and what is kept says to a screen reader that it is not about reading along', async () => {
+        await open()
+        const labels = [...root.querySelectorAll('.start__options label')]
+        const ownText = label => [...label.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent.trim()).join('')
+        expect(labels.map(ownText)).toEqual(['Sound:', 'Language:', 'Keep:'])
+        expect(root.querySelectorAll('select')[2].getAttribute('aria-label')).toBe('Keep from a meeting or dictation:')
+    })
+
     it('says before anybody shares a tab that it leads to nothing, and what helps', async () => {
         await open()
         expect(hint()).toBe('A tab or a video call needs the speech recognition Whisper, and your administration has to load it first. Until then, choose the microphone.')
@@ -96,7 +105,7 @@ describe('the start page', () => {
 
     it('but not in a language the microphone does not work in either', async () => {
         await open({ source: 'both' })
-        await choose(2, 'nl')
+        await choose(1, 'nl')
         expect(hint()).toBe('A tab or a video call needs the speech recognition Whisper, and your administration has to load it first.')
         await press('Meeting')
         expect(started).toEqual([])

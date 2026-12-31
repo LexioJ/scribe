@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, reactive } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/vue', async () => {
@@ -7,7 +7,7 @@ vi.mock('@nextcloud/vue', async () => {
     return {
         NcButton: { render() { return h('button', { type: 'button' }, this.$slots.default?.()) } },
         NcAvatar: { props: ['user'], render() { return h('i') } },
-        NcPopover: { props: ['shown'], emits: ['update:shown', 'afterShow'], created() { window.showPopover = () => this.$emit('afterShow') }, render() { return h('div', [this.$slots.trigger(), this.shown ? this.$slots.default() : null]) } },
+        NcPopover: { props: ['shown'], emits: ['update:shown', 'afterShow'], render() { return h('div', [this.$slots.trigger(), this.shown ? this.$slots.default() : null]) } },
     }
 })
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showSuccess: vi.fn(), showUndo: vi.fn() }))
@@ -52,6 +52,8 @@ async function show(props = {}) {
     app.mount(root)
     await nextTick()
 }
+/** Somebody puts the cursor into the text */
+const goInto = (index) => { cursor = index; page.children[index * 2 + 1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) }
 const names = () => listSections(editor).map(({ name }) => name)
 const clickName = async (index) => { page.querySelectorAll('strong')[index].dispatchEvent(new MouseEvent('click', { bubbles: true })); await nextTick(); await nextTick() }
 const flat = element => element.textContent.replace(/\s+/g, ' ').trim()
@@ -75,12 +77,18 @@ afterEach(() => {
 })
 
 it('the cursor stands in the field for the name, not on the choice above it: a typed name went nowhere', async () => {
-    page.querySelectorAll('strong, b')[0]?.click()
+    goInto(0)
     component.open()
     await nextTick()
-    root.querySelector('input[type=radio]')?.focus()
-    window.showPopover()
+    // As the popover does, and nothing else tells: with less motion there is no "after-show"
+    const choice = root.querySelector('input[type=radio]')
+    choice.focus()
+    await new Promise(resolve => setTimeout(resolve))
     expect(document.activeElement.matches('.person-form input:not([type=radio])')).toBe(true)
+    // Afterwards everybody can go to the choice
+    choice.focus()
+    await new Promise(resolve => setTimeout(resolve))
+    expect(document.activeElement).toBe(choice)
 })
 
 it('two equal sentences can be told apart by what comes after them', async () => {
@@ -306,7 +314,7 @@ describe('names are missing for the minutes', () => {
 
 describe('without a mouse', () => {
     it('it opens for the section with the cursor', async () => {
-        cursor = 1
+        goInto(1)
         component.open()
         await nextTick()
         expect(flat(root)).toContain('Hallo zusammen.')
@@ -316,8 +324,8 @@ describe('without a mouse', () => {
         app.unmount()
         root.remove()
         page.remove()
-        cursor = 1
         await show({ getCuts: ({ name }) => name === 'Ben' ? [{ rest: 'Ich habe die Zahlen. Los!', isAtCursor: false }, { rest: 'Los!', isAtCursor: true }] : [] })
+        goInto(1)
         component.open()
         await nextTick()
         expect(root.querySelector('fieldset input:checked').value).toBe('here')
@@ -326,6 +334,7 @@ describe('without a mouse', () => {
 
     it('the names stay in their place from section to section, and the right one can be confirmed: otherwise the next click hits somebody else', async () => {
         const offered = () => [...root.querySelectorAll('.person-form section:first-child li button')].map(labelOf)
+        goInto(0)
         component.open()
         await nextTick()
         await nextTick()
@@ -346,7 +355,84 @@ describe('without a mouse', () => {
         expect(root.querySelector('.section-person--steady')).toBeNull()
     })
 
-    it('… or the first one, and leads from one to the next, to go through all of them', async () => {
+    it('… or for the first voice without a name, because that is what most people come for', async () => {
+        TALK.push(['Ben', 80, 90, 'Und Schluss.'])
+        app.unmount()
+        root.remove()
+        page.remove()
+        await show()
+        TALK.pop()
+        cursor = 4 // Text puts it at the end of every document, and nobody has been there
+        component.open()
+        await nextTick()
+        expect(flat(root)).toContain('Bis Freitag.')
+        await choose('Previous')
+        expect(flat(root)).toContain('Das sollte reichen.')
+    })
+
+    it('… or for the first one if everybody has a name', async () => {
+        assignPerson(editor, 'name:Person 3', { name: 'Gerda', userId: null })
+        component.open()
+        await nextTick()
+        expect(flat(root)).toContain('1 of 4')
+    })
+
+    it('the section in question is marked as long as the form is open, also while somebody types the name', async () => {
+        const cancelled = []
+        for (const element of page.children) element.animate = vi.fn(() => ({ cancel: () => cancelled.push(element.textContent) }))
+        component.open()
+        await nextTick()
+        expect(page.children[6].animate).toHaveBeenCalledOnce()
+        root.querySelector('.person-form input').dispatchEvent(new KeyboardEvent('keydown', { key: 'G', bubbles: true }))
+        expect(cancelled).toEqual([])
+        await choose('Cancel')
+        expect(cancelled).toHaveLength(2)
+    })
+
+    it('whoever clicks another name meanwhile takes the mark away as well: it stayed for ever', async () => {
+        const marked = new Set()
+        for (const element of page.children) element.animate = vi.fn(() => { marked.add(element.textContent); return { cancel: () => marked.delete(element.textContent) } })
+        component.open()
+        await nextTick()
+        expect(marked.size).toBe(2)
+        await clickName(0)
+        expect(flat(root)).toContain('Guten Morgen.')
+        expect([...marked]).toEqual([])
+    })
+
+    it.each(['Tab', 'Shift', 'Escape'])('whoever only passes the text has not been there: %s', async (key) => {
+        cursor = 2
+        page.dispatchEvent(new KeyboardEvent('keydown', { key }))
+        component.open()
+        await nextTick()
+        expect(flat(root)).toContain('Bis Freitag.')
+    })
+
+    it('the cursor says nothing any more after the text was opened anew, for example the more accurate one', async () => {
+        app.unmount()
+        root.remove()
+        page.remove()
+        const state = reactive({ isAway: false })
+        await show(state)
+        goInto(0)
+        state.isAway = true
+        await nextTick()
+        state.isAway = false
+        cursor = 2
+        await nextTick()
+        component.open()
+        await nextTick()
+        expect(flat(root)).toContain('Bis Freitag.')
+        await choose('Cancel')
+        // … until somebody goes there again
+        goInto(1)
+        component.open()
+        await nextTick()
+        expect(flat(root)).toContain('Hallo zusammen.')
+    })
+
+    it('leads from one to the next, to go through all of them', async () => {
+        goInto(0)
         component.open()
         await nextTick()
         expect(flat(root)).toContain('Guten Morgen.')
@@ -389,7 +475,7 @@ describe('"That\'s me" in the form at a name', () => {
         // The heading on the page is still the old one, the section is theirs
         expect(me()).toBeNull()
         await choose('Cancel')
-        cursor = 3
+        goInto(3)
         component.open()
         await nextTick()
         expect(me().classList).toContain('person-form__me--away')

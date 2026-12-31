@@ -78,7 +78,7 @@ describe('readTranscript', () => {
     })
     it('reads a dictation and other texts', () => {
         expect(readTranscript('Brief\n\nScribe - 24.12.2026\n\nSehr geehrte Damen').body).toBe('Sehr geehrte Damen')
-        expect(readTranscript('Nur Text')).toEqual({ date: '', start: '', end: '', remark: '', participants: [], seconds: 0, body: 'Nur Text', notes: {} })
+        expect(readTranscript('Nur Text')).toEqual({ date: '', start: '', end: '', remark: '', participants: [], seconds: 0, body: 'Nur Text', notes: {}, agenda: [] })
     })
     it('takes the notes apart, whatever language they were written down in', () => {
         const read = (...lines) => readTranscript(['x', 'Scribe - 24.12.2026, 08:30', ...lines].join('\n\n'))

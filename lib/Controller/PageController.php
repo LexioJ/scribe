@@ -38,7 +38,8 @@ class PageController extends Controller {
         $this->initialState->provideInitialState('callTranscripts', $this->documents->ownTranscripts((string)$this->userId));
         $this->initialState->provideInitialState('hasAi', $this->text->isReady());
 
-        $response = new TemplateResponse(Application::APP_ID, 'main');
+        // For the hidden main heading: without a title, a screen reader hears the name of the whole platform there
+        $response = new TemplateResponse(Application::APP_ID, 'main', ['pageTitle' => 'Scribe']);
 
         // Modify CSP to allow WebSocket connection, module scripts, and WebAssembly
         $csp = new ContentSecurityPolicy();

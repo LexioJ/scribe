@@ -129,7 +129,8 @@ export function useTranscriptBuffer() {
             : Math.min(startSeconds, validatedTime) // Or start new segment
 
         // CRITICAL: endTime should never go backwards (prevent out-of-order issues)
-        const currentEndTime = activeSegment.value.endTime || 0
+        // Before the first words, that is only the moment of a click. Whisper is later than that, and what it delivers was said before it.
+        const currentEndTime = activeSegment.value.speaker ? activeSegment.value.endTime : 0
         const newEndTime = Math.max(currentEndTime, validatedTime)
 
         const existingText = activeSegment.value.text || ''

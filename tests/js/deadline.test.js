@@ -105,11 +105,27 @@ describe('until when, in the words of a conversation', () => {
         // Nobody knows the day
         'Angebote bis nächste Woche einholen', 'Einführungsdatum bis Mitte Januar klären', 'Konzept bis Herbst schreiben', 'bis 2028 Geld beantragen',
         'Plan bis zur nächsten Besprechung zeichnen', 'das in den nächsten Tagen klären', 'finish it by next week',
+        // It is tied to something else, and that may be months away
+        'Kostüme bis zum Freitag vor der Premiere nähen', 'Saal bis Montag nach dem Fest putzen', 'Karten bis Mittwoch nach Ostern drucken', 'Liste bis Ende der Woche nach den Ferien schreiben', 'Kostüme spätestens am Tag vor der Premiere abholen', 'Bericht bis Freitag danach schicken', 'Plakate bis Ende des Monats vor der Wahl aufhängen',
+        'Stand bis Montag im Advent aufbauen', 'Wagen bis Freitag des Umzugs holen', 'Liste bis Freitag in der ersten Ferienwoche schreiben', 'send the list by Monday in Advent',
+        'Protokoll bis Montag der Karwoche schicken', 'Protokoll bis Montag in der Woche darauf schicken', 'Protokoll bis Freitag in KW 47 schicken', 'Protokoll bis Montag der übernächsten Woche schicken', 'nach der Begehung innerhalb von 14 Tagen den Bericht schicken',
+        'finish the audit by the end of the week after the holidays', 'sew the costumes by the Friday before the premiere', 'send the list by Monday after Easter', 'send the list by the end of the day after tomorrow', 'finish it by the end of the week after next', 'send the list by the end of the month before the election', 'send it by the Friday after that', 'after the inspection, send the report within 14 days',
         // Several, or none that is possible
         'Angebote bis Mittwoch oder Donnerstag einholen', 'Angebote bis Mittwoch oder so einholen', 'Angebote bis 1.2. oder 3.2. einholen', 'Angebote bis Mittwoch und Freitag einholen', 'Angebote bis Mittwoch einholen und bis Freitag verteilen', 'Angebote bis Mittwoch in einer Woche einholen',
         'Liste bis Ende Jänner, Anfang Februar schreiben', 'Angebote bis Dienstag, 30. Dezember einholen', 'Angebote bis 15. Jänner 2025 einholen', 'Angebote bis 31. Februar einholen',
         'Angebote einholen', 'bis Mittwoch', '',
     ])('leaves alone: %s', text => expect(take(text)).toEqual([text, '']))
+
+    it.each([
+        // What follows says what has to be done, or at what time
+        ['bis Freitag nach dem Schlüssel suchen', 'nach dem Schlüssel suchen', '2026-12-18'], ['bis Freitag nach den Preisen fragen', 'nach den Preisen fragen', '2026-12-18'], ['bis Freitag nach Linz fahren', 'nach Linz fahren', '2026-12-18'],
+        ['bis Mittwoch vor Ort nachsehen', 'vor Ort nachsehen', '2026-12-16'], ['Karten bis Freitag vor 10 Uhr abholen', 'Karten vor 10 Uhr abholen', '2026-12-18'], ['bis Freitag der Lehrerin zusagen', 'der Lehrerin zusagen', '2026-12-18'], ['bis Freitag in der Schule anrufen', 'in der Schule anrufen', '2026-12-18'],
+        // These have one meaning, whatever follows
+        ['Plakate bis zum 12. Januar vor der Sitzung drucken', 'Plakate vor der Sitzung drucken', '2027-01-12'], ['print the posters by January 12 before the meeting', 'print the posters before the meeting', '2027-01-12'], ['bis morgen vor dem Haus kehren', 'vor dem Haus kehren', '2026-12-15'], ['call them by tomorrow after the meeting', 'call them after the meeting', '2026-12-15'],
+        ['Liste bis Freitag dieser Woche schreiben', 'Liste schreiben', '2026-12-18'], ['send the list by Friday of this week', 'send the list', '2026-12-18'], ['send the list by Friday this week', 'send the list', '2026-12-18'],
+        ['bis Freitag die Woche planen', 'die Woche planen', '2026-12-18'], ['bis Freitag eine Woche Urlaub eintragen', 'eine Woche Urlaub eintragen', '2026-12-18'],
+        ['nach dem Schlüssel bis Freitag suchen', 'nach dem Schlüssel suchen', '2026-12-18'], ['call the school by Friday after lunch', 'call the school after lunch', '2026-12-18'], ['send it by Friday before 5', 'send it before 5', '2026-12-18'], ['send the text within two weeks', 'send the text', '2026-12-28'],
+    ])('but still a date: %s', (text, rest, due) => expect(take(text)).toEqual([rest, due]))
 
     it('does not guess what "next" means', () => {
         // On Monday, some mean Friday of this week and some mean the one after it
@@ -130,6 +146,8 @@ describe('until when, in the words of a conversation', () => {
         // There is no such day in 2027, and nobody means a day that is more than a year away
         expect(take('Liste bis 29. Februar schreiben', new Date(2027, 0, 5))).toEqual(['Liste bis 29. Februar schreiben', ''])
         expect(take('Liste bis 29. Februar schreiben', new Date(2027, 10, 5))).toEqual(['Liste schreiben', '2028-02-29'])
+        // This Monday is over
+        expect(take('Liste bis Montag dieser Woche schreiben', THURSDAY)).toEqual(['Liste bis Montag dieser Woche schreiben', ''])
         // On Saturday the week is over, or will be tomorrow
         expect(take('Einladung bis Ende der Woche schreiben', SATURDAY)).toEqual(['Einladung bis Ende der Woche schreiben', ''])
         expect(take('Einladung bis Ende nächster Woche schreiben', SATURDAY)).toEqual(['Einladung schreiben', '2027-01-01'])

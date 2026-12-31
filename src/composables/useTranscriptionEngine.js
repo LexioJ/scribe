@@ -7,7 +7,7 @@
  * providers are deliberately not supported.
  */
 
-import { ref, shallowRef, computed } from 'vue'
+import { ref, shallowRef, computed, watch } from 'vue'
 import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
 import { debug, warn, error } from '../utils/logger.js'
@@ -18,9 +18,10 @@ import { useWhisperLiveKitAdapter } from './engines/WhisperLiveKitAdapter.js'
 import { useWebSpeechAdapter } from './engines/WebSpeechAdapter.js'
 import { Provider, engineOrder } from '../utils/engineChoice.js'
 import { Cancelled, NoEngine, whyNoEngine } from '../utils/engineProblem.js'
-import { isFirefox, praise } from '../utils/browserPack.js'
-import { followPack, loadPack, mayLook, needsPack, prepareRecognizer, wasUnanswered } from '../utils/languagePack.js'
+import { asksFirst } from '../utils/browserPack.js'
+import { followPack, isThere, loadPack, mayLook, needsPack, pack, prepareRecognizer, takeArrival, wasInVain, whenKnown } from '../utils/languagePack.js'
 import { watchWait } from '../utils/lateStart.js'
+import { LONG_LOADING_MS, QUESTION_TOLD_MS, STILL_LOADING_MS } from '../utils/startLimits.js'
 import { findModel } from '../utils/modelCache.js'
 import { checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
 import { tellError, tellNews } from '../utils/tell.js'
@@ -35,11 +36,6 @@ export const ConnectionState = {
     RECONNECTING: 'reconnecting',
     FAILED: 'failed'
 }
-
-/** After so long the page says that the language pack is still on its way, otherwise it looks as if it hung */
-const STILL_LOADING_MS = 10_000
-/** … and that this takes some minutes. Whoever is still waiting then has a browser that is really loading, see prepareRecognizer() */
-const LONG_LOADING_MS = 46_000
 
 // Upper bound for collecting the last results after stop (slow WASM inference)
 const FINISH_TIMEOUT_MS = 30000
@@ -200,21 +196,27 @@ export function useTranscriptionEngine(options = {}) {
         if (typeof WebAssembly !== 'object') return 'failed'
         return { missing: 'no-model', offline: 'offline' }[await findModel()] ?? null
     }
-    /** What can be used instead of the recognizer of the browser: the next one, of those that have not failed yet */
+    /** What can be used instead of the recognizer of the browser: the next one, of those that have not failed yet. undefined: not known */
     async function findOther(order, reasons, config) {
+        let isKnown = true
         for (const provider of order) {
             if (provider in reasons) continue
             if (provider === Provider.WHISPERLIVEKIT && config.wsUrl.trim()) return provider
-            if (provider === Provider.TRANSFORMERS && await findModel() === 'ready') return provider
+            const is = provider === Provider.TRANSFORMERS ? isThere(await findModel()) : false
+            if (is) return provider
+            isKnown &&= is !== undefined
         }
-        return null
+        return isKnown ? null : undefined
     }
+
+    /** What is known by now, without waiting any longer */
+    const lastKnown = async (first, later) => await Promise.race([later, Promise.resolve()]) ?? await first
 
     /** All that may be used, best first. A language pack that did not come the last time is waited for only if nothing else works. */
     async function listCandidates(chosen, config) {
         const order = engineOrder(chosen, config)
         const language = mapToBcp47(config.language)
-        const isTedious = order.includes(Provider.WEBSPEECH) && wasUnanswered(language) && (!mayLook(language) || needsPack(await checkWebSpeechAvailability(language)))
+        const isTedious = order.includes(Provider.WEBSPEECH) && wasInVain(language) && (!mayLook(language) || needsPack(await checkWebSpeechAvailability(language)))
         return isTedious ? [...order.filter(provider => provider !== Provider.WEBSPEECH), Provider.WEBSPEECH] : order
     }
 
@@ -249,6 +251,26 @@ export function useTranscriptionEngine(options = {}) {
         tellNews(more ? `${change} ${more}` : change)
     }
 
+    /**
+     * The recording has not waited for the question of the browser. Whoever allows 785 MB would think that this is what they get for
+     * it. Later, the first recording with it says that it has come. Otherwise nobody has to know what recognizes speech.
+     */
+    function tellAboutPack(provider, reasons, language) {
+        if (provider === Provider.WEBSPEECH) {
+            if (takeArrival(language)) tellNews(t('scribe', 'The speech recognition of your browser is there now. The text appears while you speak.'))
+            return
+        }
+        // Not if somebody has answered already
+        if (!asksFirst() || reasons[Provider.WEBSPEECH] !== 'pack-late' || pack.value?.state !== 'unsure') return
+        const message = tellNews(provider === Provider.TRANSFORMERS
+            ? t('scribe', 'Your browser may ask whether it may load its own speech recognition. This recording does not wait for it, so the text comes a few seconds later. If you allow it, the text of later recordings appears while you speak.')
+            : t('scribe', 'Your browser may ask whether it may load its own speech recognition. This recording does not wait for it. If you allow it, later recordings use it.'), QUESTION_TOLD_MS)
+        // Once somebody has answered, "If you allow it" is over
+        const end = () => { stop(); clearTimeout(timer) }
+        const stop = watch(pack, (now) => { if (now?.state !== 'unsure') { message?.hideToast?.(); end() } }, { flush: 'sync' })
+        const timer = setTimeout(end, QUESTION_TOLD_MS)
+    }
+
     /** What an engine reports only counts while it is in use, not before and not after */
     function connectEngine(own, provider, config, connectOptions) {
         const whileUsed = callback => (...args) => engine.value === own ? callback?.(...args) : undefined
@@ -257,6 +279,7 @@ export function useTranscriptionEngine(options = {}) {
             onSegments: whileUsed(connectOptions.onSegments),
             onBuffer: whileUsed(connectOptions.onBuffer),
             onReconnected: whileUsed(connectOptions.onReconnected),
+            onDropped: whileUsed(connectOptions.onDropped),
             // Before the recording has begun nothing takes over: connect() looks for the next one, and asks before that listens
             onConnectionLost: whileUsed(() => breakStart ? breakStart(new Error('Lost before the recording began')) : takeOver(provider, config, connectOptions)),
         })
@@ -402,17 +425,22 @@ export function useTranscriptionEngine(options = {}) {
                 connectStep.value = 'language-pack'
                 timers.push(...[[STILL_LOADING_MS, 'language-pack-slow'], [LONG_LOADING_MS, 'language-pack-long']]
                     .map(([ms, step]) => setTimeout(() => { connectStep.value = step }, ms)))
-                hasOther.then((provider) => { if (isWaiting) other.value = provider })
+                hasOther.then((provider) => { if (isWaiting) other.value = provider ?? null })
+                knownOther.then((provider) => { if (isWaiting) other.value = provider ?? null })
             }
-            const hasOther = candidate === Provider.WEBSPEECH ? findOther(order.slice(order.indexOf(candidate) + 1), reasons, config) : null
+            let isDone = false
+            const lookForOther = () => findOther(order.slice(order.indexOf(candidate) + 1), reasons, config)
+            const hasOther = candidate === Provider.WEBSPEECH ? lookForOther() : null
+            const knownOther = hasOther && whenKnown(lookForOther, hasOther, () => isDone)
             const until = new Promise(resolve => { stopWaiting = resolve })
-            const problem = await unlessCancelled(prepare(candidate, config, { onLoading, hasOther, until })).finally(() => {
+            const problem = await unlessCancelled(prepare(candidate, config, { onLoading, hasOther, knownOther, until })).finally(() => {
                 timers.forEach(clearTimeout)
                 isWaiting = false
+                isDone = true
                 other.value = null
             })
             // If the others do not work either, waiting is all that is left
-            if (problem === 'pack-late' && !isLastTry && await unlessCancelled(hasOther)) {
+            if (problem === 'pack-late' && !isLastTry && await unlessCancelled(lastKnown(hasOther, knownOther))) {
                 isLastTry = true
                 order.push(candidate)
             }
@@ -437,13 +465,7 @@ export function useTranscriptionEngine(options = {}) {
                 if (!opensMicrophone) await Promise.race([waitForClick(unlessCancelled, connectOptions.needsClick), lost])
                 debug('Engine: Connected successfully', candidate)
                 connectStep.value = 'ready'
-                // Whoever has just allowed 785 MB would think that this is what they get for it
-                if (isFirefox() && reasons[Provider.WEBSPEECH] === 'pack-late') {
-                    tellNews([
-                        t('scribe', 'If you have allowed it, Firefox is still loading its own speech recognition. As soon as it is there, new recordings use it.'),
-                        candidate === Provider.TRANSFORMERS && praise(mapToBcp47(config.language)),
-                    ].filter(Boolean).join(' '))
-                }
+                tellAboutPack(candidate, reasons, mapToBcp47(config.language))
                 return
             } catch (err) {
                 own.disconnect()
@@ -528,17 +550,6 @@ export function useTranscriptionEngine(options = {}) {
     }
 
     /**
-     * Clear all segments
-     */
-    function clearSegments() {
-        if (!engine.value) {
-            return
-        }
-
-        engine.value.clearSegments()
-    }
-
-    /**
      * Get current provider info
      */
     function getProviderInfo() {
@@ -599,7 +610,6 @@ export function useTranscriptionEngine(options = {}) {
         finish,
         disconnect,
         sendAudio,
-        clearSegments,
 
         // Utilities
         getProviderInfo,

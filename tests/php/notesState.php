@@ -21,6 +21,7 @@ check('drops everything else', $state, NotesState::clean([
     'writing' => [$state['writing'][0] + ['text' => 'half a sen']],
     'sent' => [['now' => $note, 'then' => $note, 'by' => 'x']], 'admin' => true,
 ]));
+check('a note that is held back stays held back, and nothing else gets there', [true, false], array_map(fn ($is) => isset(NotesState::clean(['suggestions' => [$note + ['isHeld' => $is]]])['suggestions'][0]['isHeld']), [true, 'yes']));
 check('times are numbers', 12.5, NotesState::clean(['suggestions' => [['at' => 12.5] + $note]])['suggestions'][0]['at']);
 
 foreach ([

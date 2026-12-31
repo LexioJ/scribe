@@ -32,7 +32,9 @@
                 v-if="isAdding"
                 ref="addForm"
                 :label="t('scribe', 'Name of the person')"
+                :there="there"
                 @submit="add"
+                @there="chooseInstead"
                 @cancel="stopAdding" />
             <NcButton v-else data-add variant="tertiary" @click="startAdding()">
                 <template #icon><PlusIcon :size="20" /></template>
@@ -54,6 +56,14 @@
                             <!-- The voices are not always told apart well -->
                             <small v-if="heard.length > 1">{{ t('scribe', 'The name counts for all of this.') }}</small>
                         </template>
+                        <!-- In here and not in the row: there it would be one more symbol for everybody, beside a name people click while somebody speaks -->
+                        <template v-if="!isNameless(person)" #below>
+                            <p v-if="stays" class="people__stays">{{ stays === 'only' ? t('scribe', 'At least one person has to stay.') : t('scribe', '{name} stays in this list, because there is text already, or it may still arrive. If somebody else was speaking, enter their name above.', { name: person.name }, undefined, { escape: false, sanitize: false }) }}</p>
+                            <NcButton v-else variant="tertiary" data-remove @click="remove(person)">
+                                <template #icon><RemoveIcon :size="18" /></template>
+                                {{ t('scribe', 'Remove from the list') }}
+                            </NcButton>
+                        </template>
                     </PersonForm>
                     <div v-else class="person" :class="{ 'person--active': person.id === activeId, 'person--new': person.isNew, 'person--steady': namedMe.has(person.id) }" :style="namedMe.has(person.id) && { height: `${namedMe.get(person.id)}px` }">
                         <component
@@ -70,7 +80,7 @@
                                 <template v-else>{{ asksFor(person) ? '?' : initials(person.name) }}</template>
                             </span>
                             <span class="person__text">
-                                <span class="person__name">{{ asksFor(person) ? t('scribe', 'New voice') : person.name }}</span>
+                                <span class="person__name">{{ asksFor(person) ? t('scribe', 'New voice') : person.name }}<span v-if="namesakes.has(person.id)" class="person__which"> ({{ person.assignedUser?.id ?? t('scribe', 'without an account') }})</span></span>
                                 <!-- Otherwise people have to guess which voice it is -->
                                 <q v-if="(person.isNew || namedMe.has(person.id)) && saidBy[person.id]" class="people__quote">{{ saidBy[person.id].join(' … ') }}</q>
                                 <small :class="{ 'person__line--me': isNameless(person) || namedMe.has(person.id) }">{{ describe(person, index) }}</small>
@@ -97,10 +107,12 @@ import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton } from '@nextcloud/vue'
 import PencilIcon from 'vue-material-design-icons/Pencil.vue'
+import RemoveIcon from 'vue-material-design-icons/AccountRemoveOutline.vue'
 import PlusIcon from 'vue-material-design-icons/Plus.vue'
 import PersonAvatar from './PersonAvatar.vue'
 import PersonForm from './PersonForm.vue'
 import { currentPerson } from '../utils/currentPerson.js'
+import { announce } from '../utils/announce.js'
 import { focusOn } from '../utils/focus.js'
 import { isUnnamed } from '../utils/overview.js'
 import { PRIMARY } from '../utils/personColors.js'
@@ -118,17 +130,22 @@ const props = defineProps({
     hasLostVoices: { type: Boolean, default: false },
     /** False while speech recognition is getting ready */
     isReady: { type: Boolean, default: true },
+    /** (id) => 'text' | 'only' | null, why somebody cannot be removed */
+    whyStays: { type: Function, default: () => null },
     /** The first sentences of everybody, by the ID of the person */
     saidBy: { type: Object, default: () => ({}) },
 })
 /** me: with the ID of the voice the user says is theirs */
-const emit = defineEmits(['select', 'rename', 'add', 'me'])
+const emit = defineEmits(['select', 'rename', 'add', 'me', 'remove'])
 
 /** See App. Without them, nothing here may speak of them. */
 const hasKeys = inject('scribeHasKeys', true)
 const editingId = ref(null)
 const heard = shallowRef([]) // what a new voice had said when somebody began to look for its name
+/** As it was when the form was opened: nothing changes its place under the mouse. If they have begun to speak meanwhile, a message says so. */
+const stays = ref(null)
 function ask({ id, isNew }) {
+    stays.value = props.whyStays(id)
     heard.value = isNew ? [...new Set(props.saidBy[id])] : []
     editingId.value = id
 }
@@ -163,6 +180,21 @@ function othersThan({ id }) {
     const others = props.people.filter(other => other.id !== id && !other.isNew).sort((a, b) => Boolean(b.isExpected) - Boolean(a.isExpected))
         .map(({ name, assignedUser }) => ({ name, userId: assignedUser?.id ?? null }))
     return [...new Map(others.map(person => [personKey(person), { ...person, key: personKey(person) }])).values()]
+}
+
+const keyOf = ({ name, assignedUser }) => personKey({ name, userId: assignedUser?.id ?? null })
+/** Adding is for whoever is missing. Naming is not: a server often takes one person for two, and the same name joins them. */
+const there = computed(() => [...new Map(props.people.filter(person => !isNameless(person))
+    .map(person => [keyOf(person), { key: keyOf(person), id: person.id, name: person.name, userId: person.assignedUser?.id ?? null }])).values()])
+/** IDs of different people with the same name: then it says which one is which */
+const namesakes = computed(() => new Set(there.value.filter(({ key, name }) => there.value.some(other => other.key !== key && other.name === name))
+    .flatMap(({ key }) => props.people.filter(person => keyOf(person) === key).map(({ id }) => id))))
+/** Somebody has typed the name of a person who is there. They are chosen as if they had just been added: nobody has
+ * said that they are speaking now, so they can still be removed. */
+function chooseInstead({ id, name }) {
+    if (canChoose.value && props.selectedId !== id) emit('select', id, { isClick: false })
+    announce(t('scribe', 'There already: {names}', { names: name }, undefined, { escape: false, sanitize: false }))
+    stopAdding()
 }
 
 function describe(person, index) {
@@ -223,6 +255,16 @@ function rename(id, name, user) {
 function cancel(id) {
     editingId.value = null
     goTo(id)
+}
+
+/** With the next one, or the last, or the button above them */
+async function remove({ id }) {
+    const place = props.people.findIndex(person => person.id === id)
+    emit('remove', id)
+    editingId.value = null
+    await nextTick()
+    const next = props.people[Math.min(place, props.people.length - 1)]
+    next ? goTo(next.id) : focusOn(root.value?.querySelector('[data-add]'))
 }
 
 async function stopAdding() {
@@ -378,6 +420,13 @@ defineExpose({
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+.people__stays {
+    margin: 4px 0 0;
+    color: var(--color-text-maxcontrast);
+}
+.person__which {
+    font-weight: normal;
 }
 .person small {
     display: block;

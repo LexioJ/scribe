@@ -322,3 +322,30 @@ describe('no button puts in half a number, or one that belongs to something else
         expect(correctTidied(other, open, open[0], body)).toEqual({ blocks: other, places: [{ ...open[0], instead: null }] })
     })
 })
+
+describe('a sentence nobody has dictated', () => {
+    const DE = 'Sehr geehrte Frau Huber, die Fliesen im Badezimmer sind fertig verlegt. Der Installateur montiert morgen um neun das Waschbecken. Die Rechnung über 450 Euro schicke ich Ihnen nächste Woche.'
+    const EN = 'The tiles in the bathroom are done. Tell Marcus that the plumber comes tomorrow at nine and brings the new basin. The invoice is 450 dollars.'
+    const marked = (text, body) => checkTidied(readTidied(text, body), body).places.filter(({ isInvented }) => isInvented).map(({ written }) => written)
+
+    it.each([
+        ['Bitte senden Sie uns außerdem ein Foto der Baustelle.', DE],
+        ['Für Fragen steht unser freundliches Team jederzeit bereit.', DE],
+        ['Expenses must be monitored closely to avoid exceeding the limit.', EN],
+        ['This process involves dangerous materials and heavy machinery.', EN],
+    ])('is marked: %s', (sentence, body) => {
+        expect(marked(`${body} ${sentence}`, body)).toEqual([sentence])
+        expect(marked(`- ${body.split('. ')[0]}\n- ${sentence}`, body)).toEqual([sentence])
+    })
+
+    it.each([
+        ['the same in other words', 'Im Bad ist das Verlegen der Fliesen abgeschlossen. Das Waschbecken wird morgen montiert.', DE],
+        ['a number that was said', 'Der Gesamtbetrag beläuft sich auf 450 Euro.', DE],
+        ['what leads to a list', 'Folgende Schritte stehen bevor:', DE],
+        ['a heading', '## Offene Punkte und Termine\n\nDie Fliesen sind verlegt.\n\n## Bezahlung und Versand\n\nDie Rechnung kommt nächste Woche.', DE],
+        ['a remark with a single word', 'Vielen herzlichen Dank!', DE],
+        ['a language whose words Scribe does not know', 'Les photos doivent arriver rapidement.', 'Le carrelage est posé dans la salle de bains et le plombier est là pour le lavabo, mais pas avec la facture.'],
+    ])('but not %s', (name, text, body) => {
+        expect(marked(text, body)).toEqual([])
+    })
+})
