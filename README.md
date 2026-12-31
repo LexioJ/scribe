@@ -4,7 +4,7 @@
 
 🎙️ **Speak, read along, share the minutes** - Scribe turns meetings, dictations and lectures into text, right inside your Nextcloud
 
-[![Version](https://img.shields.io/badge/version-1.3.0-blue)](https://github.com/LexioJ/scribe/releases)
+[![Version](https://img.shields.io/github/v/release/LexioJ/scribe?label=version&color=blue)](https://github.com/LexioJ/scribe/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green)](LICENSE)
 [![Nextcloud](https://img.shields.io/badge/Nextcloud-34%20%7C%2035-blue)](https://nextcloud.com)
 
