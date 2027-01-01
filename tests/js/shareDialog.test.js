@@ -165,7 +165,7 @@ it('everything else is in Files', () => {
 })
 
 describe('nobody found', () => {
-    const said = () => flat(root.querySelector('.person-form [role=status]'))
+    const said = () => flat(root.querySelector('.person-form__nobody[role=status]'))
     const type = async (name) => {
         const input = root.querySelector('.person-form input')
         input.value = name
@@ -178,7 +178,8 @@ describe('nobody found', () => {
         expect(said()).toBe('')
         await type('Miriam')
         expect(offered()).toEqual([])
-        expect(said()).toContain('Nobody found for “Miriam”.')
+        expect(said()).toContain('Nobody found for “Miriam”. Try the whole name or the e-mail address.')
+        expect(said()).toContain('your administrators may have limited')
         await type('Kar')
         expect([offered(), said()]).toEqual([['Karim Haddad'], ''])
     })
@@ -191,6 +192,58 @@ describe('nobody found', () => {
         await settle()
         await type('Miriam')
         expect(said().includes('Whoever has no account can read it with a link.')).toBe(isOffered)
+        // Right there: below the list, nobody with an enlarged page saw the way
+        expect(root.querySelector('.person-form .person-form__groups a')?.getAttribute('href')).toBe(isOffered ? '/apps/files/files/7?dir=%2FScribe&opendetails=true' : undefined)
+        // On an enlarged page only the first lines are in sight
+        if (isOffered) expect(said().indexOf('Create a link in Files')).toBeLessThan(said().indexOf('Only people and groups'))
+        await type('Kar')
+        expect(root.querySelector('.person-form a')).toBeNull()
+    })
+
+    it('says who can read it already, and does not send anybody looking for them', async () => {
+        const there = () => flat(root.querySelector('.person-form__there'))
+        expect(there()).toBe('')
+        await type('Jonas')
+        expect(there()).toBe('Can read it already: Jonas Wolf')
+        expect(root.querySelector('.person-form__nobody').textContent.trim()).toBe('')
+        // The one who shares it as well
+        await type('gerda')
+        expect(there()).toBe('Can read it already: Gerda Lehner')
+        expect(root.querySelector('.person-form__there button')).toBeNull()
+        // Others who match are offered all the same
+        await type('a')
+        expect([there(), offered()]).toEqual(['Can read it already: Jonas Wolf, Gerda Lehner', ['Anna Berger', 'Karim Haddad', 'Petra Wallner']])
+        await type('Miriam')
+        expect([there(), said().includes('Nobody found')]).toEqual(['', true])
+    })
+
+    it('forgets that a search did not work as soon as somebody types on', async () => {
+        const answer = http.get
+        http.get = vi.fn(async () => { throw new Error('500') })
+        await type('Xav')
+        expect(said()).toBe('The search did not work. Please try again.')
+        http.get = vi.fn(() => new Promise(() => {}))
+        await type('Xave')
+        expect([said(), flat(root.querySelector('.person-form__searching'))]).toEqual(['', 'Searching …'])
+        http.get = answer
+        await type('Karim')
+        expect(offered()).toEqual(['Karim Haddad'])
+    })
+
+    it('says that it is searching as long as there is no answer, but not to a screen reader with every letter', async () => {
+        const answer = http.get
+        let go
+        http.get = vi.fn((...args) => new Promise((resolve) => { go = () => resolve(answer(...args)) }))
+        const waiting = () => root.querySelector('.person-form__searching')
+        expect(waiting()).toBeNull()
+        await type('Miriam')
+        expect(flat(waiting())).toBe('Searching …')
+        expect(waiting().getAttribute('aria-hidden')).toBe('true')
+        expect(said()).toBe('')
+        go()
+        await settle()
+        expect(waiting()).toBeNull()
+        expect(said()).toContain('Nobody found')
     })
 
     it('says something else if the search has failed', async () => {

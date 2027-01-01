@@ -4,12 +4,15 @@ namespace OCA\Scribe\Settings;
 
 use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\ConfigService;
+use OCA\Scribe\Service\JournalKeys;
 use OCA\Scribe\Service\SpeechService;
+use OCA\Scribe\Service\Failure;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Services\IInitialState;
 use OCP\Defaults;
 use OCP\Settings\ISettings;
 use OCP\Util;
+use Psr\Log\LoggerInterface;
 
 class PersonalSettings implements ISettings {
     public function __construct(
@@ -17,6 +20,8 @@ class PersonalSettings implements ISettings {
         private SpeechService $speech,
         private IInitialState $initialState,
         private Defaults $defaults,
+        private JournalKeys $journalKeys,
+        private LoggerInterface $logger,
         private ?string $userId,
     ) {}
 
@@ -39,7 +44,23 @@ class PersonalSettings implements ISettings {
             'sendsWords' => $this->speech->takesWords(),
         ]);
 
+        $this->initialState->provideInitialState('offline', $this->offline());
+
         return new TemplateResponse(Application::APP_ID, 'personal', [], 'blank');
+    }
+
+    /** @return array{isOn: bool, owner: ?string} the settings only look whether this browser is ready, see isReadyOffline() in offlineStart.js */
+    private function offline(): array {
+        if (!$this->configService->getStartsOffline() || !$this->configService->getKeepsUnsent()) {
+            return ['isOn' => false, 'owner' => null];
+        }
+        try {
+            $owner = $this->journalKeys->forBrowser((string)$this->userId)['owner'] ?? null;
+            return ['isOn' => $owner !== null, 'owner' => $owner];
+        } catch (\Throwable $e) {
+            $this->logger->error('[Scribe] Whether Scribe opens without a connection is not known. ' . Failure::describe($e));
+            return ['isOn' => false, 'owner' => null];
+        }
     }
 
     public function getSection(): string {

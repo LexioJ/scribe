@@ -13,7 +13,7 @@ namespace OCP\User\Events { class UserDeletedEvent extends \OCP\EventDispatcher\
 namespace OCP\TaskProcessing { interface IManager {} class Task { const STATUS_SUCCESSFUL = 1; const STATUS_FAILED = 2; const STATUS_CANCELLED = 3; } }
 namespace OCA\Scribe\AppInfo { class Application { const APP_ID = 'scribe'; } }
 namespace OCA\Scribe\Db { class RecordingMapper { public function find(int $id) { throw $GLOBALS['fault']; } } }
-namespace OCA\Scribe\Service { class ReworkService { public array $done = []; public function run() {} public function cleanUp() { $this->done[] = 'cleanUp'; throw $GLOBALS['fault']; } public function deleteAllOf(string $user) { $this->done[] = $user; throw $GLOBALS['fault']; } } }
+namespace OCA\Scribe\Service { class JournalKeys { public array $done = []; public function deleteAllOf(string $user) { $this->done[] = $user; throw $GLOBALS['fault']; } } class SoundsService { public array $done = []; public function deleteAllOf(string $user) { $this->done[] = $user; throw $GLOBALS['fault']; } } class ReworkService { public array $done = []; public function run() {} public function cleanUp() { $this->done[] = 'cleanUp'; throw $GLOBALS['fault']; } public function deleteAllOf(string $user) { $this->done[] = $user; throw $GLOBALS['fault']; } } }
 namespace OCA\Scribe\Controller {
     class ThingController extends \OCP\AppFramework\Controller {
         /** As Nextcloud's own functions below those of Scribe: nobody can mark their arguments */
@@ -87,16 +87,17 @@ namespace {
     (new OCA\Scribe\BackgroundJob\ReworkRecording($time, new OCA\Scribe\Db\RecordingMapper(), $rework, $log))->start();
     (new OCA\Scribe\BackgroundJob\CleanUpRecordings($time, $rework, $world->service, $log))->start();
     (new OCA\Scribe\BackgroundJob\CleanUpAiTasks($time, $tasks, $log))->start();
-    (new OCA\Scribe\Listener\UserDeletedListener($rework, $world->service, $world->documents, $log))->handle(new OCP\User\Events\UserDeletedEvent());
+    $sounds = new OCA\Scribe\Service\SoundsService();
+    (new OCA\Scribe\Listener\UserDeletedListener($rework, $world->service, $world->documents, $sounds, $keys = new OCA\Scribe\Service\JournalKeys(), $log))->handle(new OCP\User\Events\UserDeletedEvent());
     // The stand-in of the notes has no table for users, that is a fault as well
-    check('jobs and listeners end, each fault with a line of its own', [5, 4], [count(preg_grep('/^\[Scribe\] [^\n]+ \(\w+\.php:\d+\)$/', $log->lines)), count(preg_grep('/The database is away/', $log->lines))]);
-    check('and nothing is left out because something else has failed', ['cleanUp', 'emma'], $rework->done);
+    check('jobs and listeners end, each fault with a line of its own', [7, 6], [count(preg_grep('/^\[Scribe\] [^\n]+ \(\w+\.php:\d+\)$/', $log->lines)), count(preg_grep('/The database is away/', $log->lines))]);
+    check('and nothing is left out because something else has failed', ['cleanUp', 'emma', 'emma', 'emma'], [...$rework->done, ...$sounds->done, ...$keys->done]);
 
     // An exception must never be given to the log, and the second protection must stay
     $code = '';
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(REPO . '/lib', FilesystemIterator::SKIP_DOTS)) as $file) $code .= file_get_contents($file->getPathname());
     check('no exception goes into the log', 0, preg_match_all('/\'exception\'\s*=>\s*\$\w+\s*[,\]]/', $code));
-    foreach (['turns', 'live', 'accounts', 'words', 'word', 'heard', 'values', 'state', 'key', 'details'] as $name) {
+    foreach (['turns', 'live', 'accounts', 'labels', 'words', 'word', 'heard', 'values', 'state', 'key', 'details'] as $name) {
         check("where Scribe takes over \$$name, it is marked", 1, preg_match('/#\[\\\\SensitiveParameter\] \??\w+ \$' . $name . '\b/', $code));
     }
     echo $failed ? "\n$failed failed\n" : "\nall good\n";

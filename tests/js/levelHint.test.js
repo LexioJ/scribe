@@ -15,7 +15,9 @@ describe('useLevelHint', () => {
         scope.stop()
         vi.useRealTimers()
     })
-    const speak = async () => { level.value = 0.2; await nextTick(); level.value = 0; await nextTick() }
+    const sound = async (ms) => { level.value = 0.2; await nextTick(); vi.advanceTimersByTime(ms); level.value = 0; await nextTick() }
+    /** "Guten Morgen", in syllables */
+    const speak = async () => { for (let i = 0; i < 5; i++) { await sound(200); vi.advanceTimersByTime(50) } }
 
     it('warns after 10 quiet seconds and stops as soon as someone is heard', async () => {
         vi.advanceTimersByTime(9999)
@@ -28,7 +30,7 @@ describe('useLevelHint', () => {
 
     it('does not warn during normal pauses in speech', async () => {
         for (let i = 0; i < 4; i++) {
-            vi.advanceTimersByTime(8000)
+            vi.advanceTimersByTime(7000)
             await speak()
         }
         expect(hint.isTooQuiet.value).toBe(false)
@@ -36,7 +38,7 @@ describe('useLevelHint', () => {
 
     it('knows that the microphone works once somebody was heard: silence is then a pause, unless it lasts very long', async () => {
         await speak()
-        vi.advanceTimersByTime(59_000) // others think, read or look for a paper
+        vi.advanceTimersByTime(59_000 - 250) // others think, read or look for a paper
         expect(hint.isTooQuiet.value).toBe(false)
         vi.advanceTimersByTime(1000)
         expect(hint.isTooQuiet.value).toBe(true)
@@ -47,6 +49,30 @@ describe('useLevelHint', () => {
         await nextTick()
         vi.advanceTimersByTime(10_000)
         expect(hint.isTooQuiet.value).toBe(true)
+    })
+
+    it('a knock is nobody: it does not take the warning away, and does not keep it from coming', async () => {
+        vi.advanceTimersByTime(3000)
+        await sound(150)
+        vi.advanceTimersByTime(6849)
+        expect(hint.isTooQuiet.value).toBe(false)
+        vi.advanceTimersByTime(1)
+        expect(hint.isTooQuiet.value).toBe(true)
+        for (let i = 0; i < 5; i++) {
+            await sound(150)
+            expect(hint.isTooQuiet.value).toBe(true)
+            vi.advanceTimersByTime(4000)
+        }
+        await speak()
+        expect(hint.isTooQuiet.value).toBe(false)
+    })
+
+    it('whoever has been heard may answer with a short word, and that ends the pause', async () => {
+        await speak()
+        vi.advanceTimersByTime(50_000)
+        await sound(150)
+        vi.advanceTimersByTime(50_000)
+        expect(hint.isTooQuiet.value).toBe(false)
     })
 
     it('does not warn while paused', async () => {

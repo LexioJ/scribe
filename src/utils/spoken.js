@@ -72,6 +72,31 @@ export function splitAtRequest(sentence) {
     return [sentence.slice(0, index), sentence.slice(index)]
 }
 
+/** "Das schaffe ich nicht", "leider nein" */
+const REFUSAL = anyOf("(?:kann|schaff\\p{L}*|mach\\p{L}*|will|möchte) ich (?:\\p{L}+ ){0,4}nicht|ich (?:kann|schaff\\p{L}*|will|möchte|mach\\p{L}*) (?:\\p{L}+ ){0,5}nicht|geht(?:['’]?s)? (?:sich )?(?:\\p{L}+ ){0,3}nicht|(?:ich )?(?:hab\\p{L}*) (?:ich )?(?:\\p{L}+ ){0,3}keine zeit|i (?:can['’]?t|cannot|won['’]?t)|i['’]?d rather not|(?:have|got) no time|i (?:don['’]t|do not) have (?:the )?time")
+const ONLY_NO = /^(?:(?:oh|ach|hm+|äh|na|tut mir leid|leider|sorry)[,.]?\s+)*(?:nein|nee|nö|na sicher nicht|leider nicht|leider|no|nope|sorry)(?: (?:leider|danke|thanks|sorry))?[\s.!,]*$/iu
+const BEGINS_WITH_NO = /^(?:[\p{L}'’]+[\s,.!?–-]+){0,4}(?:nein|nee|nö|nicht|ned|no|not|nope)(?!\p{L})/iu
+/** "Da bin ich auf Urlaub", "tut mir leid": an excuse is a no as well */
+const EXCUSE = anyOf("tut mir leid|leider|sorry|no use|lieber (?:nicht|wer|jemand)|(?:auf|im) urlaub|(?:bin|liege) (?:ich )?(?:\\p{L}+ )?krank|(?:muss|müsste) (?:ich )?(?:\\p{L}+ )?passen|zu viel|schon genug|i['’]?m afraid|i['’]?m (?:away|off|out|on (?:holiday|vacation|leave)|swamped|snowed under)|(?:on|away on) (?:holiday|vacation)|too much|enough on my plate")
+/** What counts even behind a no: "Nein, kein Problem, das mache ich" */
+const TAKES = anyOf("(?:mach|übernehm|erledig|kümmer)[e]? ich|ich (?:(?:kann|werde) (?:\\p{L}+ ){0,2}(?:machen|übernehmen|erledigen)|mach[e]?|übernehm[e]?|erledig[e]?|kümmer[e]?)|kann ich (?:\\p{L}+ ){0,2}(?:machen|übernehmen|erledigen)|i (?:can|will) (?:do|take|handle)|i['’]?ll (?:do|take|handle)|let me (?:do|take|handle)|leave (?:it|that|this) (?:to|with) me")
+const partsOf = (text) => text.split(/(?<=[.!?…])\s+|,\s+|\s+(?=(?:aber|but|dafür)(?!\p{L}))/iu)
+/** "Das mache ich", "ich kann das übernehmen": somebody has it now. Not "das mache ich nicht". */
+export const takesOver = (text) => partsOf(text).some(part => TAKES.test(part) && !REFUSAL.test(part) && !BEGINS_WITH_NO.test(part))
+
+/** Whether somebody who was asked says no. Not "Vor Freitag kann ich nicht, aber dann mache ich das". */
+export function isRefusal(text) {
+    if (ONLY_NO.test(text.trim())) return true
+    if (takesOver(text)) return false
+    return REFUSAL.test(text) || BEGINS_WITH_NO.test(text) || (EXCUSE.test(text) && !STARTS_WITH_YES.test(text.trim()) && !isPromise(text))
+}
+
+/**
+ * Whether somebody who was asked takes it on. There are countless ways to say no ("Honestly? I did it last time and it was a
+ * disaster"), so only a yes and a promise count.
+ */
+export const isAcceptance = (text) => takesOver(text) || (!isRefusal(text) && !EXCUSE.test(text) && (isPromise(text) || STARTS_WITH_YES.test(text.trim())))
+
 /** "Wer ruft dort an?" Once somebody has answered, this is a task. */
 const SEARCH = anyOf('wer (?:\\p{L}+t|kann|könnte|soll)|who (?:\\p{L}+s|can|could|will|would)')
 export const isSearch = (sentence) => SEARCH.test(sentence)

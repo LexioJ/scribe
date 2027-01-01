@@ -52,7 +52,7 @@
 					<div role="status">
 						<p v-if="isReady" class="current">
 							<CheckIcon :size="20" />
-							{{ tabNeedsModel ? t('scribe', 'Ready for recordings with the microphone') : t('scribe', 'Ready. You do not have to load anything.') }}
+							{{ t('scribe', 'Ready. You do not have to load anything.') }}
 						</p>
 						<NcNoteCard v-if="hasNoEngine && !offersPack" type="info">{{ nothingText }}</NcNoteCard>
 						<p v-for="line in loadText" :key="line">{{ line }}</p>
@@ -64,11 +64,13 @@
 				<template v-else-if="offersPack">
 					<NcButton v-if="!isLoadingPack" @click="installLanguagePack">{{ packLabel }}</NcButton>
 				</template>
-				<NcButton v-else-if="(usesModel || tabNeedsModel) && isCached === false" @click="loadModel">{{ t('scribe', 'Load now') }}</NcButton>
+				<NcButton v-else-if="usesModel && isCached === false" @click="loadModel">{{ t('scribe', 'Load now') }}</NcButton>
 				<NcNoteCard v-if="modelMissing" type="error">
 					{{ t('scribe', 'Loading did not work. Try again later, or ask your administration.') }}
 				</NcNoteCard>
 			</template>
+
+			<BetterRecognition v-if="settings.transcriptionMode !== 'server'" :language="settings.language" @change="lookAtModels" />
 
 			<details v-if="hasMore" class="more">
 				<summary>{{ t('scribe', 'More about this') }}</summary>
@@ -81,6 +83,16 @@
 					{{ t('scribe', 'Remove the {size} MB that were loaded from this browser', { size: WHISPER_MODEL.megabytes }) }}
 				</NcButton>
 			</details>
+		</NcSettingsSection>
+
+		<NcSettingsSection v-if="offline.isOn" :name="t('scribe', 'Without a connection')">
+			<p class="offline" :class="{ current: isReadyWithout }" role="status">
+				<CheckIcon v-if="isReadyWithout" :size="20" />
+				{{ offlineText }}
+			</p>
+			<NcButton v-if="canStartWithout && isReadyWithout === false" :href="offlineLink">
+				{{ t('scribe', 'Get ready now') }}
+			</NcButton>
 		</NcSettingsSection>
 
 		<NcSettingsSection
@@ -107,9 +119,11 @@ import { generateUrl } from '@nextcloud/router'
 import { NcButton, NcCheckboxRadioSwitch, NcNoteCard, NcProgressBar, NcSettingsSection } from '@nextcloud/vue'
 import CheckIcon from 'vue-material-design-icons/Check.vue'
 import FolderIcon from 'vue-material-design-icons/FolderOutline.vue'
+import BetterRecognition from './BetterRecognition.vue'
 import WordList from './WordList.vue'
 import { hasCalls, mayCallsUseServer } from '../talk/callSources.js'
-import { Provider, engineOrder, expectedEngine } from '../utils/engineChoice.js'
+import { isBetterReady } from '../utils/betterChoice.js'
+import { Provider, expectedEngine } from '../utils/engineChoice.js'
 import { LANGUAGE_CODES, languageName } from '../utils/languages.js'
 import { isAdmin, packHelp, whisperHelp } from '../utils/engineProblem.js'
 import { focusOn, isNowhere } from '../utils/focus.js'
@@ -119,9 +133,10 @@ import { isFirefox, packMegabytes } from '../utils/browserPack.js'
 import { expectLate, loadPack, mayLook, needsPack, pack, wasUnanswered } from '../utils/languagePack.js'
 import { FOLLOW_MS, LONG_WAIT_MS } from '../utils/startLimits.js'
 import { canLoadLanguages, checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
+import { isReadyOffline } from '../utils/offlineStart.js'
 import { platformName } from '../utils/platform.js'
-import { WHISPER_MODEL } from '../utils/whisperModel.js'
-import { canShareSound, isGoogleChrome } from '../utils/computerSound.js'
+import { WHISPER_MODEL } from '../utils/browserModels.js'
+import { isGoogleChrome } from '../utils/computerSound.js'
 import { announcement } from '../utils/announce.js'
 import { tell, tellError } from '../utils/tell.js'
 
@@ -157,6 +172,24 @@ async function save(change, message = t('scribe', 'Saved')) {
 		tellError(t('scribe', 'The change could not be saved.'))
 		return false
 	}
+}
+
+// Without a connection
+const offline = loadState('scribe', 'offline', { isOn: false, owner: null })
+/** Only the page of Scribe knows all it needs, so it does the work: see fetchForOffline() in App.vue */
+const offlineLink = `${generateUrl('/apps/scribe/')}#offline`
+const canStartWithout = Boolean(navigator.serviceWorker && globalThis.caches && navigator.storage?.getDirectory)
+/** null: not known yet */
+const isReadyWithout = ref(null)
+const offlineText = computed(() => {
+	if (!canStartWithout) return t('scribe', 'In this browser, Scribe only opens with a connection.')
+	if (isReadyWithout.value === null) return ''
+	return isReadyWithout.value
+		? t('scribe', 'Ready. In this browser, Scribe opens without a connection as well.')
+		: t('scribe', 'Scribe does not open without a connection in this browser yet. After your next recording here it gets ready by itself. That loads about 15 MB.')
+})
+async function lookOffline() {
+	if (offline.isOn && canStartWithout && !document.hidden) isReadyWithout.value = await isReadyOffline(generateUrl('/apps/scribe/'), offline.owner)
 }
 
 // Transcripts
@@ -316,13 +349,15 @@ async function lookAgain() {
 
 /** On a new server, Whisper is missing until an administrator loads it */
 const model = ref(null)
+/** The user has chosen the better recognition here, see BetterRecognition */
+const hasBetter = ref(false)
 const isKnown = computed(() => speechStatus.value !== null && model.value !== null && isCached.value !== null)
 const expect = (hasBrowser) => isKnown.value
 	? expectedEngine(config.provider, settings.transcriptionMode, [
 		hasBrowser && Provider.WEBSPEECH,
 		model.value !== 'missing' && Provider.TRANSFORMERS,
 		config.hasServer && Provider.WHISPERLIVEKIT,
-	].filter(Boolean))
+	].filter(Boolean), hasBetter.value)
 	: null
 const currentEngineId = computed(() => expect(speechStatus.value === 'available'))
 /** It would be used if its language pack was there */
@@ -336,14 +371,11 @@ const progress = ref(null)
 const modelMissing = ref(false)
 /**
  * What there is to load, with its size, or that nothing is left. Never both: beside a button to load something, nobody believed
- * the tick. A tab or the computer needs Whisper also where the browser itself hears the microphone.
+ * the tick. A tab, the computer and the microphone all need the same.
  */
 const offersPack = waitsForPack
 const usesModel = computed(() => currentEngineId.value === Provider.TRANSFORMERS && isCached.value !== true && !offersPack.value)
 const isReady = computed(() => currentEngineId.value !== null && !offersPack.value && !usesModel.value)
-const tabNeedsModel = computed(() => isReady.value && isCached.value !== true && model.value !== 'missing' && canShareSound()
-	&& engineOrder(config.provider, { transcriptionMode: settings.transcriptionMode, source: 'tab' })
-		.find(provider => provider !== Provider.WHISPERLIVEKIT || config.hasServer) === Provider.TRANSFORMERS)
 const packLabel = computed(() => {
 	const size = packMegabytes(packLanguage.value)
 	// In Chrome the size stands above it
@@ -391,14 +423,13 @@ const loadText = computed(() => {
 	if (progress.value !== null) lines = [t('scribe', 'Loading. Leave this page open until it is done.')]
 	else if (offersPack.value) lines = packTexts[packState.value]()
 	else if (usesModel.value) lines = [nothingToDo(), modelLoads(), isCached.value === false && orNow()]
-	else if (tabNeedsModel.value && isCached.value === 'never') lines = [t('scribe', 'Meetings in another tab, such as Teams, load up to {size} MB every time.', { size: WHISPER_MODEL.megabytes })]
-	else if (tabNeedsModel.value) lines = [t('scribe', 'Meetings in another tab, such as Teams, need up to {size} MB more.', { size: WHISPER_MODEL.megabytes })]
 	return lines.length ? [lines.filter(Boolean).join(' ')] : []
 })
 
 /** Behind "More about this" */
 const isSwitchedOff = computed(() => isFirefox() && speechStatus.value !== null && speechStatus.value !== 'available' && !needsPack(speechStatus.value))
-const canRemoveModel = computed(() => isCached.value === true && settings.transcriptionMode !== 'server')
+/** The better recognition needs it as well, and has its own button for its files */
+const canRemoveModel = computed(() => isCached.value === true && !hasBetter.value && settings.transcriptionMode !== 'server')
 const hasMore = computed(() => config.hasServer || config.improvesTranscripts || isSwitchedOff.value || canRemoveModel.value)
 async function loadModel() {
 	modelMissing.value = false
@@ -424,25 +455,33 @@ async function removeModel() {
 watch(() => settings.language, () => {
 	speechStatus.value = null
 	checkSpeech().then(() => goOnLooking())
+	isBetterReady(settings.language).then((is) => { hasBetter.value = is })
 })
 let isGone = false
 onUnmounted(() => {
 	isGone = true
 	stopLooking()
 	document.removeEventListener('visibilitychange', lookAgain)
+	document.removeEventListener('visibilitychange', lookOffline)
 })
 onMounted(async () => {
 	document.addEventListener('visibilitychange', lookAgain)
+	document.addEventListener('visibilitychange', lookOffline)
+	lookOffline()
 	checkSpeech().then(() => goOnLooking())
 	findModel().then((is) => { model.value = is })
+	if (canCacheModels()) await deleteOldModels().catch(() => {})
+	await lookAtModels()
+})
+async function lookAtModels() {
+	hasBetter.value = await isBetterReady(settings.language)
 	try {
 		if (!canCacheModels()) throw new Error('This browser has no cache')
-		await deleteOldModels()
 		isCached.value = await isModelCached()
 	} catch {
 		isCached.value = 'never'
 	}
-})
+}
 </script>
 
 <style scoped>
@@ -487,6 +526,11 @@ onMounted(async () => {
 }
 .words + .own-words {
 	margin-top: 12px;
+}
+.offline {
+	max-width: 640px;
+	min-height: 24px;
+	margin-bottom: 8px;
 }
 .afterwards {
 	max-width: 640px;

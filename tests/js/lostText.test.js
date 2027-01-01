@@ -3,12 +3,12 @@ import { createApp, ref } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
-const server = vi.hoisted(() => ({}))
+const server = vi.hoisted(() => ({ post: async () => ({}) }))
 vi.mock('@nextcloud/axios', () => ({ default: Object.assign(options => server.dav(options), {
-    get: (...args) => server.get(...args), put: (...args) => server.put(...args), post: async () => ({}),
+    get: (...args) => server.get(...args), put: (...args) => server.put(...args), post: (...args) => server.post(...args),
 }) }))
 vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path, { fileId } = {}) => path.replace('{fileId}', fileId), generateOcsUrl: path => path }))
-vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: () => server.upload }))
+vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: (...args) => { server.uploadArgs = args; return server.upload } }))
 const fake = vi.hoisted(() => ({}))
 vi.mock('../../src/composables/useTranscriptionEngine.js', async original => ({ ...await original(), useTranscriptionEngine: () => fake.engine }))
 vi.mock('../../src/composables/useAudioCapture.js', () => ({ useAudioCapture: () => fake.capture }))
@@ -53,7 +53,7 @@ function installText(kind) {
             save: async () => {
                 text.saves++
                 if (text.kind === 'fails') throw new Error('Request failed with status code 500')
-                if (text.kind === 'works') stored.get([...stored.keys()].at(-1)).content = text.tiptap.getText()
+                if (text.kind === 'works') stored.get([...stored.keys()].findLast(name => name.endsWith('.md'))).content = text.tiptap.getText()
             },
             destroy() { el.innerHTML = '' },
             insertAtCursor() {},
@@ -88,7 +88,7 @@ beforeEach(() => {
     vi.useFakeTimers({ now: new Date('2026-12-28T10:00:00') })
     stored.clear()
     refuses = () => false
-    server.upload = { stop: vi.fn(), finish: vi.fn(async () => true), cancel: vi.fn(), hasEndedEarly: () => false, pause() {}, resume() {} }
+    server.upload = { stop: vi.fn(), finish: vi.fn(async () => true), cancel: vi.fn(), hasEndedEarly: () => false, duration: () => 60, pause() {}, resume() {} }
     server.dav = async ({ method, url, headers }) => {
         const file = stored.get(nameOf(url))
         if (method === 'MKCOL') return {}
@@ -375,13 +375,13 @@ describe.each([35, 34])('a document that Text has opened (Nextcloud %i)', (versi
 
 const element = () => document.createElement('div')
 const storeNow = () => { stored.get([...stored.keys()].at(-1)).content = text.tiptap.getText() }
-async function openExisting({ isReadonly = false, content = '' } = {}, words = 'Der Saal kostet 500 Euro. Der Hauptschalter ist im Keller.') {
+async function openExisting({ isReadonly = false, content = '', name = 'Alt', heading = name } = {}, words = 'Der Saal kostet 500 Euro. Der Hauptschalter ist im Keller.') {
     installText('works')
-    stored.set('Alt.md', { content, etag: 1 })
+    stored.set(`${name}.md`, { content, etag: 1 })
     mount()
-    session.open({ fileId: 7, title: 'Alt', path: 'Scribe/Alt.md' }, element())
+    session.open({ fileId: 7, title: name, path: `Scribe/${name}.md` }, element())
     await pass(20)
-    text.tiptap.commands.setContent(`<h1>Alt</h1><p>${words}</p>`)
+    text.tiptap.commands.setContent(`<h1>${heading}</h1><p>${words}</p>`)
     storeNow()
     await pass(2000)
     const isClosed = session.close() // as it is now, it counts as stored
@@ -391,10 +391,28 @@ async function openExisting({ isReadonly = false, content = '' } = {}, words = '
     opened.isEditable = !isReadonly
     const create = window.OCA.Text.createEditor
     window.OCA.Text.createEditor = async (options) => { const editor = await create(options); options.el.firstChild.editor = text.tiptap = opened; return editor }
-    session.open({ fileId: 7, title: 'Alt', path: 'Scribe/Alt.md' }, element())
+    session.open({ fileId: 7, title: name, path: `Scribe/${name}.md` }, element())
     await pass(2000)
 }
 const settle = async (promise, ms = 60_000) => { let result = 'never'; promise.then((value) => { result = value }, (err) => { result = err }); await pass(ms); return result }
+
+describe('a title with signs a file name cannot have', () => {
+    it('is read from the document, and the file keeps its name', async () => {
+        await openExisting({ name: 'Was kostet das- (2)', heading: 'Was kostet das?' })
+        expect([session.title.value, session.file.value.path]).toEqual(['Was kostet das? (2)', 'Scribe/Was kostet das- (2).md'])
+        // Nothing was written for that
+        expect(text.tiptap.state.doc.firstChild.textContent).toBe('Was kostet das?')
+    })
+    it('another title, given in the field, is the one that counts', async () => {
+        await openExisting({ name: 'Was kostet das-', heading: 'Was kostet das?' })
+        const result = await settle(session.rename('Fest: Planung'))
+        expect([result, session.title.value, text.tiptap.state.doc.firstChild.textContent]).toEqual([true, 'Fest: Planung', 'Fest: Planung'])
+    })
+    it('renamed in Files: the field has the new name', async () => {
+        await openExisting({ name: 'Winterfest', heading: 'Was kostet das?' })
+        expect(session.title.value).toBe('Winterfest')
+    })
+})
 
 describe('called saved, although something is missing', () => {
     it('a sentence was removed, but it is still in the file', async () => {
@@ -547,6 +565,17 @@ describe('a recording ends, whatever the server does', () => {
         await pass(10 * 60_000)
         expect(session.state.value).toBe('done')
     })
+    it.each([['throws', () => { throw new Error('broken') }], ['fails later', async () => { throw new Error('broken') }]])('the recorder %s at the end: the text is stored, and the page does not stay at "Writing down the last words"', async (name, stopCapture) => {
+        installText('works')
+        mount()
+        await start({ keep: 'text-audio' })
+        await say('Guten Morgen.', 1)
+        fake.capture.stopCapture = stopCapture
+        session.stop().catch(() => {})
+        await pass(60_000)
+        expect([session.state.value, session.audioFailed.value]).toEqual(['done', true])
+        expect(Object.values(contents())[0]).toContain('Guten Morgen.')
+    })
     it('it never answers when the text is stored', async () => {
         installText('works')
         mount()
@@ -624,6 +653,52 @@ describe('an answer that comes later than anybody has waited', () => {
         expect([session.audioFailed.value, session.soundsUnderWay.value, session.isTextUnsaved.value]).toEqual([true, 1, false])
         await pass(200_000)
         expect([session.audioFailed.value, session.soundsUnderWay.value, session.audioFile.value.name.endsWith('.webm')]).toEqual([false, 0, true])
+    })
+    describe('the server is told which sound belongs to which transcript', () => {
+        const links = () => server.post.mock.calls.filter(([url]) => url.endsWith('/sounds')).map(([url, data]) => [Number(url.match(/(\d+)\/sounds$/)[1]), data.soundId])
+        beforeEach(() => { server.post = vi.fn(async () => ({ data: {} })) })
+        afterEach(() => { server.post = async () => ({}) })
+        const record = async () => {
+            installText('works')
+            mount()
+            await start({ keep: 'text-audio' })
+            await say('Guten Morgen.', 1)
+            fake.capture.stopCapture = () => new Blob(['sound'])
+        }
+        it('as soon as both are stored, once', async () => {
+            await record()
+            await stop()
+            await pass(5000)
+            expect(links()).toEqual([[session.file.value.fileId, session.audioFile.value.fileId]])
+            expect(session.soundsLinked.value).toBe(1)
+        })
+        it('also if the sound arrives when the transcript is closed already', async () => {
+            const put = server.put
+            server.put = async (...args) => { if (args[0].endsWith('.webm')) await new Promise(resolve => setTimeout(resolve, 200_000)); return put(...args) }
+            await record()
+            await stop(70_000)
+            const { fileId } = session.file.value
+            expect(links()).toEqual([])
+            await session.close({ isSure: true })
+            await pass(200_000)
+            expect(links()).toEqual([[fileId, expect.any(Number)]])
+            // The page shows something else, and what plays there has nothing to do with it
+            expect(session.soundsLinked.value).toBe(0)
+        })
+        it('a refusal does no harm', async () => {
+            server.post = vi.fn(async () => { throw fail(500) })
+            await record()
+            await stop(20_000)
+            expect([session.state.value, session.audioFailed.value, session.isTextUnsaved.value]).toEqual(['done', false, false])
+        })
+        it('nothing without a sound', async () => {
+            installText('works')
+            mount()
+            await start()
+            await say('Guten Morgen.', 1)
+            await stop()
+            expect(links()).toEqual([])
+        })
     })
     it('a long sound may take its time as long as something moves', async () => {
         installText('works')
@@ -1248,6 +1323,35 @@ describe('while somebody waits, something else happens', () => {
         await start()
         expect([session.state.value, session.problem.value]).toEqual(['failed', 'document'])
     })
+    it.each([500, 502, 503, 504, 507])('the server has a fault (%i) in the moment of the start: it goes on, and everything is in the file afterwards', async (status) => {
+        installText('works')
+        mount()
+        const put = server.put
+        server.put = async () => { throw fail(status) }
+        await start()
+        await pass(10_000)
+        expect([session.state.value, session.hasOnlyText.value]).toEqual(['recording', true])
+        await say('Guten Morgen.', 12)
+        server.put = put
+        await stop()
+        expect([Object.values(contents()).filter(text => text.includes('Guten Morgen.')).length, copies(), session.isTextUnsaved.value]).toEqual([1, 1, false])
+    })
+    it('a proxy says 504, but the server has made the file: no empty one is left beside the transcript', async () => {
+        installText('works')
+        mount()
+        const put = server.put
+        let isFirst = true
+        server.put = async (...args) => {
+            const answer = await put(...args)
+            if (!isFirst) return answer
+            isFirst = false
+            throw fail(504)
+        }
+        await start()
+        await say('Guten Morgen.', 12)
+        await stop()
+        expect([Object.values(contents()).map(text => text.includes('Guten Morgen.')), session.isTextUnsaved.value]).toEqual([[true], false])
+    })
     it('the storage is full, and somebody talks already: text and sound stay', async () => {
         installText('works')
         mount()
@@ -1582,5 +1686,48 @@ describe('the title has the time of the start, rounded down to the quarter of an
         await pass(5000)
         await replaced
         expect([session.title.value, names()]).toEqual([`Meeting, ${DAY}, 14.30`, [`Meeting, ${DAY}, 14.30.md`]])
+    })
+})
+
+describe('“Only on this device”, chosen in another tab since the page was opened', () => {
+    const settle = () => pass(50)
+    it('the page promises no more accurate text, and no sound goes', async () => {
+        let answer
+        mount({ improves: () => true, mayImprove: () => new Promise(resolve => { answer = resolve }) })
+        await start()
+        const mayLeave = server.uploadArgs[2]
+        const may = mayLeave()
+        answer(false)
+        await settle()
+        expect(await may).toBe(false)
+        expect(server.upload.cancel).toHaveBeenCalled()
+        expect(session.goesOnWith.value).toBe(null)
+        await say('Guten Morgen.', 12)
+        await stop()
+        expect(server.upload.finish).not.toHaveBeenCalled()
+        expect(session.getText()).toContain('Guten Morgen.')
+    })
+    it('something looser than the page has said does not count for this recording', async () => {
+        server.uploadArgs = null
+        mount({ improves: () => false, mayImprove: async () => true })
+        await start()
+        await settle()
+        expect([server.uploadArgs, session.goesOnWith.value]).toEqual([null, null])
+    })
+    it('as long as the server does not say, the recording goes on and the promise stays', async () => {
+        mount({ improves: () => true, mayImprove: async () => { throw new Error('away') } })
+        await start()
+        await settle()
+        await expect(server.uploadArgs[2]()).rejects.toThrow('away')
+        expect([session.state.value, session.goesOnWith.value]).toEqual(['recording', 'text'])
+    })
+    it('it is asked once, and a recording that is running goes on as it began', async () => {
+        const mayImprove = vi.fn(async () => true)
+        mount({ improves: () => true, mayImprove })
+        await start()
+        await settle()
+        mayImprove.mockResolvedValue(false)
+        expect(await server.uploadArgs[2]()).toBe(true)
+        expect([mayImprove.mock.calls.length, session.goesOnWith.value]).toEqual([1, 'text'])
     })
 })

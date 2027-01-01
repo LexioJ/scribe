@@ -56,6 +56,9 @@ export function createSpeakingTimes() {
          */
         isAnyoneTalking: (at) => spans.some(({ to, signalled }) => to === null && at - signalled < FRESH_S),
 
+        /** Whether anybody has spoken between two points in time. A noisy microphone counts as well: then nobody can tell. */
+        hasSpoken: (from, until) => spans.some(span => span.from < until && (span.to ?? Infinity) > from),
+
         /** Who began to speak after a point in time, and when, the last time each of them did */
         beganAfter: (at) => [...new Map(spans.filter(({ from }) => from > at).map(({ who, from }) => [who, from]))],
 

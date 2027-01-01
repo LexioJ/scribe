@@ -1,8 +1,8 @@
 import { contradictionText, findContradiction } from './contradiction.js'
 import { dropDays } from './days.js'
-import { withoutDue } from './due.js'
+import { splitDue, withoutDue } from './due.js'
 import { createEvidence } from './evidence.js'
-import { lineOf } from './notes.js'
+import { findOtherMeaning, lineOf } from './notes.js'
 import { certainLanguage, isDraftInOther } from './textLanguage.js'
 import { timeRange } from './transcriptDocument.js'
 import { dropWeeks } from './weeks.js'
@@ -59,6 +59,28 @@ export function keepHints(listPassages) {
         if (!known.has(key)) {
             if (readFor !== passages) [readFor, hint] = [passages, createHints(passages)]
             known.set(key, hint(note, all))
+        }
+        return known.get(key)
+    }
+}
+
+/**
+ * Which other day a task may mean, see findOtherMeaning(). Once found it stays: a list is drawn often, and reading a date takes time.
+ *
+ * @param {() => Array} listPassages after a reload they come a moment later
+ * @returns {(note: object, day: Date|null) => {said: string, due: string, other: string}|null}
+ */
+export function keepMeanings(listPassages) {
+    const known = new Map()
+    return ({ kind, text, at }, day) => {
+        if (kind !== 'task' || !day) return null
+        const key = `${at} ${text}`
+        if (!known.has(key)) {
+            const { due } = splitDue(text)
+            const passages = due ? listPassages() : []
+            const meaning = findOtherMeaning(due, at, passages, day)
+            if (due && !meaning && !passages.length) return null
+            known.set(key, meaning)
         }
         return known.get(key)
     }

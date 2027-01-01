@@ -1,5 +1,6 @@
 import { ref, shallowRef, onBeforeUnmount, getCurrentInstance } from 'vue'
-import { debug, error } from '../../utils/logger.js'
+import { debug, error, warn } from '../../utils/logger.js'
+import { dropWrittenStart } from '../../utils/sections.js'
 import { getSpeechRecognitionCtor, mapToBcp47 } from '../../utils/webSpeech.js'
 
 export const ConnectionState = {
@@ -17,6 +18,17 @@ const FATAL_ERRORS = ['not-allowed', 'service-not-allowed', 'language-not-suppor
 const RAPID_RESTART_WINDOW_MS = 1000
 const MAX_RAPID_RESTARTS = 5
 
+/** It starts within half a second, and ends as fast. Otherwise it never does, and says nothing about it. */
+const START_MS = 5000
+const END_MS = 5000
+/** So long people have spoken without a single word from it. Measured with 55 minutes of sound: at most 2.7 s. */
+const SILENT_MS = 8000
+/** Music and typing are loud as well, and there is nothing to recognize: then it waits longer every time */
+const LONGEST_SILENT_MS = 60_000
+
+/** Chrome can do it since 151, but does not say for which languages. These two have been measured. */
+const MARKED_LANGUAGES = /^(?:de|en)\b/i
+
 /**
  * Adapter for the on-device Web Speech API (Chrome Desktop).
  *
@@ -26,12 +38,16 @@ const MAX_RAPID_RESTARTS = 5
  * - Timestamps come from an app-side timer (API timestamps are unreliable).
  * - No diarization: speaker is always 'A' (same as Transformers.js).
  *
- * @param {{language?: string, track?: MediaStreamTrack}} config With a track, Chrome
- *   recognizes that sound instead of the microphone
+ * @param {{language?: string, track?: MediaStreamTrack, getTrack?: () => MediaStreamTrack|null}} config With a track, the
+ *   browser recognizes that sound instead of the microphone. getTrack: it may come later, then begin() has to be called. Without
+ *   one nothing is started, because that would open the microphone.
+ * @param {boolean} [config.wantsMarks] full stops, commas and capitals, if the browser can set them
  */
 export function useWebSpeechAdapter(config = {}) {
     const language = mapToBcp47(config.language || 'en')
-    const sound = config.track ? [config.track] : []
+    // By the name alone: a track that is missing by mistake must never become the microphone
+    const isMicrophone = !('track' in config || 'getTrack' in config)
+    const findTrack = () => config.track ?? config.getTrack?.() ?? null
 
     const isConnecting = ref(false)
     const isConnected = ref(false)
@@ -50,7 +66,18 @@ export function useWebSpeechAdapter(config = {}) {
     let lastSegmentEnd = 0
     let lastStartTime = 0
     let rapidRestarts = 0
+    let setsMarks = false
+    /** The running text no final result has covered yet */
+    let unfinished = ''
     let callbacks = {}
+    /** Makes a recognizer. A new one helps if the old one is stuck. */
+    let create = null
+    let giveUp = () => {}
+    let startTimer = null
+    let hasStarted = false
+    let isSecondTry = false
+    let loudMs = 0
+    let silentLimit = SILENT_MS
     let configReadyResolve = null
     let configReadyPromise = new Promise((r) => (configReadyResolve = r))
 
@@ -62,14 +89,16 @@ export function useWebSpeechAdapter(config = {}) {
         return sessionStartTime ? (Date.now() - sessionStartTime) / 1000 : 0
     }
 
-    function addSegment(text) {
+    /** @param {boolean} [isSentence] what was said behind it is still to come, see keepUnfinished() */
+    function addSegment(text, isSentence = false) {
         const end = elapsedSeconds()
         const segment = {
             type: 'segment',
             text,
             start: lastSegmentEnd,
             end,
-            speaker: 'A' // no diarization; manual assignment in App.vue
+            speaker: 'A', // no diarization; manual assignment in App.vue
+            ...(isSentence && { isSentence })
         }
         lastSegmentEnd = end
 
@@ -99,22 +128,56 @@ export function useWebSpeechAdapter(config = {}) {
             .trim()
     }
 
+    /**
+     * Only about half of Chrome's question marks are right. It hears all people as one, so the answer slips into the question:
+     * "Wie viel Geld haben wir 12.840 Euro?" A full stop does less harm there, and questions are recognized by their words.
+     */
+    const withoutQuestionMarks = (text) => setsMarks ? text.replace(/\?/g, '.') : text
+
+    /**
+     * With marks, a final result ends with a sentence. Whatever was said behind it comes once more with the next running text,
+     * but not if the recognizer is stopped: then up to 40 words would be gone, however long somebody waits. They stay in the
+     * running text, and whoever writes it down gets them.
+     */
+    function keepUnfinished(final, interim) {
+        if (interim || !final || !setsMarks) unfinished = interim
+        else unfinished = dropWrittenStart(final, unfinished) ?? ''
+        // Before a pause everything has been written down already
+        if (isPaused) unfinished = interim
+        return unfinished
+    }
+
     function handleResult(event) {
+        loudMs = 0
+        silentLimit = SILENT_MS
         let interim = ''
+        const finals = []
         for (let i = event.resultIndex; i < event.results.length; i++) {
             const result = event.results[i]
             const transcript = result[0]?.transcript || ''
             if (result.isFinal) {
-                const text = stripNoiseAnnotations(transcript)
+                const text = withoutQuestionMarks(stripNoiseAnnotations(transcript))
                 if (text) {
-                    addSegment(text)
+                    finals.push(text)
+                    addSegment(text, setsMarks)
                 }
             } else {
                 interim += transcript
             }
         }
         // Stage 1 caption via buffer updates
-        callbacks.onBuffer?.({ text: stripNoiseAnnotations(interim), speaker: 'A', isProcessing: false })
+        const running = keepUnfinished(finals.join(' '), withoutQuestionMarks(stripNoiseAnnotations(interim)))
+        callbacks.onBuffer?.({ text: running, speaker: 'A', isProcessing: false })
+    }
+
+    /** Nothing it still says counts */
+    function letGo() {
+        clearTimeout(startTimer)
+        if (!recognition) return
+        const rec = recognition
+        recognition = null
+        rec.onstart = rec.onresult = rec.onerror = rec.onend = null
+        try { rec.abort() } catch (e) { /* already stopped */ }
     }
 
     function fail(reason) {
@@ -122,22 +185,64 @@ export function useWebSpeechAdapter(config = {}) {
         isConnecting.value = false
         isConnected.value = false
         connectionState.value = ConnectionState.FAILED
-        if (recognition) {
-            const rec = recognition
-            recognition = null
-            rec.onstart = rec.onresult = rec.onerror = rec.onend = null
-            try { rec.abort() } catch (e) { /* already stopped */ }
-        }
+        letGo()
         error('WebSpeech: failed', reason)
         if (wasConnected) {
+            if (!manualDisconnect && !isPaused) writeUnfinished()
             callbacks.onConnectionLost?.()
         }
     }
 
+    /** Sharing has ended. There is nothing more to hear, and nothing is wrong. */
+    const isOver = () => !isMicrophone && findTrack()?.readyState === 'ended'
+
     function startRecognition() {
+        const track = findTrack()
+        if (!isMicrophone && !track) throw new Error('There is no sound to recognize')
         lastStartTime = Date.now()
         isListening = true
-        recognition.start(...sound)
+        recognition.start(...(isMicrophone ? [] : [track]))
+        clearTimeout(startTimer)
+        // The very first time, the browser may ask for the microphone, and that takes as long as it takes
+        if (hasStarted || !isMicrophone) startTimer = setTimeout(onNoStart, START_MS)
+    }
+
+    /** Whatever listens next will not say this again */
+    function writeUnfinished() {
+        if (!unfinished) return
+        addSegment(unfinished)
+        unfinished = ''
+        callbacks.onBuffer?.({ text: '', speaker: 'A', isProcessing: false })
+    }
+
+    function onNoStart() {
+        if (isPaused || manualDisconnect || isOver()) return
+        if (isSecondTry) return giveUp(new Error('Web Speech recognition does not start'))
+        isSecondTry = true
+        beginAnew('It does not start')
+    }
+
+    /** It is stuck and does not say so: no start, or no word although somebody speaks. The rest of the recording would have no text. */
+    function beginAnew(why) {
+        warn('WebSpeech: A new recognizer takes over', why)
+        letGo()
+        writeUnfinished()
+        try {
+            recognition = create()
+            startRecognition()
+        } catch (e) {
+            giveUp(e)
+        }
+    }
+
+    /** @param {number} ms in which somebody was loud enough to be recognized */
+    function noteSound(ms) {
+        if (!recognition || !hasStarted || isPaused || manualDisconnect || isOver()) return
+        loudMs += ms
+        if (loudMs < silentLimit) return
+        loudMs = 0
+        silentLimit = Math.min(2 * silentLimit, LONGEST_SILENT_MS)
+        beginAnew('Nothing comes although it is loud')
     }
 
     function connect(options = {}) {
@@ -154,24 +259,31 @@ export function useWebSpeechAdapter(config = {}) {
                 return
             }
 
+            if ('track' in config && !config.track) {
+                connectionState.value = ConnectionState.FAILED
+                reject(new Error('There is no sound to recognize'))
+                return
+            }
+
             isConnecting.value = true
             connectionState.value = ConnectionState.CONNECTING
 
-            recognition = new Ctor()
-            recognition.lang = language
-            recognition.continuous = true
-            recognition.interimResults = true
-            recognition.processLocally = true // NEVER allow silent cloud fallback
+            unfinished = ''
+            hasStarted = isSecondTry = false
+            loudMs = 0
+            silentLimit = SILENT_MS
 
             let settled = false
-
-            recognition.onstart = () => {
+            giveUp = (reason) => {
+                fail(reason)
+                if (settled) return
+                settled = true
+                reject(reason)
+            }
+            const settle = () => {
                 isConnecting.value = false
                 isConnected.value = true
                 connectionState.value = ConnectionState.CONNECTED
-                if (!sessionStartTime) {
-                    sessionStartTime = Date.now()
-                }
                 if (configReadyResolve) {
                     configReadyResolve()
                     configReadyResolve = null
@@ -182,70 +294,87 @@ export function useWebSpeechAdapter(config = {}) {
                 }
             }
 
-            recognition.onresult = handleResult
-
-            recognition.onerror = (event) => {
-                const code = event.error || 'unknown'
-                debug('WebSpeech: error event', code)
-                if (FATAL_ERRORS.includes(code)) {
-                    const err = new Error(`Web Speech error: ${code}`)
-                    fail(err)
-                    if (!settled) {
-                        settled = true
-                        reject(err)
+            create = () => {
+                const rec = new Ctor()
+                rec.lang = language
+                rec.continuous = true
+                rec.interimResults = true
+                rec.processLocally = true // NEVER allow silent cloud fallback
+                setsMarks = Boolean(config.wantsMarks) && 'unspokenPunctuation' in rec && MARKED_LANGUAGES.test(language)
+                if (setsMarks) rec.unspokenPunctuation = true
+                rec.onstart = () => {
+                    clearTimeout(startTimer)
+                    hasStarted = true
+                    isSecondTry = false
+                    if (!sessionStartTime) {
+                        sessionStartTime = Date.now()
                     }
+                    settle()
                 }
-                // 'no-speech' and 'aborted' are benign; onend handles restart
-            }
 
-            recognition.onend = () => {
-                isListening = false
-                if (isPaused && !manualDisconnect) {
-                    return // resume() starts the recognizer again
+                rec.onresult = handleResult
+
+                rec.onerror = (event) => {
+                    const code = event.error || 'unknown'
+                    debug('WebSpeech: error event', code)
+                    if (FATAL_ERRORS.includes(code)) {
+                        giveUp(new Error(`Web Speech error: ${code}`))
+                    }
+                    // 'no-speech' and 'aborted' are benign; onend handles restart
                 }
-                if (manualDisconnect || !recognition) {
-                    isConnected.value = false
-                    connectionState.value = ConnectionState.DISCONNECTED
-                    finishResolve?.()
-                    return
-                }
-                // Chrome ends continuous recognition after silence — restart.
-                if (Date.now() - lastStartTime < RAPID_RESTART_WINDOW_MS) {
-                    rapidRestarts++
-                    if (rapidRestarts >= MAX_RAPID_RESTARTS) {
-                        const err = new Error('Web Speech recognition keeps stopping')
-                        fail(err)
-                        if (!settled) {
-                            settled = true
-                            reject(err)
-                        }
+
+                rec.onend = () => {
+                    isListening = false
+                    if (isPaused && !manualDisconnect) {
+                        return // resume() starts the recognizer again
+                    }
+                    if (manualDisconnect || !recognition) {
+                        isConnected.value = false
+                        connectionState.value = ConnectionState.DISCONNECTED
+                        finishResolve?.()
                         return
                     }
-                } else {
-                    rapidRestarts = 0
-                }
-                debug('WebSpeech: recognition ended, restarting')
-                try {
-                    startRecognition()
-                } catch (e) {
-                    fail(e)
-                    if (!settled) {
-                        settled = true
-                        reject(e)
+                    if (isOver()) return
+                    // Chrome ends continuous recognition after silence — restart.
+                    if (Date.now() - lastStartTime < RAPID_RESTART_WINDOW_MS) {
+                        rapidRestarts++
+                        if (rapidRestarts >= MAX_RAPID_RESTARTS) {
+                            giveUp(new Error('Web Speech recognition keeps stopping'))
+                            return
+                        }
+                    } else {
+                        rapidRestarts = 0
+                    }
+                    debug('WebSpeech: recognition ended, restarting')
+                    writeUnfinished()
+                    try {
+                        startRecognition()
+                    } catch (e) {
+                        giveUp(e)
                     }
                 }
+                return rec
             }
+            recognition = create()
 
+            // The sound comes later, see begin()
+            if (!isMicrophone && !findTrack()) return settle()
             try {
                 startRecognition()
             } catch (e) {
-                fail(e)
-                if (!settled) {
-                    settled = true
-                    reject(e)
-                }
+                giveUp(e)
             }
         })
+    }
+
+    /** The sound is there now. For the microphone there is nothing to do. */
+    function begin() {
+        if (isMicrophone || !recognition || isListening || isPaused) return
+        try {
+            startRecognition()
+        } catch (e) {
+            fail(e)
+        }
     }
 
     /**
@@ -262,7 +391,7 @@ export function useWebSpeechAdapter(config = {}) {
         if (!recognition || !isPaused) return
         isPaused = false
         // Still winding down from pause(): onend restarts it
-        if (isListening) return
+        if (isListening || isOver()) return
         try {
             startRecognition()
         } catch (e) {
@@ -279,14 +408,18 @@ export function useWebSpeechAdapter(config = {}) {
         if (!recognition || !isListening) {
             return Promise.resolve()
         }
+        clearTimeout(startTimer)
+        let timer
         return new Promise((resolve) => {
             finishResolve = resolve
+            // What it has not finished still stands in the running text
+            timer = setTimeout(resolve, END_MS)
             try {
                 recognition.stop()
             } catch (e) {
                 resolve()
             }
-        })
+        }).finally(() => clearTimeout(timer))
     }
 
     function disconnect() {
@@ -294,13 +427,8 @@ export function useWebSpeechAdapter(config = {}) {
         isPaused = false
         isListening = false
         finishResolve = null
-        if (recognition) {
-            const rec = recognition
-            recognition = null
-            rec.onstart = rec.onresult = rec.onerror = rec.onend = null
-            // abort(), not stop(): results are discarded, release the mic now
-            try { rec.abort() } catch (e) { /* already stopped */ }
-        }
+        // abort(), not stop(): results are discarded, release the mic now
+        letGo()
         isConnected.value = false
         isConnecting.value = false
         connectionState.value = ConnectionState.DISCONNECTED
@@ -336,10 +464,12 @@ export function useWebSpeechAdapter(config = {}) {
         segments,
         transcriptionLag,
         connect,
+        begin,
         pause,
         resume,
         finish,
         disconnect,
+        noteSound,
         sendAudio,
         manualReconnect,
         configReady: getConfigReady,

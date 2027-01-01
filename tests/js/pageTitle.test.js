@@ -21,6 +21,20 @@ it('says something in the title, and gives it back unless somebody else has chan
     expect(document.title).toBe('Talk')
 })
 
+it('in the window of the installed app the state stands alone: the browser puts the name of the app beside it', async () => {
+    document.title = 'Scribe'
+    const text = ref('● 00:12')
+    const scope = effectScope()
+    scope.run(() => usePageTitle(() => text.value, { isAlone: true }))
+    text.value = '● 00:13'
+    await nextTick()
+    expect(document.title).toBe('● 00:13')
+    text.value = null
+    await nextTick()
+    expect(document.title).toBe('Scribe')
+    scope.stop()
+})
+
 it('the minutes read day and time without what stands behind them', () => {
     const read = readTranscript('Titel\n\nScribe - 28.12.2026, 08:30:37 – 09:15:02 · Nur das Mikrofon wurde aufgenommen, nicht der Videoanruf\n\nAnna (00:00:01 - 00:00:05)\n\nGuten Morgen.')
     expect(read).toMatchObject({ date: '28.12.2026', start: '08:30', end: '09:15', remark: 'Nur das Mikrofon wurde aufgenommen, nicht der Videoanruf', body: 'Anna (00:00:01 - 00:00:05)\nGuten Morgen.' })

@@ -83,6 +83,15 @@ export function groupSections(segments, { gapSeconds = 5, minWords = 3 } = {}) {
     return sections
 }
 
+/** The same sections, each with the index of its first segment */
+export function listGroups(segments) {
+    let index = -1
+    return groupSections(segments).map((section) => {
+        index = segments.findIndex(({ speaker, startTime, endTime }, i) => i > index && speaker === section.speaker && startTime === section.startTime && endTime <= section.endTime)
+        return { ...section, index }
+    })
+}
+
 /**
  * Captions in Talk deliver the full stop only together with the next sentence.
  * It belongs to the text before: no space, and not twice.

@@ -138,6 +138,13 @@ namespace {
         $manager->process = function ($user, $input) use ($answer, &$given) { $given = [$user, $input['format'], $input['input']->path]; return $answer; };
         check("test through Nextcloud: $name", $expected, $service->check('emma'));
         check('… and no sound is left', [[], true, 'emma', 'srt'], [$files->sounds, str_starts_with($given[2], 'appdata_abc/scribe/tests/check-'), $given[0], $given[1]]);
+        try { $heard = count($service->transcribe($files->get('own.webm'), 'emma', 'de', false)); } catch (RuntimeException) { $heard = null; }
+        check('… with a recording: silence is an answer, anything else an error', $expected['works'] ? (int)($answer === $srt) : null, $heard);
+    }
+    foreach ([['WEBVTT', 0], ["WEBVTT\n\n0:01.000 --> 0:03.000\nHallo.", null], ["WEBVTT\n\nNOTE error", null], [null, null]] as [$answer, $expected]) {
+        $manager->process = fn () => $answer;
+        try { $heard = count($service->transcribe($files->get('own.webm'), 'emma', 'de', false)); } catch (RuntimeException) { $heard = null; }
+        check('subtitles that cannot be read are no silence: ' . json_encode($answer), $expected, $heard);
     }
     $manager->process = function () { throw new RuntimeException('the server said: secret'); };
     check('test through Nextcloud: an error, and nothing of what it says', ['works' => false, 'problem' => 'nextcloud'], $service->check('emma'));
@@ -147,6 +154,19 @@ namespace {
     $config->values = ['speech_source' => 'server', 'speech_url' => 'https://s.example.org/v1', 'speech_model' => 'large'];
     $http->answer = fn ($options) => isset($options['multipart']) ? $reply(200, '{"segments":[]}') : $reply(404, '');
     check('own server for speech', ['works' => true], $service->check('emma'));
+    // Only an answer with nothing in it is silence
+    foreach ([
+        ['nothing', '{"segments":[]}', 0],
+        ['nothing, and says so', '{"text":" ","error":null,"segments":[{"start":0,"end":1,"text":" "}]}', 0],
+        ['a text without segments', '{"text":"Guten Morgen","segments":[]}', null],
+        ['a text, and segments without words', '{"text":"Guten Morgen","segments":[{"start":0,"end":1,"text":""}]}', null],
+        ['an error', '{"error":"busy","segments":[]}', null],
+    ] as [$name, $body, $expected]) {
+        $http->answer = fn () => $reply(200, $body);
+        $sound = new class implements File { public function fopen(string $mode) { return fopen('php://temp', $mode); } };
+        try { $heard = count($service->transcribe($sound, 'emma', 'de', false)); } catch (RuntimeException $e) { $heard = str_contains($e->getMessage(), 'Morgen') ? 'told' : null; }
+        check("own server, $name", $expected, $heard);
+    }
     // An administrator switches it off, or chooses something else, while a recording waits. The address stays stored.
     $ask = function (bool $tellsVoices = false) use ($service): string { try { $service->transcribe(new class implements File { public function fopen(string $mode) { return fopen('php://temp', $mode); } }, 'emma', 'de', $tellsVoices); return 'text'; } catch (\Throwable $e) { return (new ReflectionClass($e))->getShortName(); } };
     $sent = 0;

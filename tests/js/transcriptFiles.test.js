@@ -57,12 +57,144 @@ describe('useTranscriptFiles', () => {
         expect(axios.put.mock.calls[0][2].headers['If-None-Match']).toBe('*')
     })
 
+    it('finds a recording again whose answer was lost, and never takes that of somebody else for it', async () => {
+        axios.mockImplementation(({ method }) => method === 'MKCOL' ? refuse(405) : Promise.resolve(listing(entry(`${base}/x.webm`, 9, 'Wed, 23 Dec 2026 10:00:00 GMT'))))
+        axios.put.mockReset().mockImplementation(path => path.endsWith('Diktat.webm') ? refuse(412) : Promise.resolve({}))
+        const sound = new Blob(['12345'])
+        for (const [size, isUnique, expected] of [['5', true, 'Diktat.webm'], ['6', true, 'Diktat (2).webm'], ['5', false, 'Diktat (2).webm']]) {
+            axios.head = vi.fn(async () => ({ headers: { 'content-length': size } }))
+            expect((await make().createAudio('Diktat', sound, () => {}, { isUnique })).name).toBe(expected)
+        }
+    })
+
     it('a second import with the same name gets a transcript of its own, also if the first one has no text yet', async () => {
         const header = '# Aufnahme\n\n*Scribe - 5.11.2026*'
         axios.get.mockResolvedValue({ data: { path: 'Scribe/Aufnahme.md', etag: 'a', content: header } })
         axios.put.mockImplementation(async (url) => url.endsWith('/Aufnahme.md') ? refuse(412) : {})
         axios.mockResolvedValue(listing(entry(`${base}/Aufnahme.md`, 3, 'Thu, 05 Nov 2026 10:00:00 GMT')))
         expect((await make().create('Aufnahme', header)).path).toBe('Scribe/Aufnahme (2).md')
+    })
+
+    describe('an import whose answer got lost', () => {
+        const HEADER = '# Sitzung\n\n*Scribe - 31.12.2026*'
+        const lost = () => Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+        const names = () => axios.put.mock.calls.map(([address]) => decodeURIComponent(address.split('/').at(-1)))
+        const stands = (content, fileId = 7) => {
+            axios.mockImplementation(({ method }) => method === 'MKCOL' ? refuse(405) : Promise.resolve(listing(entry(`${base}/Sitzung.md`, fileId, 'Thu, 31 Dec 2026 10:00:00 GMT'))))
+            axios.get.mockResolvedValue({ data: { path: 'Scribe/Sitzung.md', etag: 'a', content } })
+        }
+
+        it('the transcript is there: the import goes on with it', async () => {
+            stands(HEADER)
+            axios.put.mockReset().mockImplementation(lost)
+            expect(await make().create('Sitzung', HEADER)).toMatchObject({ fileId: 7, title: 'Sitzung', path: 'Scribe/Sitzung.md' })
+        })
+        it('nobody can look right then: the next try uses it, and only that one', async () => {
+            stands(HEADER)
+            axios.get.mockImplementationOnce(lost)
+            axios.put.mockReset().mockImplementationOnce(lost).mockImplementation(async address => address.endsWith('/Sitzung.md') ? refuse(412) : {})
+            const store = make()
+            await expect(store.create('Sitzung', HEADER)).rejects.toThrow('Network Error')
+            expect(await store.create('Sitzung', HEADER)).toMatchObject({ fileId: 7, title: 'Sitzung' })
+            expect(names()).toEqual(['Sitzung.md'])
+            expect((await store.create('Sitzung', HEADER)).title).toBe('Sitzung (2)')
+        })
+        it('somebody has written into it meanwhile, or it was there before: it is left alone', async () => {
+            for (const wasThere of [false, true]) {
+                stands(wasThere ? HEADER : 'Von Hand')
+                axios.put.mockReset().mockImplementationOnce(lost).mockImplementation(async address => address.endsWith('/Sitzung.md') ? refuse(412) : {})
+                const store = make()
+                if (wasThere) await store.load()
+                await expect(store.create('Sitzung', HEADER)).rejects.toThrow('Network Error')
+                expect((await store.create('Sitzung', HEADER)).title).toBe('Sitzung (2)')
+            }
+        })
+        it('whoever cancels gets no file', async () => {
+            stands(HEADER)
+            axios.put.mockReset().mockRejectedValue(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' }))
+            await expect(make().create('Sitzung', HEADER)).rejects.toThrow('canceled')
+        })
+    })
+
+    describe('a recording has begun with an empty file, and the answer about that got lost', () => {
+        const at = (content) => {
+            axios.mockResolvedValue(listing(entry(`${base}/Diktat.md`, 7, 'Thu, 31 Dec 2026 10:00:00 GMT')))
+            axios.get.mockResolvedValue({ data: { path: 'Scribe/Diktat.md', etag: 'a', content } })
+        }
+        const written = () => axios.put.mock.calls.map(([address, , { headers }]) => [decodeURIComponent(address.split('/').at(-1)), Object.keys(headers).find(name => name.startsWith('If-'))])
+
+        it('at the end the text goes into that one, and no second one stands beside it', async () => {
+            at('')
+            axios.put.mockReset().mockImplementation(async (address, body, { headers }) => headers['If-None-Match'] ? refuse(412) : {})
+            expect(await make().keep({ title: 'Diktat' }, 'Eins. Zwei.')).toMatchObject({ fileId: 7, title: 'Diktat' })
+            expect(written()).toEqual([['Diktat.md', 'If-None-Match'], ['Diktat.md', 'If-Match']])
+        })
+        it('it belongs to another recording that is running right now: Text keeps it locked, and ours gets its own', async () => {
+            at('')
+            axios.put.mockReset().mockImplementation(async (address, body, { headers }) => headers['If-Match'] ? refuse(423) : address.endsWith('/Diktat.md') ? refuse(412) : {})
+            expect((await make().keep({ title: 'Diktat' }, 'Eins. Zwei.')).title).toBe('Diktat (2)')
+        })
+        it('the answer about the text gets lost as well: no second file, and the next try finds the text', async () => {
+            for (const status of [502, 504]) {
+                at('')
+                axios.put.mockReset().mockImplementation(async (address, body, { headers }) => refuse(headers['If-Match'] ? status : 412))
+                const store = make()
+                await expect(store.keep({ title: 'Diktat' }, 'Eins. Zwei.')).rejects.toMatchObject({ response: { status } })
+                at('Eins. Zwei.')
+                expect((await store.keep({ title: 'Diktat' }, 'Eins. Zwei.')).title).toBe('Diktat')
+                expect(new Set(written().map(([name]) => name))).toEqual(new Set(['Diktat.md']))
+            }
+        })
+        it('something stands in it: it belongs to somebody', async () => {
+            at('Von Hand')
+            axios.put.mockReset().mockImplementation(async address => address.endsWith('/Diktat.md') ? refuse(412) : {})
+            expect((await make().keep({ title: 'Diktat' }, 'Eins. Zwei.')).title).toBe('Diktat (2)')
+            expect(written().every(([, condition]) => condition === 'If-None-Match')).toBe(true)
+        })
+        it('a new recording never takes it: it may belong to one that has just begun', async () => {
+            at('')
+            axios.put.mockReset().mockImplementation(async address => address.endsWith('/Diktat.md') ? refuse(412) : {})
+            expect((await make().create('Diktat')).title).toBe('Diktat (2)')
+        })
+    })
+
+    describe('the name is taken, and nobody answers whether that file is ours: no second one, the next try looks again', () => {
+        const nobody = () => Promise.reject(Object.assign(new Error('Nobody behind the proxy (502)'), { code: 'ERR_NETWORK', request: {} }))
+        const names = () => [...new Set(axios.put.mock.calls.map(([address]) => decodeURIComponent(address.split('/').at(-1))))]
+        const isThere = (content) => axios.get.mockResolvedValue({ data: { path: 'Scribe/Diktat.md', etag: 'a', content } })
+        beforeEach(() => {
+            axios.mockResolvedValue(listing(entry(`${base}/Diktat.md`, 7, 'Thu, 31 Dec 2026 10:00:00 GMT')))
+            axios.put.mockImplementation(async address => /\/Diktat\.(md|webm)$/.test(address) ? refuse(412) : {})
+            axios.get.mockImplementation(nobody)
+        })
+        it('a text', async () => {
+            const store = make()
+            await expect(store.keep({ title: 'Diktat' }, 'Eins.')).rejects.toMatchObject({ code: 'ERR_NETWORK' })
+            isThere('Eins.')
+            expect((await store.keep({ title: 'Diktat' }, 'Eins.')).title).toBe('Diktat')
+            expect(names()).toEqual(['Diktat.md'])
+        })
+        it('a recording', async () => {
+            const store = make()
+            axios.head = vi.fn(nobody)
+            const send = () => store.createAudio('Diktat', new Blob(['12345']), () => {}, { isUnique: true })
+            await expect(send()).rejects.toMatchObject({ code: 'ERR_NETWORK' })
+            axios.head = vi.fn(async () => ({ headers: { 'content-length': '5' } }))
+            expect((await send()).title).toBe('Diktat')
+            expect(names()).toEqual(['Diktat.webm'])
+        })
+        it('an import', async () => {
+            const store = make()
+            axios.put.mockImplementationOnce(nobody)
+            for (let i = 0; i < 2; i++) await expect(store.create('Diktat', 'Kopf')).rejects.toMatchObject({ code: 'ERR_NETWORK' })
+            isThere('Kopf')
+            expect((await store.create('Diktat', 'Kopf')).title).toBe('Diktat')
+            expect(names()).toEqual(['Diktat.md'])
+        })
+        it('the server refuses the look: it belongs to somebody else, and ours gets its own name', async () => {
+            axios.get.mockImplementation(() => refuse(403))
+            expect((await make().keep({ title: 'Diktat' }, 'Eins.')).title).toBe('Diktat (2)')
+        })
     })
 
     it('asks for the same name only once, although the full quarter of an hour is the exact minute as well', async () => {
@@ -134,6 +266,19 @@ describe('useTranscriptFiles', () => {
             expect(await settle(make().keep({ ...ALT, title: 'Alt' }, 'Text'))).toMatchObject({ fileId: 2 })
             expect(axios.put).toHaveBeenCalledTimes(1)
         })
+        it('somebody opens it on this page meanwhile: neither this file nor a second one is written', async () => {
+            const guard = () => { throw new Error('open') }
+            axios.get.mockResolvedValue({ data: { path: 'Scribe/Alt.md', etag: 'a', content: '' } })
+            axios.put.mockReset()
+            const keep = guard => settle(make().keep({ ...ALT, title: 'Alt' }, 'Text', undefined, undefined, guard))
+            expect((await keep(guard)).message).toBe('open')
+            expect(axios.put).not.toHaveBeenCalled()
+            // … or while it waits for the lock
+            axios.put.mockImplementation(() => lock('Scribe/Alt.md'))
+            let looks = 0
+            expect((await keep(() => { if (looks++) guard() })).message).toBe('open')
+            expect(axios.put.mock.calls.every(([address]) => address.endsWith('/Alt.md'))).toBe(true)
+        })
     })
 
     it.each([[true, 3], [false, 1]])('shares a transcript in a conversation (can edit: %s)', async (canEdit, permissions) => {
@@ -142,6 +287,16 @@ describe('useTranscriptFiles', () => {
         expect(axios.post).toHaveBeenCalledWith('/ocs/v2.php/apps/files_sharing/api/v1/shares', {
             path: '/Scribe/Budget.md', shareType: 10, shareWith: 'abc', permissions, talkMetaData: '{"caption":"Scribe schreibt mit."}',
         })
+    })
+
+    it('knows whether anybody else has a share of it. Without an answer nothing is claimed', async () => {
+        const store = make()
+        for (const [shares, has] of [[[{ share_type: 0 }], true], [[], false]]) {
+            axios.get.mockResolvedValueOnce({ data: { ocs: { data: shares } } })
+            expect(await store.hasShares({ path: 'Scribe/Budget.md' })).toBe(has)
+        }
+        axios.get.mockRejectedValueOnce(new Error('403'))
+        expect(await store.hasShares({ path: 'Scribe/Budget.md' })).toBe(false)
     })
 
     it('knows whether a transcript is still shared in a conversation', async () => {

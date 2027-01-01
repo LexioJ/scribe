@@ -10,6 +10,9 @@ export const isPublic = (room) => room.type === TYPE_PUBLIC
 /** Both people moderate it */
 export const isOneToOne = (room) => room.type === TYPE_ONE_TO_ONE
 
+/** With an account: a guest gets no part in Scribe */
+export const canModerate = (room) => MODERATORS_WITH_ACCOUNT.includes(room.participantType)
+
 /** Same people as for Talk's own recording, and never in classified conversations */
 export function canTranscribe(room) {
     return MODERATORS_WITH_ACCOUNT.includes(room.participantType)

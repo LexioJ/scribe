@@ -22,7 +22,7 @@
             <!-- In the list, where they are missing: nothing else has to move for it. Always there, otherwise a screen reader says nothing. -->
             <div v-if="there.length" class="person-form__there">
                 <p role="status">{{ thereText }}</p>
-                <button v-if="isNamesake" type="button" @click="$emit('submit', typed, null)">{{ t('scribe', 'Add somebody else with this name') }}</button>
+                <button v-if="isNamesake && !onlyListed" type="button" @click="$emit('submit', typed, null)">{{ t('scribe', 'Add somebody else with this name') }}</button>
             </div>
             <section v-for="group in groups" :key="group.label">
                 <h4>{{ group.label }}</h4>
@@ -39,10 +39,19 @@
                 </ul>
             </section>
             <!-- An empty space looked as if the search was still going on -->
-            <p v-if="onlyListed" class="person-form__nobody" role="status">{{ nobodyText }}</p>
+            <p v-if="isSearching" class="person-form__nobody person-form__searching" aria-hidden="true">{{ t('scribe', 'Searching …') }}</p>
+            <div v-if="onlyListed" class="person-form__nobody" role="status">
+                {{ nobodyText }}
+                <!-- What can be done stands before the reasons: on an enlarged page there is room for four lines -->
+                <template v-if="nobodyText && !hasFailed">
+                    <slot name="nobody" />
+                    <p>{{ whyNobody }}</p>
+                </template>
+            </div>
         </div>
         <div v-if="!onlyListed" class="person-form__actions">
-            <NcButton variant="tertiary" @click="$emit('cancel')">{{ t('scribe', 'Cancel') }}</NcButton>
+            <!-- A name that is typed and not applied yet is not done -->
+            <NcButton variant="tertiary" @click="$emit('cancel')">{{ typed ? t('scribe', 'Cancel') : cancelLabel }}</NcButton>
             <NcButton type="submit" variant="primary" :disabled="!name.trim()">{{ t('scribe', 'Apply') }}</NcButton>
         </div>
         <slot name="below" />
@@ -67,6 +76,8 @@ const props = defineProps({
     without: { type: Array, default: () => [] },
     /** Everybody who is there already and must not come twice, only where somebody is added: [{ key, name, userId }]. They are not offered, but named. */
     there: { type: Array, default: () => [] },
+    /** (names) => what is said about them */
+    describeThere: { type: Function, default: names => t('scribe', 'There already: {names}', { names }, undefined, { escape: false, sanitize: false }) },
     /** async (words) => everybody else who matches: [{ key, name, userId, avatar, email, detail }] */
     search: { type: Function, default: findContacts },
     foundLabel: { type: String, default: () => t('scribe', 'Contacts') },
@@ -77,6 +88,8 @@ const props = defineProps({
     voice: { type: String, default: null },
     /** It is the name of the user already */
     isMe: { type: Boolean, default: false },
+    /** Something was applied already, and "Cancel" sounds as if that were lost */
+    cancelLabel: { type: String, default: () => t('scribe', 'Cancel') },
     /** What else can be done if nobody was found, as a sentence */
     nobodyHint: { type: String, default: '' },
 })
@@ -103,7 +116,7 @@ const thereText = computed(() => {
     const meant = props.there.filter(isTypedName)
     const found = meant.length ? meant : props.there.filter(person => person.name.toLowerCase().includes(typed.value.toLowerCase()))
     const names = [...new Set(found.map(person => person.name))].slice(0, MOST_NAMED).join(', ')
-    return names && t('scribe', 'There already: {names}', { names }, undefined, { escape: false, sanitize: false })
+    return names && props.describeThere(names)
 })
 /** Two people may have the same name. In the text only the account tells them apart, so there is only one without. */
 const isNamesake = computed(() => props.there.some(isTypedName) && !props.there.some(person => isTypedName(person) && person.userId === null))
@@ -118,12 +131,14 @@ const groups = computed(() => {
     ].filter(({ people }) => people.length > 0)
 })
 
+/** Only where nothing else stands: the people of this conversation are there at once */
+const isSearching = computed(() => props.onlyListed && query.value !== '' && !isAnswered() && !hasFailed.value && !groups.value.length)
 const nobodyText = computed(() => {
     if (hasFailed.value) return t('scribe', 'The search did not work. Please try again.')
-    if (!query.value || !isAnswered() || groups.value.length) return ''
-    const text = t('scribe', 'Nobody found for “{name}”. Only people and groups in {platform} can be found here, sometimes only by their full name.', { name: query.value, platform: platformName() }, undefined, { escape: false, sanitize: false })
-    return [text, props.nobodyHint].filter(Boolean).join(' ')
+    if (!query.value || !isAnswered() || groups.value.length || thereText.value) return ''
+    return t('scribe', 'Nobody found for “{name}”. Try the whole name or the e-mail address.', { name: query.value }, undefined, { escape: false, sanitize: false })
 })
+const whyNobody = computed(() => [t('scribe', 'Only people and groups in {platform} can be found here, and your administrators may have limited whom you can find.', { platform: platformName() }, undefined, { escape: false, sanitize: false }), props.nobodyHint].filter(Boolean).join(' '))
 
 const searchSoon = () => searchFor(name.value)
 
@@ -206,6 +221,9 @@ onMounted(() => {
     margin: 0;
     padding: 6px 0;
 }
+.person-form__nobody p {
+    margin: 6px 0 0;
+}
 .person-form ul button {
     display: flex;
     align-items: center;
@@ -258,6 +276,46 @@ onMounted(() => {
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 6px;
+    /* On an enlarged page the form scrolls, and somebody looked for "Apply" in vain */
+    position: sticky;
+    inset-block-end: 0;
+    padding-block: 4px;
+    background: var(--color-main-background);
+}
+/*
+ * On an enlarged page the field for the name lay below the edge, under "Apply". So field and list stand beside what was said there.
+ * Only the two forms that show that: the class comes from outside.
+ */
+@media (max-height: 500px) and (min-width: 560px) {
+    .person-form--beside.person-form--beside {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-auto-rows: min-content;
+        column-gap: 16px;
+        width: min(640px, 94vw);
+    }
+    .person-form--beside > * {
+        grid-column: 1;
+    }
+    .person-form--beside > input {
+        grid-area: 1 / 2;
+    }
+    .person-form--beside > .person-form__me {
+        grid-area: 2 / 2;
+        align-self: start;
+    }
+    /* As high as what stands beside it, and never less than two names */
+    .person-form--beside > .person-form__groups {
+        grid-area: 2 / 2 / span 5 / auto;
+        height: 0;
+        min-height: max(100%, 84px);
+    }
+    .person-form--beside > .person-form__me ~ .person-form__groups {
+        margin-block-start: 42px;
+        min-height: max(100% - 42px, 84px);
+    }
+    .person-form--beside > .person-form__actions {
+        grid-area: 8 / 1 / auto / -1;
+    }
 }
 /* Beside the list of people there is too little room for both: "Abbre…", "Überneh…" */
 .person-form__actions > * {

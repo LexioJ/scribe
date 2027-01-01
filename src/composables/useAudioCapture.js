@@ -1,5 +1,6 @@
 import { ref, onUnmounted, computed } from 'vue'
 import { audio, warn, error } from '../utils/logger.js'
+import { limited } from '../utils/limited.js'
 import { keepRunning } from '../utils/keepRunning.js'
 import { microphonePermission } from '../utils/microphoneProblem.js'
 
@@ -20,6 +21,8 @@ const PCM_WORKLET_NAME = 'scribe-pcm-tap-processor'
 const PCM_BATCH_DURATION_S = 0.25
 /** Pieces of the recorder. They come without a timer, also while nobody sees the page. */
 const PIECE_MS = 100
+/** It comes within some milliseconds. If the recorder has failed, it never does. */
+const LAST_PIECE_MS = 500
 /** After so long without a picture of the screen, the pieces tell how loud it is */
 const PICTURE_MS = 50
 /** In a longer gap the page has hung, and the sound went on, or the computer was asleep, and it did not. See count(). */
@@ -185,10 +188,12 @@ async function getDisplayMedia(constraints) {
  * @param {object} options
  * @param {(rms: number|null, peak: number) => void} options.onMicSound told for every picture of the screen how loud the microphone
  *   is, ten times a second while nobody sees the page, null: nobody knows, because the audio context stands still
+ * @param {() => void} options.onShareLost somebody has stopped sharing in the middle of a recording, or closed the tab
  * @param {(isForbidden: boolean) => void} options.onMicLost it was pulled out in the middle of a recording, or taken away in the browser
  * @param {() => void} options.onNoSound see hasNoSound
+ * @param {(piece: Blob) => void} options.onStoredPiece ten times a second a piece of the recording the user wants to have
  */
-export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound = null } = {}) {
+export function useAudioCapture({ onMicSound = null, onMicLost = null, onShareLost = null, onNoSound = null, onStoredPiece = () => {} } = {}) {
     const isRecording = ref(false)
     const isPaused = ref(false)
     const audioLevel = ref(0)
@@ -196,7 +201,6 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
     const screenLevel = ref(0)
     const currentAudioMode = ref('microphone')
     const elapsedSeconds = ref(0)
-    const audioChunks = ref([])
 
     const targetFormat = ref(null)
     /** The audio context has stopped, and what is recorded or recognized comes through it */
@@ -271,6 +275,7 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
             elapsedSeconds.value = 0
             recordedMs = 0
             startTimer()
+            if (onShareLost && ['tab', 'both'].includes(audioMode)) watchShare(screenStream ?? mediaStream)
 
             if (audioContext.state === 'suspended') {
                 await audioContext.resume()
@@ -286,7 +291,7 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
             // Nobody looks at the level of a call
             if (audioMode !== 'stream') followLevel()
 
-            const own = recording = { onSound: onDataCallback, sendsPieces: format === 'whisperlivekit', firstPiece: null }
+            const own = recording = { onSound: onDataCallback, sendsPieces: format === 'whisperlivekit', firstPiece: null, kept: isPureRecording ? [] : null, ended: null }
             if (onDataCallback && !own.sendsPieces) await tapSamples(format)
 
             mediaRecorder = new MediaRecorder(mediaStream, {
@@ -297,8 +302,9 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
                 if (e.data.size > 0) {
                     audioChunksSent++
                     own.firstPiece ??= e.data
-                    if (isPureRecording) {
-                        audioChunks.value.push(e.data)
+                    if (own.kept) {
+                        own.kept.push(e.data)
+                        onStoredPiece(e.data)
                     }
 
                     // WhisperLiveKit passthrough only; PCM providers are fed by pcmTap.
@@ -308,6 +314,8 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
                 if (own === recording) onPiece()
             }
 
+            // Also if the browser ends it, because the microphone has gone
+            own.ended = new Promise((resolve) => { mediaRecorder.onstop = resolve })
             mediaRecorder.start(PIECE_MS)
 
         } catch (err) {
@@ -370,6 +378,19 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
             if (stream === mediaStream) stopTimer()
             onMicLost(is === 'denied' || (was === 'granted' && is === 'prompt'))
         }, { once: true })
+    }
+
+    /** The same for the tab. With both, the microphone goes on. */
+    function watchShare(stream) {
+        const track = stream.getAudioTracks?.()[0]
+        const tell = () => {
+            if (!isRecording.value || ![screenStream, mediaStream].includes(stream)) return
+            if (stream === mediaStream) stopTimer()
+            onShareLost()
+        }
+        // It may have ended while the recording was still getting ready
+        if (track?.readyState === 'ended') tell()
+        else track?.addEventListener?.('ended', tell, { once: true })
     }
 
     /** The sound being captured, null when nothing is recorded */
@@ -689,14 +710,13 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
         }
     }
 
+    /**
+     * Everything ends at once. Only the last piece of the sound comes a moment later, and a last word may end in it.
+     *
+     * @returns {Promise<Blob|null>} the sound, if it was to be kept
+     */
     function stopCapture() {
-        let audioBlob = null
-
-        if (isPureRecording && audioChunks.value.length > 0) {
-            audioBlob = new Blob(audioChunks.value, { type: 'audio/webm;codecs=opus' })
-            audio('Created audio blob', `${(audioBlob.size / 1024 / 1024).toFixed(2)} MB`)
-        }
-
+        const own = recording
         stopTimer()
         cleanup()
         isRecording.value = false
@@ -706,16 +726,27 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
         screenLevel.value = 0
         elapsedSeconds.value = 0
         recordedMs = 0
-        audioChunks.value = []
-        isPureRecording = false
+        return collect(own ?? {})
+    }
 
-        return audioBlob
+    async function collect({ kept = null, ended }) {
+        if (!kept) return null
+        await limited(ended, LAST_PIECE_MS).catch(() => warn('The last piece of the sound did not come'))
+        if (!kept.length) return null
+        const sound = new Blob(kept, { type: 'audio/webm;codecs=opus' })
+        audio('Created audio blob', `${(sound.size / 1024 / 1024).toFixed(2)} MB`)
+        return sound
     }
 
     function cleanup() {
         if (animationId) cancelAnimationFrame(animationId)
         stopTimer()
-        mediaRecorder?.stop()
+        try {
+            mediaRecorder?.stop()
+        } catch (e) {
+            // The microphone has to be let go all the same
+            warn('Failed to stop the recorder', e)
+        }
         mediaStream?.getTracks().forEach(t => t.stop())
 
         microphoneStream?.getTracks().forEach(t => t.stop())
@@ -766,7 +797,6 @@ export function useAudioCapture({ onMicSound = null, onMicLost = null, onNoSound
         analyser = null
         microphoneStream = null
         screenStream = null
-        audioChunks.value = []
         isPureRecording = false
 
         targetFormat.value = null

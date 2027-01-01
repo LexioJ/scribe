@@ -1,5 +1,9 @@
 <template>
-    <ul v-if="others.length" class="others">
+    <ul v-if="others.length || waiting" class="others">
+        <li v-if="waiting">
+            <span class="others__dot" aria-hidden="true" />
+            {{ waitingText(waiting) }}
+        </li>
         <li v-for="entry in others.slice(0, 3)" :key="entry.id">
             <span class="others__dot" aria-hidden="true" />
             {{ writingText(entry) }}
@@ -8,12 +12,14 @@
 </template>
 
 <script setup>
-import { writingText } from '../utils/noteKinds.js'
+import { waitingText, writingText } from '../utils/noteKinds.js'
 
 /** Who else is writing something down right now, so that nobody does the same */
 defineProps({
     /** See createWhoWrites() */
     others: { type: Array, required: true },
+    /** What waits for them, see waitingFor in useLiveNotes() */
+    waiting: { type: Object, default: null },
 })
 </script>
 

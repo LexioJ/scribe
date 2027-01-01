@@ -5,7 +5,7 @@
  * Beside it stands what Talk would have heard on a page without Scribe, where our forms, buttons and dialogs are nothing special.
  */
 export function createDesk({ createTalkKeys, useHotKey, openOwnDialog }) {
-    const LETTERS = { decision: 'd', task: 't', question: 'o', point: 'n' }
+    const LETTERS = { decision: 'd', task: 't', question: 'o', point: 'n', topic: 'p' }
     const isMac = /mac|ipad|iphone|darwin/i.test(navigator.userAgent)
     let mic, now, tab, keys, isAway, held, meta, isRunning, closeOwn
     let log = []
@@ -53,7 +53,7 @@ export function createDesk({ createTalkKeys, useHotKey, openOwnDialog }) {
             document.body.innerHTML = '<textarea id="chat"></textarea><button id="hand">Hand</button><div id="bar"><button id="above">Scribe</button></div><section id="tab" tabindex="0"><button id="kind">Task</button></section>'
             tab = $('#tab')
             presses = []
-            for (const key of [' ', 'm', 't', 'x', 'Meta']) document.body.dispatchEvent(new window.KeyboardEvent('keyup', { key, code: codeOf(key), bubbles: true }))
+            for (const key of [' ', 'm', 't', 'p', 'x', 'Meta']) document.body.dispatchEvent(new window.KeyboardEvent('keyup', { key, code: codeOf(key), bubbles: true }))
             keys = createTalkKeys(tab, $('#bar'))
             isRunning = runs
             keys.listen({ letters: LETTERS, canWrite: () => isRunning, write: () => desk.open() })
@@ -131,7 +131,7 @@ export function createDice(seed) {
 }
 
 const PLACES = ['#chat', '#hand', '#hand', '#above', '#tab', '#tab', '#kind', 'form textarea', '#save', '#ok']
-const FORBIDDEN = /^(form opens|focus (#above|#kind|form textarea|#save)|down t|dialog of Scribe)/
+const FORBIDDEN = /^(form opens|focus (#above|#kind|form textarea|#save)|down [tp]|dialog of Scribe)/
 /**
  * Everything in any order. Then each press of a key is compared with a page without Scribe. Talk has heard the same of it, or
  * nothing at all, and that only if it was ours: pressed in or on something of ours, one of our letters, or typed on after a form.
@@ -144,7 +144,7 @@ export function tryAnyOrder(desk, seed, { length = 40, isTouched = true } = {}) 
     const steps = []
     const any = list => list[dice(list.length)]
     desk.reset({ runs: !isTouched || dice(4) > 0 })
-    const down = () => { const key = any([' ', ' ', ' ', ' ', ' ', ' ', 'm', 'm', 'm', 't', 't', 'x', 'Meta']); return [`down ${key}`, () => desk.down(key)] }
+    const down = () => { const key = any([' ', ' ', ' ', ' ', ' ', ' ', 'm', 'm', 'm', 't', 't', 'p', 'x', 'Meta']); return [`down ${key}`, () => desk.down(key)] }
     const up = () => { const key = any([...desk.held, ' ']); return [`up ${key}`, () => desk.up(key)] }
     const acts = [
         down, down, up, up,
@@ -179,7 +179,7 @@ export function tryAnyOrder(desk, seed, { length = 40, isTouched = true } = {}) 
             count.ours++
             continue
         }
-        const wasTyping = steps.some(step => /form opens|form textarea|down t|#save/.test(step))
+        const wasTyping = steps.some(step => /form opens|form textarea|down [tp]|#save/.test(step))
         if (real === '' && (press.isOurs || wasTyping)) {
             count.ours++
             continue

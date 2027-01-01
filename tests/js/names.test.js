@@ -149,8 +149,9 @@ describe('people in a finished transcript', () => {
             const editor = mixed()
             cursorAt(editor, 'schickst')
             expect(cutsOf(editor)).toEqual([
-                { rest: 'Miriam, schickst du bitte die Adresse?', isAtCursor: false },
-                { rest: 'schickst du bitte die Adresse?', isAtCursor: true },
+                { rest: 'Miriam, schickst du bitte die Adresse?', isAtCursor: false, from: expect.any(Number) },
+                // The same time as in the heading below, so that "Listen" plays what gets the name
+                { rest: 'schickst du bitte die Adresse?', isAtCursor: true, from: 114 },
             ])
             split(editor, 'schickst du bitte die Adresse?', 'Jonas Wolf')
             expect(lines(editor).slice(1, 4)).toEqual(['Das sollte reichen. Miriam,', 'Jonas Wolf (00:01:54 - 00:02:10)', 'schickst du bitte die Adresse?'])
@@ -159,7 +160,7 @@ describe('people in a finished transcript', () => {
         it('nobody has to hit the first letter: in the middle of a word the whole sentence counts', () => {
             const editor = mixed()
             cursorAt(editor, 'schickst', 3)
-            expect(cutsOf(editor)).toEqual([{ rest: 'Miriam, schickst du bitte die Adresse?', isAtCursor: true }])
+            expect(cutsOf(editor)).toMatchObject([{ rest: 'Miriam, schickst du bitte die Adresse?', isAtCursor: true }])
             // … but at the beginning of the section only the word is left
             cursorAt(editor, 'Das sollte', 6)
             expect(atCursor(editor)).toEqual(['sollte reichen. Miriam, schickst du bitte die Adresse?'])
@@ -226,6 +227,31 @@ describe('people in a finished transcript', () => {
         const editor = transcript(['@Anna', 0, 10, 'Eins.'], ['Anna', 20, 30, 'Zwei.'], ['@Ben', 40, 50, 'Drei.'])
         linkAccounts(editor, [{ name: 'Anna', userId: 'a.huber@example.org' }])
         expect(listSections(editor).map(({ userId }) => userId)).toEqual(['a.huber@example.org', null, null])
+    })
+
+    describe('two accounts with the very same name', () => {
+        const EVAS = [{ name: 'Eva', userId: 'eva' }, { name: 'Eva', userId: 'eva2' }]
+        const talkOfTwo = () => transcript(['@Eva', 0, 10, 'Eins.'], ['Eva', 11, 20, 'Zwei.'], ['@Eva', 21, 30, 'Drei.'], ['@Ben', 31, 40, 'Vier.'])
+        const ids = (editor) => listSections(editor).map(({ userId }) => userId)
+        it('get their own one, whoever has said it', () => {
+            const editor = talkOfTwo()
+            linkAccounts(editor, [...EVAS, { name: 'Ben', userId: 'ben' }], ({ start }) => start === 21 ? 'eva2' : 'eva')
+            expect(ids(editor)).toEqual(['eva', null, 'eva2', 'ben'])
+            // From now on they are two people, also for a name given everywhere
+            assignPerson(editor, 'user:eva2', { name: 'Clara', userId: null })
+            expect(listSections(editor).map(({ name }) => name)).toEqual(['Eva', 'Eva', 'Clara', 'Ben'])
+        })
+        it('get none if nobody knows whose it is, or if it is somebody else', () => {
+            const editor = talkOfTwo()
+            linkAccounts(editor, EVAS, ({ start }) => start === 21 ? 'ben' : null)
+            linkAccounts(editor, EVAS)
+            expect(ids(editor)).toEqual([null, null, null, null])
+        })
+        it('nobody is asked about anybody else', () => {
+            const editor = talkOfTwo()
+            linkAccounts(editor, [EVAS[0], EVAS[0], { name: 'Ben', userId: 'ben' }], () => { throw new Error('asked') })
+            expect(ids(editor)).toEqual(['eva', null, 'eva', 'ben'])
+        })
     })
 
     it('does nothing for unknown people', () => {

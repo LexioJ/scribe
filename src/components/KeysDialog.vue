@@ -14,7 +14,7 @@
                 </NcHotkey>
             </NcHotkeyList>
             <!-- Without this, the keys seem to be broken after a click into the text -->
-            <p class="keys__more">{{ t('scribe', 'The keys rest while you are writing. If you have clicked into the text, press Esc first.') }}</p>
+            <p class="keys__more">{{ works.sound ? t('scribe', 'The other keys rest while you are writing. If you have clicked into the text, press Esc first.') : t('scribe', 'The keys rest while you are writing. If you have clicked into the text, press Esc first.') }}</p>
             <p v-if="isInTalk" class="keys__more">{{ t('scribe', 'These letters work while this tab is open. The keys of Talk go on working, for example M for the microphone.') }}</p>
             <!-- After an entry was changed, the focus is on its button -->
             <p v-if="works.pause" class="keys__more">{{ t('scribe', 'If a button is selected, the space bar presses it instead.') }}</p>
@@ -28,6 +28,8 @@ import { translate as t } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
 import { NcDialog, NcHotkey, NcHotkeyList, NcKbd } from '@nextcloud/vue'
 import { KINDS, kindName } from '../utils/noteKinds.js'
+import { BACK_S } from '../composables/usePlayback.js'
+import { isMac, soundKeyNames } from '../utils/soundKeys.js'
 import { platformName } from '../utils/platform.js'
 import { useOwnDialog } from '../utils/ownDialogs.js'
 
@@ -41,19 +43,21 @@ const props = defineProps({
     isInTalk: { type: Boolean, default: false },
     /** See kindLetters() */
     letters: { type: Object, required: true },
-    /** { pause: 'pause' | 'resume' | null, people: how many can be chosen, add, remove, write, lookBack } */
+    /** { pause: 'pause' | 'resume' | null, people: how many can be chosen, add, remove, write, topic, lookBack, sound, who: people with an account stand in the text } */
     works: { type: Object, required: true },
 })
 defineEmits(['close'])
 
 const groups = computed(() => {
-    const { pause, people, add, remove, write, lookBack } = props.works
+    const { pause, people, add, remove, write, topic, lookBack, sound, who } = props.works
+    const { play, back } = soundKeyNames()
     const row = (isThere, label, ...keys) => isThere ? [{ label, keys }] : []
     return [
         {
             label: t('scribe', 'Write something down'),
             rows: write ? [
                 ...KINDS.filter(kind => props.letters[kind]).map(kind => ({ label: kindName(kind), keys: [props.letters[kind].toUpperCase()] })),
+                ...row(topic && props.letters.topic, t('scribe', 'New topic'), props.letters.topic?.toUpperCase()),
                 { label: t('scribe', 'Go on to the person and the date of a task'), keys: ['Tab'] },
                 { label: t('scribe', 'Save the entry'), keys: ['Enter'] },
                 { label: t('scribe', 'Close the form without saving'), keys: ['Esc'] },
@@ -68,6 +72,10 @@ const groups = computed(() => {
             ],
         },
         {
+            label: t('scribe', 'In the text'),
+            rows: row(who, t('scribe', 'Who is that? With the cursor beside a name'), isMac() ? '⌥' : 'Alt', 'Enter'),
+        },
+        {
             label: t('scribe', 'Read along'),
             rows: [
                 ...row(lookBack, t('scribe', 'One passage back'), '←'),
@@ -77,6 +85,13 @@ const groups = computed(() => {
         {
             label: t('scribe', 'Recording'),
             rows: pause ? row(true, pause === 'pause' ? t('scribe', 'Pause') : t('scribe', 'Continue'), t('scribe', 'Space bar')) : [],
+        },
+        {
+            label: t('scribe', 'Audio recording, also while you write'),
+            rows: [
+                ...row(sound, t('scribe', 'Play and stop'), ...play),
+                ...row(sound, t('scribe', 'Back {seconds} seconds', { seconds: BACK_S }), ...back),
+            ],
         },
         { label: t('scribe', 'Help'), rows: row(!props.isInTalk, t('scribe', 'Show the keyboard shortcuts'), '?') },
     ].filter(({ rows }) => rows.length)

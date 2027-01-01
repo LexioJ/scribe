@@ -96,3 +96,26 @@ describe('collecting sentences', () => {
         expect(pieces).toEqual(['Der Rest'])
     })
 })
+
+describe('where a topic begins', () => {
+    /** [text, start] of words that take 0.3 s each */
+    const at = (...parts) => parts.flatMap(([text, start]) => text.split(' ').map((word, i) => ({ text: word, start: start + i * 0.3, end: start + (i + 1) * 0.3 })))
+    const cut = (words, topics, who = () => 'anna') => assignWords(words, who, topics).map(({ text, start }) => [text, Number(start.toFixed(1))])
+
+    it('without full stops, what one person says is divided at the next pause', () => {
+        const words = at(['dafür fehlt uns noch die Zustimmung', 10], ['das nächste Treffen ist im Jänner', 15])
+        expect(cut(words, [11])).toEqual([['dafür fehlt uns noch die Zustimmung', 10], ['das nächste Treffen ist im Jänner', 15]])
+        expect(cut(words, [])).toEqual([['dafür fehlt uns noch die Zustimmung das nächste Treffen ist im Jänner', 10]])
+        // That one began later, or so long before that the pause has nothing to do with it
+        expect(cut(words, [16])).toHaveLength(1)
+        expect(cut(words, [2])).toHaveLength(1)
+    })
+
+    it('without a pause it stays as it is: nobody cuts a sentence in the middle', () => {
+        expect(cut(at(['das war es und jetzt reden wir über das Fest', 10]), [11])).toHaveLength(1)
+    })
+
+    it('with full stops the sentence that has begun before stands above it', () => {
+        expect(cut(at(['Das war es. Gut. Zum Fest.', 10]), [10.2])).toEqual([['Das war es.', 10], ['Gut. Zum Fest.', 10.9]])
+    })
+})

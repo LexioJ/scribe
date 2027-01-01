@@ -17,7 +17,7 @@ namespace OCA\Scribe\Db {
     }
 }
 namespace OCA\Scribe\Service {
-    class ReworkService { public function start(\OCA\Scribe\Db\Recording $recording, object $file, int $chunks, array $details): bool { $recording->details = $details; return true; } }
+    class ReworkService { public function start(\OCA\Scribe\Db\Recording $recording, object $file, int $chunks, array $details): bool { $recording->details = $details; return true; } public bool $isSentAnyway = false; public function hasLiveText(): bool { return true; } public function isSentAnyway(): bool { return $this->isSentAnyway; } }
 }
 namespace {
     require __DIR__ . '/stubs/nextcloud.php';
@@ -52,6 +52,9 @@ namespace {
     check('… not if it does not fit what has arrived: text would be lost', null, $duration(11, 60.0));
     check('… a page from before an update does not say it', null, $duration(11, null));
     check('… nobody knows it of a file from elsewhere', null, $duration(4, 104.5, 'Sitzung.mp3'));
+    check('a voice was heard, as far as anybody knows', false, $controller->status(7)->data['hasNoVoice']);
+    $mapper->recording->details['hasNoVoice'] = true;
+    check('nobody could be heard: the page gets to know it', true, $controller->status(7)->data['hasNoVoice']);
     echo $failed ? "\n$failed failed\n" : "\nall good\n";
     exit($failed ? 1 : 0);
 }

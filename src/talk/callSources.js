@@ -1,12 +1,13 @@
 import { loadState } from '@nextcloud/initial-state'
+import { isBetterReady } from '../utils/betterChoice.js'
 import { callEngines, Provider } from '../utils/engineChoice.js'
 import { needsPack, wasInVain } from '../utils/languagePack.js'
 import { findModel } from '../utils/modelCache.js'
-import { checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
+import { checkWebSpeechAvailability, hearsTracks, mapToBcp47 } from '../utils/webSpeech.js'
 
-/** Chrome can recognize any sound; other browsers only listen to the microphone */
+/** Never one that would open the microphone instead */
 async function canBrowserListen(language, chosen, isModelReady) {
-    if (!('userAgentData' in navigator)) return false
+    if (!('userAgentData' in navigator) || !hearsTracks()) return false
     const status = await checkWebSpeechAvailability(mapToBcp47(language))
     if (status === 'available') return true
     if (!needsPack(status)) return false
@@ -40,6 +41,7 @@ export async function findSources(language, { transcriptionMode, wsUrl, provider
     const model = await findModel()
     return callEngines({
         hasModel: model !== 'missing',
+        hasBetter: await isBetterReady(language),
         transcriptionMode,
         hasCaptions: hasCaptions(),
         hasServer: !isEncrypted() && Boolean(wsUrl),

@@ -8,6 +8,8 @@ use OCP\IDBConnection;
 
 /** @extends QBMapper<CallDocument> */
 class CallDocumentMapper extends QBMapper {
+    use FindsGoneFiles;
+
     public function __construct(IDBConnection $db) {
         parent::__construct($db, 'scribe_call_documents', CallDocument::class);
     }
@@ -69,18 +71,15 @@ class CallDocumentMapper extends QBMapper {
     }
 
     /**
-     * Forget those of these files that do not exist any more. Nextcloud also reports a
-     * file as removed when it only moves to another storage, where it keeps its ID.
+     * Forget those of these files that do not exist any more, see findGone()
      *
      * @param list<int> $fileIds
      */
     public function deleteGone(array $fileIds): void {
         foreach (array_chunk($fileIds, 1000) as $chunk) {
-            // This is asked for every file somebody deletes, and nearly none of them is ours
-            $ours = $this->findIds($this->getTableName(), 'file_id', $chunk);
-            $gone = $ours === [] ? [] : array_diff($ours, $this->findIds('filecache', 'fileid', $ours));
+            $gone = $this->findGone('file_id', $chunk);
             if ($gone !== []) {
-                $this->deleteWhere('file_id', array_values($gone));
+                $this->deleteWhere('file_id', $gone);
             }
         }
     }
@@ -91,22 +90,6 @@ class CallDocumentMapper extends QBMapper {
 
     public function deleteByUser(string $userId): void {
         $this->deleteWhere('user_id', [$userId]);
-    }
-
-    /**
-     * @param list<int> $ids
-     * @return list<int>
-     */
-    private function findIds(string $table, string $column, array $ids): array {
-        $query = $this->db->getQueryBuilder();
-        $query->select($column)
-            ->from($table)
-            ->where($query->expr()->in($column, $query->createNamedParameter($ids, IQueryBuilder::PARAM_INT_ARRAY)))
-            ->runAcrossAllShards();
-        $result = $query->executeQuery();
-        $found = array_map(intval(...), array_column($result->fetchAll(), $column));
-        $result->closeCursor();
-        return $found;
     }
 
     /** @param list<int>|list<string> $values */

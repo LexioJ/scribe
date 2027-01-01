@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 
+vi.mock('../../src/utils/session.js', async original => ({ ...await original(), makeSure: async () => {} }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path, generateOcsUrl: path => path }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'anna' }), getRequestToken: () => 'x' }))
-vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn() }))
+vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 const people = vi.hoisted(() => [{ actorType: 'users', actorId: 'ben', displayName: 'Ben Wolf' }])
 const slow = vi.hoisted(() => ({ names: 0 }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: async () => {
@@ -21,6 +22,7 @@ vi.mock('@nextcloud/vue', async () => {
     return { NcAvatar: element('i'), NcButton: element('button'), NcLoadingIcon: element('progress'), NcNoteCard: element('div'), NcPopover: { props: ['shown'], emits: ['update:shown'], render() { return h('div', [h('div', { onClick: () => this.$emit('update:shown', !this.shown) }, this.$slots.trigger()), this.shown ? this.$slots.default() : null]) } } }
 })
 
+import { callLook } from '../../src/talk/callLook.js'
 import KeptNotes from '../../src/components/KeptNotes.vue'
 import { findKeptNotes, saveNotes } from '../../src/talk/keptNotes.js'
 import { addNote, readNotes } from '../../src/utils/notesDocument.js'
@@ -63,7 +65,8 @@ beforeEach(() => {
     server.read = () => isStorageFull ? '' : documentNow.getText()
     spoken = ''
     send = vi.fn(async () => ({ ok: true }))
-    vi.stubGlobal('fetch', send)
+    // Before a message is sent again, Scribe looks whether it stands in the chat already
+    vi.stubGlobal('fetch', (address, options = {}) => options.method === 'GET' ? Promise.resolve({ ok: true, status: 200, json: async () => ({ ocs: { data: [] } }) }) : send(address, options))
     window.OCA = {
         Text: {
             createEditor: async ({ el, onLoaded }) => {
@@ -170,7 +173,7 @@ it('can be corrected and removed, and then go into the chat like that', async ()
     root.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
     await pass(1000)
     inDocument = readNotes(documentNow)
-    expect(inDocument).toContainEqual({ ...NOTE, text: 'drei Angebote einholen' })
+    expect(inDocument).toContainEqual({ ...NOTE, text: 'drei Angebote einholen', userId: 'ben' })
     expect(lines()).toEqual(['Start im März', 'Ben Wolf: drei Angebote einholen', 'Wer schult?'])
     press('Change: Wer schult?')
     await pass(0)
@@ -329,4 +332,55 @@ it('are nothing to talk about if somebody has deleted them', async () => {
     await nextTick()
     expect(send).not.toHaveBeenCalled()
     expect(text()).toBe('OverviewAll entries were removed.Is something missing?DecisionTaskOpen questionNote')
+})
+
+describe('the AI looks through an earlier transcript', () => {
+    const SAID = 'Der Umzug ist also im Mai, das machen wir so, und das Budget beträgt 45.000 Euro. '.repeat(3).trim()
+    const FOUND = '### 1 Decisions\nDer Umzug ist im Mai [00:10:00]\n### 3 Key points\nDas Budget beträgt 45.000 Euro [00:10:00]'
+    const all = () => [...root.querySelectorAll('section.look')].map(own => own.textContent.replace(/\s+/g, ' ').trim())
+    const openTwo = () => {
+        app.unmount()
+        root = document.createElement('div')
+        posting = []
+        app = createApp({ render: () => [7, 8].map(id => h('div', { id: `t${id}` }, h(KeptNotes, { token: 'abc', hasAi: true, transcript: { id, title: `Runde ${id}`, started: 1, documents: [] }, kept: findKeptNotes(id, true), onBusy: work => posting.push(work) }))) })
+        app.mount(root)
+    }
+    const pressIn = (id, label) => [...root.querySelectorAll(`#t${id} button`)].find(b => b.textContent.trim() === label).click()
+    afterEach(() => { callLook().cancel(7); callLook().cancel(8) })
+    it('only this one gets the answers, also after the page was left meanwhile, and nothing is sent before', async () => {
+        const waiting = []
+        ai.run = vi.fn(prompt => new Promise(resolve => waiting.push([prompt, resolve])))
+        spoken = SAID
+        saveNotes(8, { sharedId: null, notes: [], suggestions: [], sent: [], handled: [] })
+        openTwo()
+        await pass(2000)
+        expect([ai.run.mock.calls.length, all().length]).toEqual([0, 2])
+        pressIn(7, 'Look through the text')
+        expect(posting).toHaveLength(1)
+        await pass(2000)
+        expect(ai.run.mock.calls.length).toBeGreaterThan(0)
+        app.unmount()
+        for (const [, resolve] of waiting.splice(0)) resolve(FOUND)
+        await pass(3000)
+        for (const [, resolve] of waiting.splice(0)) resolve('')
+        await pass(3000)
+        expect([callLook().find(7).state, callLook().find(8)]).toEqual(['ready', null])
+        openTwo()
+        await pass(3000)
+        expect(callLook().find(7).state).toBe('done')
+        expect([findKeptNotes(7, true).suggestions.length > 0, findKeptNotes(8, true).suggestions]).toEqual([true, []])
+        expect(root.querySelector('#t8 .suggestions__item, #t8 .suggestions li')).toBe(null)
+    })
+    it('loaded anew while it reads: it goes on only when somebody presses, and only with the rest', async () => {
+        ai.run = vi.fn(async () => '')
+        spoken = SAID
+        sessionStorage.setItem('scribe-notes-look-8', JSON.stringify({ state: 'reading', title: 'Runde 8', done: 1, total: 3, missing: 0, answers: { '1 2': '' }, userId: 'anna', openedAt: Date.now() }))
+        saveNotes(8, { sharedId: null, notes: [], suggestions: [], sent: [], handled: [] })
+        openTwo()
+        await pass(20_000)
+        expect([ai.run.mock.calls.length, all()[1]]).toEqual([0, expect.stringContaining('The reading was interrupted')])
+        pressIn(8, 'Go on reading')
+        await pass(5000)
+        expect([ai.run.mock.calls.length > 0, callLook().find(8).state, callLook().find(7)]).toEqual([true, 'done', null])
+    })
 })

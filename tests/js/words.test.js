@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive } from 'vue'
+import { createApp, h, nextTick, reactive, ref } from 'vue'
 import { showUndo } from '@nextcloud/dialogs'
 
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn(), showUndo: vi.fn() }))
@@ -26,7 +26,7 @@ import WordList from '../../src/components/WordList.vue'
 import CorrectionDialog from '../../src/components/CorrectionDialog.vue'
 import { appendSection, countWord, replaceWord, selectedWord } from '../../src/utils/transcriptDocument.js'
 import { createFakeTiptap } from './fakeTiptap.js'
-import { createCorrection, wordAt, isTerm } from '../../src/utils/words.js'
+import { createCorrection, wordAt } from '../../src/utils/words.js'
 import { cases, words } from '../words.json'
 
 describe('createCorrection', () => {
@@ -339,7 +339,28 @@ describe('correcting a word in a transcript', () => {
         input.dispatchEvent(new Event('input'))
         await nextTick()
         page.querySelector('form').dispatchEvent(new Event('submit'))
-        expect(correct).toHaveBeenCalledWith({ wrong: 'Czepanski', right: 'Szczepanski', count: 3, remembers: true, goesOn: false })
+        expect(correct).toHaveBeenCalledWith({ wrong: 'Czepanski', right: 'Szczepanski', count: 3, remembers: false, goesOn: false })
+    })
+
+    it('"Listen" plays the place of the word, as soon as it is certain which one', async () => {
+        const page = document.createElement('div')
+        const playback = { hasTimes: ref(true), hasNone: ref(false), position: ref(0), playPart: vi.fn(), isPart: () => false, stopPart: vi.fn() }
+        const app = createApp(CorrectionDialog, { selected: '', countWord: () => 1, findPlace: word => word === 'fünfzehn' ? { from: 40, to: 46 } : null })
+        app.provide('scribePlayback', playback)
+        app.mount(page)
+        await nextTick()
+        const listen = () => [...page.querySelectorAll('button')].find(b => b.textContent.includes('Listen'))
+        expect([listen(), Boolean(page.querySelector('.correction__hear'))]).toEqual([undefined, true])
+        // Behind both fields: it appears while somebody types in the first one, and Tab led to it
+        expect(page.querySelectorAll('input')[1].compareDocumentPosition(page.querySelector('.correction__hear')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        const input = page.querySelector('input')
+        input.value = 'fünfzehn '
+        input.dispatchEvent(new Event('input'))
+        await nextTick()
+        listen().click()
+        expect(playback.playPart.mock.calls.map(([{ from, to }]) => [from, to])).toEqual([[40, 46]])
+        app.unmount()
+        expect(playback.stopPart).toHaveBeenCalled()
     })
 
     describe('several words in one go', () => {
@@ -347,6 +368,7 @@ describe('correcting a word in a transcript', () => {
         const flat = element => element.textContent.replace(/\s+/g, ' ').trim()
         const button = label => [...page.querySelectorAll('button')].find(b => flat(b) === label)
         const fill = async (index, value) => { const input = page.querySelectorAll('input')[index]; input.value = value; input.dispatchEvent(new Event('input')); await nextTick() }
+        const isOn = () => page.querySelector('[data-on]').dataset.on === 'true'
         const open = async () => {
             page = document.createElement('div')
             app = createApp(CorrectionDialog, { selected: '', countWord: (wrong, right) => wrong && wrong !== right ? 2 : 0, onCorrect: correct })
@@ -355,19 +377,20 @@ describe('correcting a word in a transcript', () => {
         }
         beforeEach(() => {
             correct = vi.fn()
-            const stored = new Map()
-            vi.stubGlobal('localStorage', { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) })
             return open()
         })
-        afterEach(() => vi.unstubAllGlobals())
 
         it('the dialog stays, says what has happened, and waits for the next word', async () => {
             await fill(0, 'Kaja')
             await fill(1, 'Kaya')
+            page.querySelector('[data-on]').click()
+            await nextTick()
             button('Replace and go on').click()
             await nextTick()
             expect(correct).toHaveBeenCalledExactlyOnceWith({ wrong: 'Kaja', right: 'Kaya', count: 2, remembers: true, goesOn: true })
             expect(flat(page.querySelector('[role=status]'))).toBe('“Kaja” replaced with “Kaya”. Places: 2. Scribe remembers it for new recordings.')
+            // The next word is another one
+            expect(isOn()).toBe(false)
             expect([...page.querySelectorAll('input')].map(({ value }) => value)).toEqual(['', ''])
         })
 
@@ -381,73 +404,19 @@ describe('correcting a word in a transcript', () => {
             await nextTick()
             expect(correct.mock.lastCall[0]).toMatchObject({ wrong, remembers: false })
             expect(flat(page.querySelector('[role=status]'))).toBe('“Aber den Outsuch sind 5000 Euro …” replaced with “Für den Umzug sind 5000 Euro …”. Places: 2')
-            // The next word is remembered again
-            await fill(0, 'Kaja')
-            await fill(1, 'Kaya')
-            expect(page.querySelector('[data-on]').dataset.on).toBe('true')
         })
 
-        it('nothing is chosen before anybody knows what it is about: somebody who only hears the page believed that it counts for every word', async () => {
-            const isOn = () => page.querySelector('[data-on]').dataset.on === 'true'
-            expect(isOn()).toBe(false)
-            await fill(0, 'Kaja')
-            expect(isOn()).toBe(false)
-            await fill(1, 'Kaya')
-            expect(isOn()).toBe(true)
-            // It says so, and why: a box that changes by itself was a riddle in three rounds of tests
-            const status = () => flat(page.querySelector('[role=status]'))
-            expect(status()).toBe('This looks like a name or a term, so Scribe remembers it for new recordings.')
-            page.querySelector('[data-on]').click()
-            await nextTick()
-            expect([isOn(), status()]).toEqual([false, ''])
-            // Whoever has decided knows
-            page.querySelector('[data-on]').click()
-            await nextTick()
-            expect([isOn(), status()]).toEqual([true, ''])
-        })
-
-        it('only names and terms are remembered without being asked: otherwise every “sehen” would become “ziehen” from now on', async () => {
-            const isOn = () => page.querySelector('[data-on]').dataset.on === 'true'
-            const pair = async (wrong, right) => { await fill(0, wrong); await fill(1, right); return isOn() }
-            expect(await pair('Lehrseinfirma', 'Leasingfirma')).toBe(true)
-            expect(await pair('Kaja', 'Kaya')).toBe(true)
-            expect(await pair('RM-verstellbare', 'höhenverstellbare')).toBe(true) // no word at all
-            expect(await pair('sehen', 'ziehen')).toBe(false)
-            expect(await pair('Ich bin der Telefonat', 'Ich bin am Telefon')).toBe(false)
-            // Another form of the same word is right in other places
-            expect(await pair('Kollegen', 'Kolleginnen')).toBe(false)
-            // Whoever wants it can have it, and sees what that means
+        it.each([['Kutsche', 'Rutsche'], ['Kaja', 'Kaya'], ['Lehrseinfirma', 'Leasingfirma'], ['B 12', 'B12'], ['sehen', 'ziehen']])('nothing is remembered without being asked, and it says what that would do: %s → %s', async (wrong, right) => {
+            await fill(0, wrong)
+            await fill(1, right)
+            expect([isOn(), flat(page.querySelector('[role=status]'))]).toEqual([false, ''])
+            expect(page.querySelector('[data-on]').getAttribute('description')).toContain(`In new recordings, “${wrong}” then always becomes “${right}”, also where “${wrong}” is right.`)
             page.querySelector('[data-on]').click()
             await nextTick()
             expect(isOn()).toBe(true)
-            expect(page.querySelector('[data-on]').getAttribute('description')).toContain('In new recordings, “Kollegen” then always becomes “Kolleginnen”.')
             button('Replace and go on').click()
             await nextTick()
-            expect(correct.mock.lastCall[0]).toMatchObject({ wrong: 'Kollegen', remembers: true })
-            expect(await pair('sehen', 'ziehen')).toBe(false)
-        })
-
-        it('nobody has to say every time that a word is not meant for the future', async () => {
-            const enter = async () => { await fill(0, 'Kaja'); await fill(1, 'Kaya') }
-            await enter()
-            expect(page.querySelector('[data-on]').dataset.on).toBe('true')
-            page.querySelector('[data-on]').click()
-            await nextTick()
-            app.unmount()
-            await open()
-            await enter()
-            expect(page.querySelector('[data-on]').dataset.on).toBe('false')
+            expect(correct.mock.lastCall[0]).toMatchObject({ wrong, remembers: true })
         })
     })
-})
-
-describe('what is remembered without being asked', () => {
-    it.each([
-        ['15:15', '14:15'], ['15.15', '14.15'], ['15 Uhr', '14 Uhr'], ['15', '14'], ['1.800', '1.600'], ['1.800 Euro', '1.600 Euro'], ['$240', '$420'], ['165 €', '178 €'],
-        ['21. März', '12. März'], ['März', 'April'], ['Dienstag', 'Mittwoch'], ['21.03.2027', '12.03.2027'], ['March 21', 'March 12'], ['21st', '12th'], ['2 PM', '3 PM'], ['2:45 p.m.', '12:45'],
-        ['30 %', '13 %'], ['Vierzehn', 'Vierzig'], ['Fünfzehnten März', '15. März'], ['Viertel', 'Halb'], ['Raum 204', 'Raum 402'], ['Gate 3', 'Gate 13'], ['B12', 'B21'],
-    ])('no number: %s → %s', (wrong, right) => { expect(isTerm(wrong, right)).toBe(false) })
-
-    it.each([['B 12', 'B12'], ['Be 12', 'B12'], ['Fenster 11', 'Windows 11'], ['Nahne', 'Jana'], ['Maier', 'Mayr'], ['Kaja', 'Kaya']])(
-        'but a name or a term, also with a digit: %s → %s', (wrong, right) => { expect(isTerm(wrong, right)).toBe(true) })
 })

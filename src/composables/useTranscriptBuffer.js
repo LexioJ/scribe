@@ -1,6 +1,6 @@
 import { ref, shallowRef, computed, onBeforeUnmount } from 'vue'
 import { buffer, debug, warn, error } from '../utils/logger.js'
-import { dropWrittenStart, joinPieces } from '../utils/sections.js'
+import { dropWrittenStart, endsSentence, joinPieces } from '../utils/sections.js'
 import { validateTranscriptText, sanitizeSpeakerId } from '../utils/validation.js'
 
 export function useTranscriptBuffer() {
@@ -44,6 +44,9 @@ export function useTranscriptBuffer() {
     // strip it from incoming text instead of duplicating (or dropping) it.
     let committedPrefix = ''
 
+    /** Chrome only sets the full stop together with the next words. After a pause, those before are written without it already. */
+    const hasEnded = ref(false)
+
     /**
      * Remove the already-committed start of the utterance from incoming
      * recognition text. Text of a different utterance passes unchanged and
@@ -55,6 +58,7 @@ export function useTranscriptBuffer() {
         if (!committedPrefix || !text.trim()) return text
         const added = dropWrittenStart(committedPrefix, text)
         if (added === null) committedPrefix = ''
+        else hasEnded.value = endsSentence(text.trim().split(/\s+/).slice(0, -added.split(/\s+/).filter(Boolean).length || undefined).at(-1) ?? '')
         return added ?? text
     }
 
@@ -114,8 +118,9 @@ export function useTranscriptBuffer() {
         // Strip the part of this final that was already committed via an
         // absorbed interim (utterance continued across a finalization)
         const strippedFinal = stripCommittedPrefix(checked.text)
-        // A final result ends the utterance; the next one starts from scratch
-        committedPrefix = ''
+        // A final result ends the utterance; the next one starts from scratch. Unless it ends before what is written already:
+        // with full stops Chrome only finishes whole sentences, and the next utterance begins with the rest.
+        committedPrefix = committedPrefix && checked.isSentence ? dropWrittenStart(checked.text, committedPrefix) ?? '' : ''
         if (!strippedFinal) {
             buffer('Dropped final', 'Content already committed via absorbed interim')
             return
@@ -138,7 +143,9 @@ export function useTranscriptBuffer() {
             speaker: checked.speaker,
             text: joinPieces([existingText, strippedFinal]),
             startTime: segmentStartTime,     // ← Our timer
-            endTime: newEndTime              // ← Monotonically increasing
+            endTime: newEndTime,             // ← Monotonically increasing
+            // Not every recognizer writes full stops: then only these tell where a sentence may end, see topicSteps.js
+            pieces: [...activeSegment.value.pieces ?? [], strippedFinal]
         }
 
         // A final result supersedes whatever provisional text was showing
@@ -221,8 +228,9 @@ export function useTranscriptBuffer() {
             return
         }
 
+        hasEnded.value = false
         if (interimText.value) {
-            activeSegment.value = { ...activeSegment.value, text: combinedText }
+            activeSegment.value = { ...activeSegment.value, text: combinedText, pieces: [...activeSegment.value.pieces ?? [], interimText.value] }
             // Cumulative: interims cover the WHOLE utterance, so after a second
             // absorption the committed prefix spans both absorbed parts
             committedPrefix = `${committedPrefix} ${interimText.value}`.trim()
@@ -243,7 +251,8 @@ export function useTranscriptBuffer() {
                 speaker: activeSegment.value.speaker,
                 text: activeSegment.value.text,
                 startTime: activeSegment.value.startTime,
-                endTime: activeSegment.value.endTime
+                endTime: activeSegment.value.endTime,
+                ...(activeSegment.value.pieces?.length > 1 && { pieces: activeSegment.value.pieces })
             }
 
             buffer('Finalized segment', `${segment.speaker} (${segment.startTime}s-${segment.endTime}s, ${segment.text.length} chars)`)
@@ -284,6 +293,23 @@ export function useTranscriptBuffer() {
             clearTimeout(stabilizationTimer.value)
             finalizeActiveSegment()
         }
+    }
+
+    /**
+     * End the active segment with the sentence of its nth word. What follows is the beginning of the next one.
+     *
+     * @param {number} startSeconds of what follows
+     */
+    function finalizeSentence(count, startSeconds) {
+        const { speaker, text, endTime } = activeSegment.value
+        const words = text.split(/\s+/)
+        const last = words.findIndex((word, i) => i >= count - 1 && endsSentence(word))
+        const rest = last < 0 ? '' : words.slice(last + 1).join(' ')
+        if (rest) activeSegment.value = { ...activeSegment.value, text: words.slice(0, last + 1).join(' '), endTime: Math.max(activeSegment.value.startTime, Math.min(endTime, startSeconds)) }
+        finalizeBuffer()
+        if (!rest) return
+        activeSegment.value = { speaker, text: rest, startTime: startSeconds, endTime: Math.max(endTime, startSeconds) }
+        stabilizationTimer.value = setTimeout(finalizeActiveSegment, STABILIZATION_MS)
     }
 
     /**
@@ -349,6 +375,7 @@ export function useTranscriptBuffer() {
     const liveCaptionBuffer = computed(() => ({
         speaker: activeSegment.value.speaker,
         text: [activeSegment.value.text, interimText.value].filter(Boolean).join(' '),
+        isNewSentence: hasEnded.value,
         lastFinalizedText: '', // Not tracked in simplified architecture
         segments: activeSegment.value.text ? [{
             speaker: activeSegment.value.speaker,
@@ -386,6 +413,7 @@ export function useTranscriptBuffer() {
         updateInterim,
         interimText,
         finalizeBuffer,
+        finalizeSentence,
         clearBuffer,
         clearAll,
         startNewSegment,

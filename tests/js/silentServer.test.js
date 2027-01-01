@@ -4,7 +4,7 @@ const env = vi.hoisted(() => ({ state: {} }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => env.state }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
-vi.mock('../../src/utils/webSpeech.js', () => ({ checkWebSpeechAvailability: async () => 'unavailable', installWebSpeechLanguage: async () => false, mapToBcp47: language => language }))
+vi.mock('../../src/utils/webSpeech.js', () => ({ hearsTracks: () => true, checkWebSpeechAvailability: async () => 'unavailable', installWebSpeechLanguage: async () => false, mapToBcp47: language => language }))
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => 'ready' }))
 vi.mock('../../src/composables/useClientSideTranscription.js', () => ({ useClientSideTranscription: () => ({ connect: async () => {}, disconnect() {}, sendAudio() {}, connectionState: { value: 'connected' } }) }))
 

@@ -20,7 +20,7 @@ const PEOPLE = [
     { key: 'guests/Anna Berger', name: 'Anna Berger', user: null }, // joined twice
 ]
 const CONTACTS = [{ fullName: 'Lena Huber', isUser: true, uid: 'lena', emailAddresses: [] }, { fullName: 'Extern', isUser: false, emailAddresses: ['x@example.org'] }]
-let app, root, value, isReadonly, outside
+let app, root, value, account, people, isReadonly, outside
 const flat = (element) => element.textContent.replace(/\s+/g, ' ').trim()
 const field = () => root.querySelector('[role=combobox]')
 const list = () => root.querySelector('[role=listbox]')
@@ -46,11 +46,13 @@ beforeEach(async () => {
     vi.spyOn(performance, 'now').mockImplementation(() => new Event('now').timeStamp)
     http.post = vi.fn(async () => ({ data: { contacts: CONTACTS } }))
     value = ref('Anna Berger')
+    account = ref(null)
+    people = ref(PEOPLE)
     isReadonly = ref(false)
     outside = vi.fn()
     root = document.body.appendChild(document.createElement('div'))
     root.addEventListener('keydown', outside)
-    app = createApp({ render: () => [h(PersonField, { label: 'Who', people: PEOPLE, isReadonly: isReadonly.value, modelValue: value.value, 'onUpdate:modelValue': (name) => { value.value = name } }), h('button', { id: 'next' })] })
+    app = createApp({ render: () => [h(PersonField, { label: 'Who', people: people.value, account: account.value, 'onUpdate:account': (id) => { account.value = id }, isReadonly: isReadonly.value, modelValue: value.value, 'onUpdate:modelValue': (name) => { value.value = name } }), h('button', { id: 'next' })] })
     app.mount(root)
     await nextTick()
 })
@@ -354,4 +356,40 @@ it('changes nothing while it is saved', async () => {
     await open()
     await press('ArrowDown')
     expect([list(), field().readOnly, root.querySelector('[aria-label^=Remove]')]).toEqual([null, true, null])
+})
+
+describe('the account of whoever is chosen', () => {
+    const twins = [...PEOPLE, { key: 'users/jonas2', name: 'Jonas Wolf', user: { id: 'jonas2', displayName: 'Jonas Wolf' } }]
+    const pick = async (test) => { options().find(test).click(); await settle() }
+
+    it('comes with the name, and goes with another one', async () => {
+        await open()
+        await pick(option => flat(option).includes('Jonas Wolf'))
+        expect([value.value, account.value]).toEqual(['Jonas Wolf', 'jonas'])
+        await type('Frau Huber')
+        await press('Enter')
+        expect([value.value, account.value]).toEqual(['Frau Huber', null])
+    })
+    it('two people with the same name can be told apart, and nobody is highlighted for the other one', async () => {
+        people.value = twins
+        await open()
+        await type('jonas')
+        expect(highlighted()).toBe('“jonas”')
+        await pick(option => flat(option).includes('jonas2'))
+        expect([value.value, account.value]).toEqual(['Jonas Wolf', 'jonas2'])
+        // The other one, although the name stays the same
+        field().click()
+        await settle()
+        await pick(option => flat(option).endsWith('jonas'))
+        expect([value.value, account.value]).toEqual(['Jonas Wolf', 'jonas'])
+    })
+    it('Tab through the form changes nothing', async () => {
+        people.value = twins
+        Object.assign(value, { value: 'Jonas Wolf' })
+        account.value = 'jonas2'
+        await nextTick()
+        await open()
+        await press('Tab')
+        expect([value.value, account.value]).toEqual(['Jonas Wolf', 'jonas2'])
+    })
 })

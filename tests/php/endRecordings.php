@@ -26,7 +26,7 @@ namespace OCA\Scribe\Service {
         public function audio(int $id): never { if ($this->meanwhile) ($this->meanwhile)(); throw new \RuntimeException('no sound'); }
         public function delete(int $id): void { if (in_array($id, $this->stuck, true)) throw new \RuntimeException('Permission denied'); unset($this->sound[$id]); }
     }
-    class ConfigService { public function refresh(string $user): void {} public function getAllWords(): array { return []; } }
+    class ConfigService { public function getUserTranscriptionMode(string $user): string { return 'auto'; } public function refresh(string $user): void {} public function getAllWords(): array { return []; } }
     class SpeechService { public function transcribe(): array { return []; } }
 }
 namespace {
@@ -101,6 +101,15 @@ namespace {
     check('sound that arrives in this moment', [false, [], 'failed', 0], $during('recording', fn ($rework, $recording) => $rework->addSound($recording, 3, 'sound', 1000)));
     check('a file that is being copied', [null, [], 'failed', 0], $during('recording', fn ($rework, $recording) => $rework->copySound($recording, $file)));
     check('a recording that has just ended', [false, [], 'failed', 0], $during('recording', fn ($rework, $recording) => $rework->start($recording, $file, 3, [])));
+    // A proxy gives up after a minute, and the browser sends the same again while the first request is still under way
+    $twice = function (callable $work): array {
+        $world = new World1();
+        $recording = $world->add(1, 'recording');
+        $world->storage->meanwhile = function () use ($world) { $world->storage->meanwhile = null; $world->mapper->rows[1]->setStatus('waiting'); };
+        return [$work($world->rework, $recording), array_keys($world->storage->sound), $world->states()];
+    };
+    check('the end of a recording comes twice: its sound stays', [true, [1], 'waiting'], $twice(fn ($rework, $recording) => $rework->start($recording, $file, 3, [])));
+    check('a piece of it arrives once more, after the end', [false, [1], 'waiting'], $twice(fn ($rework, $recording) => $rework->addSound($recording, 3, 'sound', 1000)));
     check('one the speech server is working on does not come back', [null, [], 'failed', 0], $during('waiting', fn ($rework, $recording) => $rework->run($recording)));
     echo $failed ? "\n$failed failed\n" : "\nall good\n";
     exit($failed ? 1 : 0);

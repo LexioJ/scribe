@@ -3,7 +3,7 @@
 declare(strict_types=1);
 namespace Psr\Log { interface LoggerInterface { public function warning($m, array $c = []); public function debug($m, array $c = []); } }
 namespace OCP { class Constants { const PERMISSION_READ = 1; const PERMISSION_UPDATE = 2; const PERMISSION_SHARE = 16; } interface IUserManager { public function getDisplayName(string $uid): ?string; } }
-namespace OCP\DB { class Exception extends \Exception { const REASON_UNIQUE_CONSTRAINT_VIOLATION = 7; public function __construct(private int $reason = 7) { parent::__construct('unique'); } public function getReason(): int { return $this->reason; } } class Types { const BIGINT = 'bigint'; const INTEGER = 'integer'; } }
+namespace OCP\DB { class Exception extends \Exception { const REASON_UNIQUE_CONSTRAINT_VIOLATION = 7; public function __construct(private int $reason = 7) { parent::__construct('unique'); } public function getReason(): int { return $this->reason; } } class Types { const BIGINT = 'bigint'; const INTEGER = 'integer'; const SMALLINT = 'smallint'; } }
 namespace OCP\AppFramework\Db {
     class DoesNotExistException extends \Exception {}
     /** As in Nextcloud: only changed fields are written */

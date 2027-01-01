@@ -14,6 +14,7 @@ namespace OCA\Scribe\Db {
         public function getId(): int { return 1; } public function getUserId(): string { return 'emma'; }
         public function getFileId(): ?int { return 7; } public function getUpdated(): int { return 0; }
         public function getAttempts(): int { return 0; } public function setAttempts(int $n): void {} public function setUpdated(int $n): void {} public function setStatus(string $s): void {}
+        public function getDetails(): string { return '{}'; }
         public function readDetails(): array { return ($GLOBALS['more'] ?? []) + ['turns' => [], 'live' => [], 'language' => 'de', 'hasHeadings' => true, 'isEdited' => false]; }
     }
     class RecordingMapper {
@@ -23,7 +24,7 @@ namespace OCA\Scribe\Db {
     }
 }
 namespace OCA\Scribe\Service {
-    class ConfigService { public function refresh(string $user): void {} public function getAllWords(string $user): array { return [['word' => 'OWNWORD', 'heard' => []]]; } }
+    class ConfigService { public function getUserTranscriptionMode(string $user): string { return 'auto'; } public function refresh(string $user): void {} public function getAllWords(string $user): array { return [['word' => 'OWNWORD', 'heard' => []]]; } }
     class RecordingStorage {
         public function audio(int $id): object { return new class implements \OCP\Files\File { public function fopen(string $mode) { return fopen('php://temp', $mode); } }; }
         public function finish(int $id, string $text): void { if (($GLOBALS['stored'] ?? null) === null) throw new \RuntimeException('The storage is full'); $GLOBALS['stored'] = $text; }

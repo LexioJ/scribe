@@ -7,11 +7,12 @@ vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => env.user }))
 vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text, getLanguage: () => 'en' }))
 vi.mock('@nextcloud/vue', async () => { const { h } = await import('vue'); return { NcButton: (props, { slots }) => h('button', slots.default?.()) } })
-vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => env.model }))
-vi.mock('../../src/utils/webSpeech.js', () => ({ checkWebSpeechAvailability: async language => language === 'nl' ? 'unavailable' : env.speech, installWebSpeechLanguage: vi.fn(), mapToBcp47: language => language }))
-vi.mock('../../src/utils/computerSound.js', () => ({ canShareSound: () => true, computerSoundOn: async () => null, isGoogleChrome: () => true }))
+vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => env.model, canCacheModels: () => true, isModelCached: async () => env.isCached }))
+vi.mock('../../src/utils/betterChoice.js', () => ({ isBetterReady: async () => env.hasBetter === true }))
+vi.mock('../../src/utils/webSpeech.js', () => ({ hearsTracks: () => env.hearsTracks !== false, checkWebSpeechAvailability: async language => language === 'nl' ? 'unavailable' : env.speech, installWebSpeechLanguage: vi.fn(), mapToBcp47: language => language }))
+vi.mock('../../src/utils/computerSound.js', () => ({ canShareSound: () => true, computerSoundOn: async () => null, isGoogleChrome: () => !env.asksFirst }))
 import StartView from '../../src/components/StartView.vue'
-import { findObstacle } from '../../src/utils/engineObstacle.js'
+import { findObstacle, loadsFirst } from '../../src/utils/engineObstacle.js'
 import { pack } from '../../src/utils/languagePack.js'
 
 let app, root, started
@@ -30,20 +31,25 @@ const press = async (name) => { [...root.querySelectorAll('.card')].find(card =>
 /** 0: sound, 1: language, 2: what to keep */
 const choose = async (index, value) => { const select = root.querySelectorAll('select')[index]; select.value = value; select.dispatchEvent(new Event('change')); await settle() }
 
-beforeEach(() => { Object.assign(env, { config: { language: 'de', provider: null, transcriptionMode: 'auto', wsUrl: '' }, model: 'missing', speech: 'downloadable', user: { uid: 'anna' } }) })
+beforeEach(() => { Object.assign(env, { config: { language: 'de', provider: null, transcriptionMode: 'auto', wsUrl: '' }, model: 'missing', speech: 'unavailable', hearsTracks: true, isCached: false, hasBetter: false, asksFirst: false, user: { uid: 'anna' } }) })
 afterEach(() => { app?.unmount(); root?.remove(); app = null; vi.unstubAllGlobals() })
 
 describe('whether nothing can recognize a sound', () => {
     const SERVER = { wsUrl: 'ws://host/asr' }
     it.each([
         // source, Whisper, recognizer, settings → obstacle
-        ['tab', 'missing', 'available', {}, 'no-model'],
-        ['both', 'missing', 'available', {}, 'no-model'],
+        ['tab', 'missing', 'available', {}, null],
+        ['both', 'missing', 'available', {}, null],
+        ['tab', 'missing', 'downloadable', {}, null],
+        ['tab', 'missing', 'unavailable', {}, 'no-recognizer'],
+        // It would open the microphone instead
+        ['tab', 'missing', 'available', { hearsTracks: false }, 'no-model'],
+        ['microphone', 'missing', 'available', { hearsTracks: false }, null],
         ['tab', 'ready', 'unavailable', {}, null],
         ['tab', 'unknown', 'unavailable', {}, null],
         ['tab', 'offline', 'unavailable', {}, null],
         ['tab', 'missing', 'available', SERVER, null],
-        ['tab', 'missing', 'available', { ...SERVER, transcriptionMode: 'offline' }, 'no-model'],
+        ['tab', 'missing', 'available', { ...SERVER, transcriptionMode: 'offline' }, null],
         ['tab', 'ready', 'available', { transcriptionMode: 'server' }, 'no-server'],
         ['tab', 'ready', 'available', { ...SERVER, transcriptionMode: 'server' }, null],
         ['microphone', 'missing', 'available', {}, null],
@@ -51,13 +57,38 @@ describe('whether nothing can recognize a sound', () => {
         ['microphone', 'missing', 'unavailable', {}, 'no-recognizer'],
         ['microphone', 'ready', 'unavailable', {}, null],
     ])('%s, Whisper %s, recognizer %s, %j: %s', async (source, model, speech, settings, expected) => {
-        Object.assign(env, { model, speech })
+        Object.assign(env, { model, speech, hearsTracks: settings.hearsTracks !== false })
         Object.assign(env.config, settings)
         expect(await findObstacle({ source, language: 'de' })).toBe(expected)
     })
 })
 
+describe('whether something has to be loaded before a tab is shared', () => {
+    it.each([
+        // recognizer, Whisper in this browser, what else
+        ['available', false, {}, false],
+        ['downloadable', true, {}, true],
+        ['downloadable', false, { asksFirst: true }, true],
+        ['downloadable', true, { asksFirst: true }, false], // Whisper begins then
+        ['unavailable', false, {}, true],
+        ['unavailable', true, {}, false],
+        ['available', false, { hearsTracks: false }, true],
+        ['available', false, { provider: 'transformers' }, true],
+        ['available', true, { provider: 'transformers' }, false],
+        ['available', false, { provider: 'whisperlivekit' }, false], // there is no address
+        ['available', false, { transcriptionMode: 'server', wsUrl: 'ws://host/asr' }, true],
+        ['available', true, { hasBetter: true }, false],
+    ])('recognizer %s, Whisper there: %s, %j: %s', async (speech, isCached, { asksFirst = false, hearsTracks = true, hasBetter = false, ...settings }, expected) => {
+        Object.assign(env, { speech, isCached, hearsTracks, hasBetter, asksFirst })
+        Object.assign(env.config, settings)
+        expect(await loadsFirst({ language: 'de' })).toBe(expected)
+    })
+})
+
 describe('the start page', () => {
+    // The recognizer of this browser would open the microphone instead
+    beforeEach(() => { Object.assign(env, { speech: 'downloadable', hearsTracks: false }) })
+
     it('has short labels, and what is kept says to a screen reader that it is not about reading along', async () => {
         await open()
         const labels = [...root.querySelectorAll('.start__options label')]
@@ -68,7 +99,7 @@ describe('the start page', () => {
 
     it('says before anybody shares a tab that it leads to nothing, and what helps', async () => {
         await open()
-        expect(hint()).toBe('A tab or a video call needs the speech recognition Whisper, and your administration has to load it first. Until then, choose the microphone.')
+        expect(hint()).toBe('In this browser, a tab or a video call needs the speech recognition Whisper, and your administration has to load it first. Until then, choose the microphone.')
         await press('Meeting')
         expect(started).toEqual([])
         expect(document.activeElement).toBe(root.querySelector('.start__reason'))
@@ -86,7 +117,7 @@ describe('the start page', () => {
 
     it('goes on with the microphone if both were chosen, without a dialog, and says what is missing', async () => {
         await open({ source: 'both' })
-        expect(hint()).toBe('A tab or a video call needs the speech recognition Whisper, and your administration has to load it first. Until then, Scribe only hears your microphone.')
+        expect(hint()).toBe('In this browser, a tab or a video call needs the speech recognition Whisper, and your administration has to load it first. Until then, Scribe only hears your microphone.')
         await press('Meeting')
         expect(started).toMatchObject([{ source: 'microphone' }])
         // The choice stays for the day when it works
@@ -106,7 +137,7 @@ describe('the start page', () => {
     it('but not in a language the microphone does not work in either', async () => {
         await open({ source: 'both' })
         await choose(1, 'nl')
-        expect(hint()).toBe('A tab or a video call needs the speech recognition Whisper, and your administration has to load it first.')
+        expect(hint()).toBe('In this browser, a tab or a video call needs the speech recognition Whisper, and your administration has to load it first.')
         await press('Meeting')
         expect(started).toEqual([])
     })

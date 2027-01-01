@@ -48,6 +48,7 @@
                         :undismiss="live.undismiss"
                         :is-looked-through="look?.state === 'done'"
                         :hint-for="hintFor"
+                        :later="later"
                         @edit="$emit('edit')"
                         @goto="(...place) => $emit('goto', ...place)"
                         @read="$emit('read')"
@@ -56,9 +57,11 @@
                         v-if="canLook && live.aiState.value !== 'working' && !live.hasRest.value"
                         :run="look"
                         :has-title="!suggested?.isShown"
+                        :hint-count="live.entryChanges.value.length"
                         :is-text-coming="isTextComing"
                         @start="$emit('look')"
                         @cancel="$emit('look-cancel')"
+                        @show-hint="view.showHint($event)"
                         @shown="suggested.show()" />
                     <NcButton v-if="isLongList" class="notes-panel__next" @click="$emit('minutes')">
                         <template #icon><MinutesIcon :size="20" /></template>
@@ -135,6 +138,8 @@ const isLongList = useLongList(() => props.isOver ? notes.value.length + suggest
 const findHint = keepHints(() => props.live.listSpoken())
 const hintFor = (suggestion) => findHint(suggestion, suggestions.value)
 
+const later = { of: props.live.changeOf, leave: props.live.leaveAsIs }
+
 const copyHint = t('scribe', 'To paste it into an e-mail or a chat')
 async function copy() {
     try {
@@ -165,10 +170,13 @@ defineExpose({
         if (suggested.value?.unsaved()) return focusOn(root.value.querySelector('form textarea'))
         return view.value.capture(kind, backTo)
     },
+    /** Close a form nobody has typed anything in */
+    leave: () => view.value?.leave(),
     /** Back to what somebody was typing */
     goOn: () => focusOn(root.value.querySelector('form textarea')),
     hasFocus: () => root.value.contains(document.activeElement),
     showSuggestions: () => view.value.showSuggestions(),
+    showNote: note => view.value.showNote(note),
     unsaved,
     isEditing: computed(() => Boolean(view.value?.isEditing || suggested.value?.isEditing)),
     /** Somebody has brought it back, and has no mouse */

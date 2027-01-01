@@ -22,6 +22,8 @@ use RuntimeException;
 class ModelService {
 	/** The model that runs in the browser */
 	public const WHISPER = 'Xenova/whisper-base';
+	/** More accurate, for strong computers, and only as long as an administrator has loaded it. Must match utils/browserModels.js. */
+	public const BETTER = 'onnx-community/cohere-transcribe-2.0-nano-ONNX';
 
 	/**
 	 * Lists exactly the files Transformers.js requests. One fixed version: browsers run what is in these files, so nobody may
@@ -38,6 +40,26 @@ class ModelService {
 				'tokenizer_config.json' => ['bytes' => 282683, 'sha256' => '2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce'],
 				'generation_config.json' => ['bytes' => 3776, 'sha256' => '3bba359e33fdd6dc1c10f71846a477d339b0242f462f70ea1dd73274caa38d05'],
 				'preprocessor_config.json' => ['bytes' => 339, 'sha256' => 'a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d'],
+			],
+		],
+		// Cohere Transcribe 2.0 Nano, Apache License 2.0
+		self::BETTER => [
+			'revision' => '772ddbc4c50b683b944afd58dc48e1bbc9040797',
+			'files' => [
+				'config.json' => ['bytes' => 2312, 'sha256' => '4d9f603b73edac55973388bf1bbca680b5d1b9f10a600c894cfb928afef840d6'],
+				'generation_config.json' => ['bytes' => 250, 'sha256' => '66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4'],
+				'preprocessor_config.json' => ['bytes' => 393, 'sha256' => 'e4ba22a863a955dedbb99f1aa6ef3e662b38ba9392c331f3827eb9921ab0a2f1'],
+				'processor_config.json' => ['bytes' => 1187, 'sha256' => 'c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773'],
+				'chat_template.jinja' => ['bytes' => 1921, 'sha256' => '54a355aeca36937a3152140f93316847497717c68bdcbd534ec0db154812746c'],
+				'tokenizer.json' => ['bytes' => 1816684, 'sha256' => 'e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5'],
+				'tokenizer_config.json' => ['bytes' => 4238, 'sha256' => '9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3'],
+				'special_tokens_map.json' => ['bytes' => 4086, 'sha256' => 'd385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf'],
+				'alignment_tokenizer/tokenizer.json' => ['bytes' => 1640211, 'sha256' => '408e25243b93fe1e1bf62eb77bc2dece0e969f2a9175d95b0b0ba98aaea40801'],
+				'alignment_tokenizer/tokenizer_config.json' => ['bytes' => 269, 'sha256' => '0c661b8af99274bf302673793b8e85ae90050d330a8be42cf121f61c64c75f68'],
+				'onnx/encoder_model_q4f16.onnx' => ['bytes' => 1393159, 'sha256' => '2ba39f89770b172014a910b8e4f13fc628ed9f054121652abb12ef208b48c798'],
+				'onnx/encoder_model_q4f16.onnx_data' => ['bytes' => 290239210, 'sha256' => '1b842e5a9edefae5767f213df14843905eb82339597979017364449dfe1120a9'],
+				'onnx/decoder_model_merged_q4f16.onnx' => ['bytes' => 306852, 'sha256' => 'c11232d0faf9643a03a08d9626ca32458f9ffea1553b5df05d946b89d356e4ad'],
+				'onnx/decoder_model_merged_q4f16.onnx_data' => ['bytes' => 80740352, 'sha256' => '474b1beb46251fb40f73445571130406609401a7573e04d6bbffb96778e30040'],
 			],
 		],
 	];
@@ -272,6 +294,27 @@ class ModelService {
 		return !$isFree;
 	}
 
+	/**
+	 * Browsers that have it already keep it, but no other one gets it any more, and none may begin with it: see findModel().
+	 *
+	 * @throws InvalidArgumentException if it is none that may go
+	 * @throws ModelProblem if it is being loaded
+	 */
+	public function removeModel(string $modelId): void {
+		if ($modelId !== self::BETTER) {
+			throw new InvalidArgumentException('This model cannot be removed');
+		}
+		$lock = $this->lock($modelId);
+		try {
+			$this->getModelsFolder()->getFolder($this->modelIdToFolderName($modelId))->delete();
+		} catch (NotFoundException) {
+			// Gone already
+		} finally {
+			@unlink($this->lockPath($modelId));
+			fclose($lock);
+		}
+	}
+
 	/** Made if it does not exist */
 	private function subfolder(ISimpleFolder|IAppData $folder, string $name): ISimpleFolder {
 		try {
@@ -442,6 +485,11 @@ class ModelService {
 					$file = $subfolder->getFile($fileName);
 				} else {
 					$file = $folder->getFile($filename);
+				}
+
+				// Browsers would keep half a file for a year
+				if ((int)$file->getSize() !== $metadata['files'][$filename]['bytes']) {
+					throw new NotFoundException('Not complete');
 				}
 
 				$this->logger->debug('[Scribe] Serving model file', [

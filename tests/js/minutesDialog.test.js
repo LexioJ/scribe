@@ -873,6 +873,7 @@ describe('minutes dialog', () => {
             fileId: 7,
             template: 'a.docx',
             name: 'Minutes Budget',
+            attempt: expect.any(String),
             values: {
                 Titel: 'Budget',
                 Teilnehmende: 'Anna',
@@ -882,6 +883,23 @@ describe('minutes dialog', () => {
             },
         })
         expect(root.textContent).toContain('The minutes are ready')
+    })
+
+    it('the document may be there although nobody has answered: the same one again has the same mark, and any other its own', async () => {
+        const marks = () => env.axios.post.mock.calls.filter(([url]) => url.endsWith('/api/minutes')).map(([, { attempt }]) => attempt)
+        await open()
+        await press('Continue without AI')
+        env.axios.post.mockRejectedValueOnce(new Error('Network Error')).mockRejectedValueOnce(new Error('Network Error'))
+        await press('Create Word document')
+        expect(root.textContent).toContain('The document could not be saved')
+        await press('Create Word document')
+        field('Beschlüsse').value = 'Lizenzen kündigen'
+        field('Beschlüsse').dispatchEvent(new Event('input'))
+        await flush()
+        await press('Create Word document')
+        const [first, again, changed] = marks()
+        expect(first).toMatch(/^[a-z0-9]{16,64}$/)
+        expect([again === first, changed === first]).toEqual([true, false])
     })
 
     it('a field does not become smaller while somebody shortens it: they would go on in the wrong one', async () => {
@@ -1158,7 +1176,7 @@ describe('minutes dialog', () => {
         it('says so if that does not work, and offers it again', async () => {
             const log = vi.spyOn(console, 'error').mockImplementation(() => {})
             const answer = env.axios.post.getMockImplementation()
-            env.axios.post.mockImplementation(async (url) => { if (url.includes('/shares')) throw new Error('403'); return answer(url) })
+            env.axios.post.mockImplementation(async (url) => { if (url.includes('/shares')) throw Object.assign(new Error('404'), { response: { status: 404 } }); return answer(url) })
             await open()
             await press('Continue without AI')
             await press('Create Word document')
@@ -1339,5 +1357,100 @@ describe('minutes dialog', () => {
         await press('Create Word document')
         expect(root.textContent).toContain('could not be saved')
         expect(draftOf('Beschlüsse')).toEqual(['Lizenzen kündigen'])
+    })
+})
+
+describe('an entry of the overview that may no longer hold', () => {
+    const withOverview = 'Fest\n\nScribe - 09.02.2027, 08:30\n\nOverview\n\nDecisions\n\nDas Fest ist am 3. Mai (00:00:05)\n\nEs gibt eine Tombola (00:00:10)\n\nTranscript\n\nAnna (00:00:01 - 00:02:00)\n\nDas Fest ist am 3. Mai. Dann nehmen wir doch den 4. Mai.'
+    const quote = { name: 'Anna', at: 60, text: '', around: [{ name: 'Ben', text: 'Und das Fest?' }, { name: 'Anna', text: 'Am 4. Mai hat mein Bruder Geburtstag.', isIt: true }] }
+    const party = { note: { kind: 'decision', text: 'Das Fest ist am 3. Mai', person: '', at: 5 }, now: 'Das Fest ist am 4. Mai', at: 60, quote }
+    const raffle = { note: { kind: 'decision', text: 'Es gibt eine Tombola', person: '', at: 10 }, now: null, at: 60, quote: { ...quote, text: 'Die Tombola lassen wir weg.' } }
+    let settled
+    const start = async (changes = [party, raffle]) => { settled = []; await open({ text: withOverview, changes, onRemove: note => settled.push(['remove', note.text]), onCorrect: (note, typed) => settled.push(['correct', note.text, typed.text]), onLeave: note => settled.push(['leave', note.text]) }) }
+
+    it('does not go to the AI as something that is right', async () => {
+        await start([party])
+        await press('Draft with AI')
+        const [prompt] = env.runTextTask.mock.calls[0]
+        const checked = prompt.match(/=== Checked notes ===[\s\S]*?=== End/)[0]
+        expect(checked).toContain('Es gibt eine Tombola')
+        expect(checked).not.toContain('3. Mai')
+    })
+    it('… and does, as always, if nothing else was said', async () => {
+        await start([])
+        await press('Draft with AI')
+        expect(env.runTextTask.mock.calls[0][0]).toContain('- Das Fest ist am 3. Mai')
+    })
+    it('has the hint with its quote in the review, and counts among what has to be checked', async () => {
+        await start()
+        await press('Continue without AI')
+        expect(field('Beschlüsse').value).toBe('Das Fest ist am 3. Mai\nEs gibt eine Tombola')
+        expect(root.textContent).toContain('Later in the conversation, they may have said: Das Fest ist am 4. Mai')
+        expect(root.textContent).toContain('“Die Tombola lassen wir weg.”')
+        expect(root.textContent).toContain('2 left to check')
+    })
+    it('is written once, as it is now, here and in the overview', async () => {
+        await start()
+        await press('Continue without AI')
+        await press('Change …')
+        await save()
+        expect(field('Beschlüsse').value).toBe('Das Fest ist am 4. Mai\nEs gibt eine Tombola')
+        await press('Remove')
+        expect(field('Beschlüsse').value).toBe('Das Fest ist am 4. Mai')
+        expect(settled).toEqual([['correct', party.note.text, party.now], ['remove', raffle.note.text]])
+        expect(root.textContent).not.toContain('left to check')
+    })
+    const save = async () => { root.querySelector('form.note').dispatchEvent(new Event('submit', { cancelable: true })); await nextTick() }
+    it('stands there only once if the new version is an entry as well', async () => {
+        settled = []
+        await open({ text: withOverview.replace('Es gibt eine Tombola', 'Das Fest ist am 4. Mai'), changes: [party] })
+        await press('Continue without AI')
+        await press('Change …')
+        await save()
+        expect(field('Beschlüsse').value).toBe('Das Fest ist am 4. Mai')
+    })
+    it('stays in the draft if somebody types the old words again: then it is right', async () => {
+        await start([party])
+        await press('Continue without AI')
+        await press('Change …')
+        const words = root.querySelector('form.note textarea')
+        words.value = party.note.text
+        words.dispatchEvent(new Event('input'))
+        await save()
+        expect(field('Beschlüsse').value).toBe('Das Fest ist am 3. Mai\nEs gibt eine Tombola')
+        expect(settled).toEqual([['leave', party.note.text]])
+        expect(root.querySelector('form.note')).toBeNull()
+        expect(root.textContent).toContain('Checked by you')
+    })
+    it('opens its form in the review and is written as somebody saves it', async () => {
+        await start([party])
+        await press('Continue without AI')
+        expect(root.textContent).toContain('they may have said: Das Fest ist am 4. Mai')
+        expect(root.textContent).not.toContain('Geburtstag')
+        await press('Change …')
+        const words = () => root.querySelector('form.note textarea')
+        expect(words().value).toBe('Das Fest ist am 4. Mai')
+        expect(root.textContent).toContain('Until now: Das Fest ist am 3. Mai')
+        expect(root.textContent).toContain('Ben: “Und das Fest?”')
+        expect(root.textContent.replace(/\s+/g, ' ')).toContain('Anna, 01:00: “Am 4. Mai hat mein Bruder Geburtstag.”')
+        expect(root.textContent).toContain('1 left to check')
+        await press('Cancel')
+        expect(field('Beschlüsse').value).toContain('3. Mai')
+        expect(settled).toEqual([])
+        await press('Change …')
+        words().value = 'Das Fest ist am 4. Mai, ab 15 Uhr'
+        words().dispatchEvent(new Event('input'))
+        await save()
+        expect(field('Beschlüsse').value).toBe('Das Fest ist am 4. Mai, ab 15 Uhr\nEs gibt eine Tombola')
+        expect(settled).toEqual([['correct', party.note.text, 'Das Fest ist am 4. Mai, ab 15 Uhr']])
+        expect(root.textContent).toContain('Checked by you')
+    })
+    it('stays if somebody says that it is right', async () => {
+        await start([party])
+        await press('Continue without AI')
+        await press('Leave as it is')
+        expect(field('Beschlüsse').value).toContain('3. Mai')
+        expect(settled).toEqual([['leave', party.note.text]])
+        expect(root.textContent).toContain('Checked by you')
     })
 })

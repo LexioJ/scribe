@@ -41,6 +41,8 @@ export function createAnnouncement({ token, fileId, elapsed, onAlive = () => {} 
     }, ALIVE_MS)
 
     return {
+        /** Only that it runs. Once, because whatever is told next says it as well. */
+        begin: () => tell(),
         /** @returns {Promise<{id: number, state: object|null}>} state: what the others have done, if nobody is invited any more */
         async open(wanted) {
             const before = audience

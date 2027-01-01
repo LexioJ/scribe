@@ -12,11 +12,16 @@
                 :found-label="t('scribe', 'People and groups')"
                 :hint="t('scribe', 'A click on the name is enough. They can read it, but not change it.')"
                 :people="participants"
-                :without="shares.map(({ key }) => key)"
+                :there="readers"
+                :describe-there="names => t('scribe', 'Can read it already: {names}', { names }, undefined, plain)"
                 :search="findReaders"
                 :nobody-hint="nobodyHint"
                 @submit="(name, user, person) => add(person)"
-                @cancel="$emit('close')" />
+                @cancel="$emit('close')">
+                <template #nobody>
+                    <a v-if="mayShareLinks()" class="share__more" :href="fileUrl(file, true)" target="_blank">{{ t('scribe', 'Create a link in Files') }} <span aria-hidden="true">↗</span><span class="hidden-visually"> {{ t('scribe', '(new tab)') }}</span></a>
+                </template>
+            </PersonForm>
             <NcNoteCard v-if="hasFailed" type="error" role="alert">
                 {{ t('scribe', 'It could not be shared. Maybe that is not allowed here.') }}
             </NcNoteCard>
@@ -40,12 +45,13 @@
 </template>
 
 <script setup>
-import { onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { getCurrentUser } from '@nextcloud/auth'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcDialog, NcNoteCard } from '@nextcloud/vue'
 import PersonAvatar from './PersonAvatar.vue'
 import PersonForm from './PersonForm.vue'
+import { currentPerson } from '../utils/currentPerson.js'
 import { fileUrl } from '../utils/fileUrl.js'
 import { error, warn } from '../utils/logger.js'
 import { findReaders, listShares, mayShareLinks, removeShare, shareForReading } from '../utils/shares.js'
@@ -67,13 +73,16 @@ defineEmits(['close'])
 
 const plain = { escape: false, sanitize: false } // Vue escapes text itself
 const path = props.file.path.replace(/^\/+/, '')
+const own = currentPerson()
 const shares = shallowRef([])
 const hasFailed = ref(false)
 const announcement = ref('')
 const round = ref(0)
 /** Only where it works: administrators can switch links off */
-const nobodyHint = mayShareLinks() ? t('scribe', 'Whoever has no account can read it with a link. You can create one in Files, the way there is below.') : ''
+const nobodyHint = mayShareLinks() ? t('scribe', 'Whoever has no account can read it with a link. Everybody who has the link can open it.') : ''
 
+/** Whoever looks for one of them reads that, and not that nobody was found */
+const readers = computed(() => [...shares.value, ...(own ? [own] : [])])
 const participants = props.people.filter(({ userId }) => userId !== null && userId !== getCurrentUser().uid)
 
 async function change(action, done) {
@@ -141,6 +150,10 @@ onMounted(async () => {
 .share__people small {
     display: block;
     color: var(--color-text-maxcontrast);
+}
+.person-form .share__more {
+    display: table;
+    margin-top: 6px;
 }
 .share__more {
     justify-self: start;

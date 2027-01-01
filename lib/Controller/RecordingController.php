@@ -45,16 +45,27 @@ class RecordingController extends Controller {
         parent::__construct(Application::APP_ID, $request);
     }
 
+    /**
+     * @param string $key Known only to the browser that begins: if the answer gets lost, it asks again for the same recording
+     * @param bool $isLater The recording is over, and was begun when its sound was allowed to go to the service
+     */
     #[NoAdminRequired]
-    public function create(): JSONResponse {
+    public function create(string $key = '', bool $isLater = false): JSONResponse {
         if (!$this->speech->isReady()) {
             return new JSONResponse([], 409);
         }
-        $open = array_filter($this->mapper->findByUser((string)$this->userId), fn (Recording $recording): bool => $recording->getStatus() !== Recording::FAILED);
+        $key = preg_match('/^[a-z0-9-]{16,64}$/', $key) === 1 ? $key : null;
+        $all = $this->mapper->findByUser((string)$this->userId);
+        foreach ($key === null ? [] : $all as $recording) {
+            if ($this->rework->isBegunWith($recording, $key)) {
+                return new JSONResponse(['id' => $recording->getId()], 201);
+            }
+        }
+        $open = array_filter($all, fn (Recording $recording): bool => $recording->getStatus() !== Recording::FAILED);
         if (count($open) >= self::MAX_RECORDINGS) {
             return new JSONResponse([], 429);
         }
-        return new JSONResponse(['id' => $this->rework->create((string)$this->userId)->getId()], 201);
+        return new JSONResponse(['id' => $this->rework->create((string)$this->userId, $key, $isLater)->getId()], 201);
     }
 
     #[NoAdminRequired]
@@ -97,12 +108,14 @@ class RecordingController extends Controller {
      * @param list<array{start: float, end: float, text: string}> $live What was recognized while recording
      * @param bool $isEdited Whether someone changed the text while recording
      * @param array<string, string> $accounts User ID for names of people with an account
+     * @param list<string> $people Names of everybody who takes part, whether they have said something or not
+     * @param array<string, string> $labels What people read for names that only tell two people with the same one apart
      * @param int $tail So many paragraphs at the end belong to this recording, 0 for the whole transcript
      * @param string|null $source File name of a recording made elsewhere; there is no live text then
      * @param float|null $duration Seconds of sound the browser has recorded, null from a page before an update
      */
     #[NoAdminRequired]
-    public function finish(int $id, int $fileId, int $chunks, #[\SensitiveParameter] array $turns, #[\SensitiveParameter] array $live, bool $hasHeadings, bool $isEdited, string $language, #[\SensitiveParameter] array $accounts = [], int $tail = 0, #[\SensitiveParameter] ?string $source = null, ?float $duration = null): JSONResponse {
+    public function finish(int $id, int $fileId, int $chunks, #[\SensitiveParameter] array $turns, #[\SensitiveParameter] array $live, bool $hasHeadings, bool $isEdited, string $language, #[\SensitiveParameter] array $accounts = [], int $tail = 0, #[\SensitiveParameter] ?string $source = null, ?float $duration = null, #[\SensitiveParameter] array $people = [], #[\SensitiveParameter] array $labels = []): JSONResponse {
         $recording = $this->find($id, Recording::RECORDING);
         $file = $this->rootFolder->getUserFolder((string)$this->userId)->getFirstNodeById($fileId);
         if ($recording === null || !$file instanceof File) {
@@ -128,6 +141,8 @@ class RecordingController extends Controller {
         $isStarted = $chunks <= self::MAX_CHUNKS && $this->rework->start($recording, $file, $chunks, [
             'turns' => $names,
             'accounts' => array_filter($accounts, is_string(...)),
+            'people' => array_values(array_map(fn (string $name): string => mb_substr($name, 0, 200), array_filter($people, is_string(...)))),
+            'labels' => array_filter($labels, is_string(...)),
             'live' => $pieces,
             'hasHeadings' => $hasHeadings,
             'isEdited' => $isEdited,
@@ -143,7 +158,7 @@ class RecordingController extends Controller {
         return new JSONResponse([], $isStarted ? 200 : 409);
     }
 
-    /** State of the work on a transcript, null if there is none. seconds: about how long the recording is, null if unknown. */
+    /** State of the work on a transcript, null if there is none. seconds: about how long the recording is, null if unknown. hasNoVoice, isOff: why it has failed. hasLiveText: the transcript has a text already. isSentAnyway: see there. */
     #[NoAdminRequired]
     public function status(int $fileId): JSONResponse {
         $recording = $this->mapper->findByFile($fileId, (string)$this->userId);
@@ -151,7 +166,8 @@ class RecordingController extends Controller {
             return new JSONResponse(null);
         }
         $details = $recording->readDetails();
-        return new JSONResponse(['id' => $recording->getId(), 'status' => $recording->getStatus(), 'isImport' => $details['isImport'] ?? false, 'seconds' => $details['seconds'] ?? null]);
+        return new JSONResponse(['id' => $recording->getId(), 'status' => $recording->getStatus(), 'isImport' => $details['isImport'] ?? false, 'seconds' => $details['seconds'] ?? null,
+            'hasNoVoice' => $details['hasNoVoice'] ?? false, 'isOff' => $details['isOff'] ?? false, 'hasLiveText' => $this->rework->hasLiveText($recording), 'isSentAnyway' => $this->rework->isSentAnyway($recording)]);
     }
 
     /**

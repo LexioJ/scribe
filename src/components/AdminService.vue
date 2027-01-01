@@ -2,7 +2,7 @@
 	<NcSettingsSection
 		:name="name"
 		:description="description">
-		<fieldset class="choices">
+		<fieldset ref="root" class="choices">
 			<legend class="hidden-visually">{{ name }}</legend>
 			<NcCheckboxRadioSwitch
 				v-for="choice in list"
@@ -50,6 +50,11 @@
 				</NcButton>
 			</div>
 		</form>
+		<!-- Whoever chooses something else may come back, so it is kept. But they have to know. -->
+		<p v-else-if="keptText" class="server__actions kept">
+			<span>{{ keptText }}</span>
+			<NcButton :disabled="state === 'busy'" @click="removeServer">{{ t('scribe', 'Remove') }}</NcButton>
+		</p>
 		<!-- Always there, otherwise screen readers do not read it -->
 		<div ref="result" class="server__result" role="status">
 			<p v-if="state === 'busy'" class="server__actions"><NcLoadingIcon :size="20" /> {{ stateText }}</p>
@@ -64,6 +69,7 @@ import axios from '@nextcloud/axios'
 import { translate as t } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
 import { NcButton, NcCheckboxRadioSwitch, NcLoadingIcon, NcNoteCard, NcPasswordField, NcSettingsSection, NcTextField } from '@nextcloud/vue'
+import { focusOn } from '../utils/focus.js'
 import { error } from '../utils/logger.js'
 import { announce } from '../utils/announce.js'
 import { tell, tellError } from '../utils/tell.js'
@@ -101,6 +107,7 @@ const settings = reactive({ ...props.saved })
 const source = ref(settings.source)
 const url = ref(settings.url)
 const model = ref(settings.model)
+const root = ref(null)
 const key = ref('')
 const urlError = ref('')
 /** '' | 'busy' | 'works' | 'failed', or what is wrong, see ServiceCheck.php */
@@ -199,6 +206,26 @@ async function test() {
 	} catch (err) {
 		error(`Could not test the service for ${props.path}`, err)
 		state.value = 'failed'
+	}
+}
+
+const keptText = computed(() => {
+	const { url: address, hasKey } = settings
+	if (!address) return hasKey ? t('scribe', 'Still saved: an API key.') : ''
+	return hasKey
+		? t('scribe', 'Still saved: {address}, with its API key.', { address }, undefined, plain)
+		: t('scribe', 'Still saved: {address}', { address }, undefined, plain)
+})
+async function removeServer() {
+	try {
+		await save({ url: '', model: '', key: '' })
+		url.value = model.value = ''
+		await nextTick()
+		tell(t('scribe', 'Removed'))
+		focusOn(root.value?.querySelector('input:checked'))
+	} catch (err) {
+		error('Could not remove the server', err)
+		tellError(t('scribe', 'The change could not be saved.'))
 	}
 }
 

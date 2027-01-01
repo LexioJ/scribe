@@ -27,21 +27,18 @@ export function improvesLive({ improvesTranscripts = false, transcriptionMode })
     return Boolean(improvesTranscripts) && transcriptionMode !== 'offline'
 }
 
-export function isEngineAllowed(provider, { transcriptionMode, source }) {
-    // The browser's recognizer only ever listens to the microphone
-    if (provider === Provider.WEBSPEECH && source !== 'microphone') return false
-    return isAllowedPlace(provider, transcriptionMode)
-}
-
 /**
  * All engines that may be used, best first.
  *
  * @param {string|null} chosen by the administrators, null if nobody has chosen
- * @param {{transcriptionMode?: string, source?: string}} options
+ * @param {{transcriptionMode?: string, hasBetter?: boolean, readsAlong?: boolean}} options hasBetter: the user
+ *   has chosen the better recognition in this browser. It goes before the one of the browser, but not before a server the
+ *   administrators prefer, which can tell the voices apart. Whoever reads along needs every word at once, not a better one later.
  */
-export function engineOrder(chosen, { transcriptionMode = 'auto', source = 'microphone' } = {}) {
-    return [...new Set([chosen, ...FALLBACK_ORDER])]
-        .filter(provider => FALLBACK_ORDER.includes(provider) && isEngineAllowed(provider, { transcriptionMode, source }))
+export function engineOrder(chosen, { transcriptionMode = 'auto', hasBetter = false, readsAlong = false } = {}) {
+    const first = hasBetter && !readsAlong ? [chosen === Provider.WHISPERLIVEKIT && chosen, Provider.TRANSFORMERS] : []
+    return [...new Set([...first, chosen, ...FALLBACK_ORDER])]
+        .filter(provider => FALLBACK_ORDER.includes(provider) && isAllowedPlace(provider, transcriptionMode))
 }
 
 /**
@@ -50,13 +47,15 @@ export function engineOrder(chosen, { transcriptionMode = 'auto', source = 'micr
  *
  * @returns {string[]} empty if there is nothing, for example because the user only wants a server
  */
-export function callEngines({ transcriptionMode, hasCaptions = false, hasServer = false, hasBrowserSpeech = false, hasModel = true }) {
-    return [
+export function callEngines({ transcriptionMode, hasCaptions = false, hasServer = false, hasBrowserSpeech = false, hasModel = true, hasBetter = false }) {
+    const all = [
         hasCaptions && TALK_CAPTIONS,
         hasServer && Provider.WHISPERLIVEKIT,
+        hasBetter && Provider.TRANSFORMERS,
         hasBrowserSpeech && Provider.WEBSPEECH,
         hasModel && Provider.TRANSFORMERS,
     ].filter(provider => provider && isAllowedPlace(provider, transcriptionMode))
+    return [...new Set(all)]
 }
 
 /**
@@ -65,8 +64,9 @@ export function callEngines({ transcriptionMode, hasCaptions = false, hasServer 
  * @param {string|null} chosen by the administrators, null if nobody has chosen
  * @param {string} transcriptionMode auto | offline | server
  * @param {string[]} available engines that work in this browser and setup
+ * @param {boolean} hasBetter
  * @returns {string|null}
  */
-export function expectedEngine(chosen, transcriptionMode, available) {
-    return engineOrder(chosen, { transcriptionMode }).find(provider => available.includes(provider)) ?? null
+export function expectedEngine(chosen, transcriptionMode, available, hasBetter = false) {
+    return engineOrder(chosen, { transcriptionMode, hasBetter }).find(provider => available.includes(provider)) ?? null
 }

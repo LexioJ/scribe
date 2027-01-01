@@ -7,10 +7,11 @@
  * The number stands in the text: people type it in the chat ("next: 3"), and Text forgets with which number a list begins.
  */
 import { translate as t } from '@nextcloud/l10n'
-import { isTranscriptTitle } from './lateOverview.js'
+import { MONTHS } from './deadline.js'
+import { isTranscriptTitle, LISTS } from './lateOverview.js'
 import { agendaTitle, headingFor, isAgendaHeading, isHeadingOf } from './noteKinds.js'
 import { scrollerOf } from './keepPlace.js'
-import { dispatch, findTranscript, formatTimestamp, listBlocks, markMaker, parseHeading, readPositions } from './transcriptDocument.js'
+import { dispatch, findTranscript, formatTimestamp, listBlocks, listLines as listText, markMaker, parseHeading, readPositions } from './transcriptDocument.js'
 
 const LIST = 'bulletList'
 /** The bot tells the start of an item anew each time, and the answer takes a moment. More than that is another start. */
@@ -134,12 +135,64 @@ export function readAgenda(editor) {
     return lines.filter(({ title }) => title)
 }
 
+/** Nobody talks about these below this heading, see WRITTEN */
+const NOT_HERE = ['before', 'notReached']
+/** As people type them: "(10 Min.)", "1) Budget". In a numbered list of Text the number is no part of the text. */
+const MINUTES = /\(\d{1,3}\s*min(?:\.|utes|uten)?\)$/i
+const NUMBER = /^\d+[.)]\s+/
+const DAY = new RegExp(`^(\\d+)\\. (?:${MONTHS.join(' ').split(' ').join('|')})(?!\\p{L})`, 'iu')
+export const withoutMinutes = (title) => title.replace(MINUTES, '').trimEnd()
+
+/**
+ * What topics can begin with. People write an agenda in other lists than the bot as well.
+ *
+ * @returns {Array<{title: string, number: string, isOpen: boolean}>} number: "2.", or empty; isOpen: false for what was not talked
+ *   about here. Empty without an agenda.
+ */
+export function listAgendaItems(doc) {
+    const blocks = listAbove(doc)
+    const levelOf = (block) => typeOf(block) === 'heading' ? block.node.attrs.level : Infinity
+    const lists = blocks.flatMap((block, start) => {
+        // Of any size: who types it does not know that the bot takes H2
+        if (levelOf(block) === Infinity || !isAgendaHeading(block.text)) return []
+        const end = blocks.findIndex((other, i) => i > start && levelOf(other) <= Math.max(2, levelOf(block)))
+        const found = blocks.slice(start + 1, end < 0 ? undefined : end).filter(other => LISTS.includes(typeOf(other)))
+        return found.length ? [found] : []
+    })[0] ?? []
+    const items = []
+    /** Further in may be remarks about an item, or Tab was pressed by mistake: they can be chosen, but are not proposed */
+    function read(list, isTop) {
+        const first = list.type.name === 'orderedList' ? list.attrs.start ?? 1 : null
+        list.forEach((node, offset, i) => {
+            if (node.firstChild?.isTextblock) {
+                const text = listText(node.firstChild, false)[0].trim()
+                // "20. Jänner: Fest", unless it is the twentieth item
+                const day = text.match(DAY)?.[1]
+                const number = day && Number(day) !== i + 1 ? '' : text.match(NUMBER)?.[0] ?? ''
+                // With a number in front, so that none of the title is taken for one
+                const { title, planned, at, mark } = parseLine(`0. ${text.slice(number.length)}`)
+                const name = (planned ? title : withoutMinutes(title)).split('\n')[0].trim()
+                if (name) items.push({ name, number, mark, place: first === null || !isTop ? null : `${first + i}.`, isOpen: isTop && !NOT_HERE.includes(mark) && (mark !== 'removed' || at !== null) })
+            }
+            node.forEach((child) => { if (LISTS.includes(child.type.name)) read(child, false) })
+        })
+    }
+    lists.forEach(({ node }) => read(node, true))
+    // "3. Quartal" alone among others
+    const counted = items.filter(({ place, mark }) => place === null && mark !== 'removed')
+    const hasNumbers = counted.filter(({ number }) => number).length * 2 > counted.length
+    return items.map(({ name, number, place, isOpen }) => {
+        const isCounted = place === null && hasNumbers
+        return { title: cleanTitle(isCounted ? name : number + name), number: isCounted ? number.trim() : place ?? '', isOpen }
+    })
+}
+
 /** @returns {string|null} the word above it. Everybody in the call reads the same one, whatever language their page has. */
 export const readAgendaTitle = (editor) => listAbove(editor.state.doc).find(block => isTitle(block) && isAgendaHeading(block.text))?.text.trim() ?? null
 
 const WORDS = /[\p{L}\p{N}]{3,}/gu
 /** Somebody has corrected a title and its number is gone as well */
-function isAlike(a, b) {
+export function isAlike(a, b) {
     const [one, other] = [a, b].map(text => new Set(text.toLowerCase().match(WORDS)))
     const size = Math.min(one.size, other.size)
     return size > 0 && [...one].filter(found => other.has(found)).length / size > 0.5
@@ -169,6 +222,13 @@ function findLines(doc, entries) {
     take(hasWords)
     take(hasNumber)
     return found
+}
+
+/** As people call it: whoever has corrected a title in the agenda means the topic as well */
+export function titleOf({ title, written, isGone }) {
+    if (!written || isGone || !written.text || written.text === NOWHERE.text) return title
+    const line = parseLine(written.text)
+    return (line.planned && !written.planned ? line.title + planText(line.planned) : line.title).trim() || title
 }
 
 /** What is new or different stands in a paragraph of its own; positions are those behind the change before */
@@ -423,8 +483,8 @@ export function adoptAgenda(editor, entries) {
 }
 
 /** What the browser has to know to go on with an agenda: no titles. See adoptAgenda(). */
-export const keepAgenda = (entries) => entries.map(({ id, planned, at, early, took, isAgain, isDone, isBefore, isRemoved, isPresent, isGone, written }) => ({
-    id, planned, at, early, took, isAgain, isDone, isBefore, isRemoved, isPresent,
+export const keepAgenda = (entries) => entries.map(({ id, planned, at, early, took, isAgain, isDone, isBefore, isRemoved, isPresent, isGone, topicAt, written }) => ({
+    id, planned, at, early, took, isAgain, isDone, isBefore, isRemoved, isPresent, topicAt,
     ...(written && { kept: { number: written.number, planned: written.planned, at: written.at, mark: written.mark, isTheirs: written.isTheirs, isGone: Boolean(isGone) } }),
 }))
 

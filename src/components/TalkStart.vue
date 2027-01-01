@@ -90,6 +90,8 @@ const props = defineProps({
     needsConsent: { type: Boolean, default: false },
     /** There is a transcript of this call that can go on */
     canContinue: { type: Boolean, default: false },
+    /** … and somebody wants to change how */
+    opensAll: { type: Boolean, default: false },
     problem: { type: String, default: null },
     /** The user allows no other speech recognition */
     isServerOnly: { type: Boolean, default: false },
@@ -104,7 +106,7 @@ defineExpose({
 })
 
 // Going on takes one click. Everything else is there for whoever wants to change something.
-const showsAll = ref(false)
+const showsAll = ref(props.opensAll)
 const isShort = computed(() => props.canContinue && !showsAll.value && (props.sources.length > 0 || !props.isReady))
 async function showAll() {
     showsAll.value = true

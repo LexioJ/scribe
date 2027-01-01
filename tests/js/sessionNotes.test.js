@@ -16,11 +16,12 @@ vi.mock('../../src/composables/useTranscriptionEngine.js', async (original) => (
 }))
 const model = vi.hoisted(() => ({ isCached: true }))
 vi.mock('../../src/utils/modelCache.js', () => ({ canCacheModels: () => true, isModelCached: async () => model.isCached, findModel: async () => 'ready' }))
-const obstacle = vi.hoisted(() => ({ find: async () => null }))
-vi.mock('../../src/utils/engineObstacle.js', () => ({ findObstacle: (...args) => obstacle.find(...args) }))
+const obstacle = vi.hoisted(() => ({ find: async () => null, loadsFirst: async () => false }))
+vi.mock('../../src/utils/engineObstacle.js', () => ({ findObstacle: (...args) => obstacle.find(...args), loadsFirst: () => obstacle.loadsFirst() }))
 vi.mock('../../src/composables/useAudioCapture.js', () => ({ useAudioCapture: () => fake.capture }))
 
 import { createFakeTiptap } from './fakeTiptap.js'
+import { addNote } from '../../src/utils/notesDocument.js'
 import { startAudioUpload } from '../../src/composables/useAudioUpload.js'
 import { runTextTask } from '../../src/composables/useAiTask.js'
 import { useSession } from '../../src/composables/useSession.js'
@@ -30,6 +31,7 @@ import { readNotes } from '../../src/utils/notesDocument.js'
 import { appendSection, listSections } from '../../src/utils/transcriptDocument.js'
 
 let saves = 0
+let onSave = () => {}
 let app, session, documents, handlers, files, isNeeded, asked
 const doc = () => documents.at(-1)
 const lines = () => readNotes(doc()).map(({ person, text }) => `${person && `${person}: `}${text}`)
@@ -71,6 +73,7 @@ beforeEach(() => {
     fake.segments = []
     fake.engine = {
         connectionState: ref('connected'), hasStopped: ref(false), connectStep: ref('idle'), activeProvider: ref('webspeech'), transcriptionLag: ref(0),
+        begin: vi.fn(),
         getProviderInfo: () => ({ supportsDiarization: fake.engine.activeProvider.value === 'whisperlivekit' }),
         connect: async (options) => { handlers = options }, finish: async () => true, disconnect() {}, pause() {}, resume() {}, sendAudio() {},
     }
@@ -84,8 +87,9 @@ beforeEach(() => {
         documents.push(tiptap)
         el.innerHTML = '<div class="ProseMirror"></div>'
         el.firstChild.editor = tiptap
+        tiptap.view.dom = el.firstChild
         setTimeout(onLoaded, 0)
-        return { save: async () => { saves++ }, destroy() { el.innerHTML = '' } }
+        return { save: async () => { saves++; onSave() }, destroy() { el.innerHTML = '' } }
     } } }
     vi.stubGlobal('AudioContext', class {})
     mount()
@@ -183,13 +187,44 @@ describe('during the recording', () => {
     })
 })
 
+describe('not a word was recognized', () => {
+    const upload = () => { app.unmount(); startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, duration: () => 60, finish: async () => true }); mount({ improves: true }) }
+    afterEach(() => { startAudioUpload.mockReset() })
+    const run = async (options, work = () => {}) => { await settle(start(options)); await work(); await settle(session.stop()); return session.hasNoWords.value }
+    it.each([['text'], ['text-audio']])('and text was wanted (%s): the page can say so at once', async (keep) => { expect(await run({ keep })).toBe(true) })
+    it('also with a service, because there is no transcript it could write into', async () => { upload(); expect([await run(), session.file.value]).toEqual([true, null]) })
+    it('but something was written down: without a service that is all, with one the sound is looked through first', async () => {
+        const write = () => session.notes.add({ kind: 'decision', text: 'Fest im Stadtpark', person: '', at: 2 })
+        expect(await run({}, write)).toBe(true)
+        upload()
+        expect(await run({}, write)).toBe(false)
+    })
+    it('not above what somebody has typed', async () => { expect(await run({ purpose: 'dictation' }, () => doc().commands.setContent(`${doc().getHTML()}<p>Selbst getippt.</p>`))).toBe(false) })
+    it('it knows whether there was a voice, also before a pause: then the microphone is not the reason', async () => {
+        const speak = async () => { for (let i = 0; i < 8; i++) { fake.capture.micLevel.value = i % 2 ? 0.05 : 0.3; await pass(150) } fake.capture.micLevel.value = 0 }
+        expect([await run({}, async () => { await speak(); session.pause(); await pass(1000); session.resume(); await pass(1000) }), session.hasHeardVoice.value]).toEqual([true, true])
+        expect([await run(), session.hasHeardVoice.value]).toEqual([true, false])
+    })
+    it.each([['only the sound was wanted', { keep: 'audio' }], ['somebody has only read along', { purpose: 'captions' }]])('%s: then it is no surprise', async (name, options) => { expect(await run(options)).toBe(false) })
+    it('somebody was heard, or speech recognition has failed', async () => {
+        expect(await run({}, () => say('Guten Morgen.', 2))).toBe(false)
+        fake.engine.finish = async () => false
+        expect([await run(), session.isTextIncomplete.value]).toEqual([false, true])
+    })
+    it('the next recording begins without it', async () => {
+        await run()
+        await settle(start())
+        expect(session.hasNoWords.value).toBe(false)
+    })
+})
+
 describe('speech recognition is gone before the first word, and the page has promised the text for after the end', () => {
     let uploads, isTaken
     beforeEach(() => {
         app.unmount()
         uploads = []
         isTaken = true
-        startAudioUpload.mockImplementation(() => { const own = { stop() {}, pause() {}, resume() {}, cancel: vi.fn(), hasEndedEarly: () => false, finish: vi.fn(async () => isTaken) }; uploads.push(own); return own })
+        startAudioUpload.mockImplementation(() => { const own = { stop() {}, pause() {}, resume() {}, cancel: vi.fn(), hasEndedEarly: () => false, duration: () => 60, finish: vi.fn(async () => isTaken) }; uploads.push(own); return own })
         mount({ improves: true })
     })
     afterEach(() => { startAudioUpload.mockReset() })
@@ -316,7 +351,7 @@ describe('what the server gets to know for the more accurate text', () => {
     let details
     beforeEach(() => {
         app.unmount()
-        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, finish: async (all) => { details = all } })
+        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, duration: () => 60, finish: async (all) => { details = all } })
         mount({ improves: true })
     })
     afterEach(() => { startAudioUpload.mockReset() })
@@ -564,6 +599,124 @@ describe('after the end', () => {
         expect(saves).toBe(1)
     })
 
+    it('what somebody else writes down is stored by their browser: two of them at once, and Text refuses everything from then on', async () => {
+        await settle(start())
+        await say('Wir treffen uns im Stadtpark.', 2)
+        await settle(session.stop())
+        const tiptap = contents[7]
+        const handlers = []
+        let isByOthers = false
+        tiptap.state.plugins = [{ key: 'y-sync$' }]
+        tiptap.on = (event, handler) => handlers.push(handler)
+        const { dispatch } = tiptap.view
+        tiptap.view.dispatch = (tr) => {
+            const before = tiptap.state.doc
+            dispatch(tr)
+            const getMeta = () => ({ isChangeOrigin: isByOthers })
+            handlers.forEach(handler => handler({ editor: tiptap, transaction: { docChanged: tr.docChanged, before, doc: tr.doc, getMeta } }))
+        }
+        await settle(session.open({ fileId: 7, title: 'x' }, document.createElement('div')))
+        await session.notes.add({ kind: 'point', text: 'Es gibt Kuchen', person: '', at: null })
+        await pass(2000)
+        saves = 0
+        isByOthers = true
+        addNote(tiptap, { kind: 'point', text: 'Es gibt Saft', person: '', at: null })
+        await pass(3000)
+        expect([saves, session.notes.notes.value.map(({ text }) => text)]).toEqual([0, ['Es gibt Kuchen', 'Es gibt Saft']])
+        isByOthers = false
+        await session.notes.add({ kind: 'point', text: 'Es gibt Tee', person: '', at: null })
+        await pass(100)
+        expect(saves).toBe(1)
+    })
+
+    describe('Text refuses to store the document, because the file is another one than it knows', () => {
+        let service
+        let look
+        afterEach(() => { files.look = look; onSave = () => {} })
+        beforeEach(async () => {
+            await settle(start())
+            await say('Wir treffen uns im Stadtpark.', 2)
+            await settle(session.stop())
+            await settle(session.close())
+            const handlers = []
+            service = { bus: { on: (event, handler) => handlers.push(handler) }, refuse: () => handlers.forEach(handler => handler({ type: 3, data: { outsideChange: 'x' } })), save: vi.fn(async () => service.refuse()), forceSave: vi.fn(async () => {}) }
+            look = files.look
+            files.look = vi.fn()
+            onSave = service.refuse
+            const editorOf = () => ({ editor: contents[7], saveService: service, document: { lastSavedVersionTime: 100 }, dirty: false })
+            window.OCA = { ...window.OCA, Text: { ...window.OCA?.Text, editorComponents: { [Symbol.iterator]: function* () { yield editorOf() } } } }
+        })
+
+        it('the file has not everything when it is opened: if Text refuses to store it, that is said, and somebody can decide', async () => {
+            files.look.mockResolvedValue({ path: 'x.md', etag: 'a', mtime: 500, content: 'Etwas ganz anderes' })
+            await settle(session.open({ fileId: 7, title: 'x' }, document.createElement('div')))
+            await pass(15_000)
+            expect([session.isTextUnsaved.value, session.isChangedElsewhere.value, service.forceSave.mock.calls.length]).toEqual([true, true, 0])
+            // Somebody decides that this text counts
+            service.forceSave.mockImplementation(async () => { onSave = () => {}; files.look.mockResolvedValue({ path: 'x.md', etag: 'b', mtime: 500, content: contents[7].getText() }) })
+            await settle(session.keepThisText())
+            await pass(5000)
+            expect([session.isTextUnsaved.value, session.isChangedElsewhere.value, service.forceSave.mock.calls.length]).toEqual([false, false, 1])
+        })
+
+        it('it has an older state: this page puts it right, and nobody has to do anything', async () => {
+            const whole = contents[7].getText()
+            files.look.mockResolvedValue({ path: 'x.md', etag: 'a', mtime: 100, content: whole.replace('Stadtpark', 'Sta') })
+            service.forceSave.mockImplementation(async () => { onSave = () => {}; files.look.mockResolvedValue({ path: 'x.md', etag: 'b', mtime: 100, content: whole }) })
+            await settle(session.open({ fileId: 7, title: 'x' }, document.createElement('div')))
+            await pass(15_000)
+            expect([session.isTextUnsaved.value, session.isChangedElsewhere.value, service.forceSave.mock.calls.length]).toEqual([false, false, 1])
+        })
+
+        it('nothing is asked if the file has everything', async () => {
+            files.look.mockResolvedValue({ path: 'x.md', etag: 'a', mtime: 100, content: contents[7].getText() })
+            await settle(session.open({ fileId: 7, title: 'x' }, document.createElement('div')))
+            await pass(15_000)
+            expect(service.save).not.toHaveBeenCalled()
+        })
+    })
+
+    it('so are the topics, and what is taken back', async () => {
+        await settle(start())
+        await say('Wir treffen uns im Stadtpark.', 2)
+        await settle(session.stop())
+        await settle(session.open({ fileId: 7, title: 'x' }, document.createElement('div')))
+        await pass(2000)
+        saves = 0
+        expect(session.changeTopic('rename', { pos: 0, own: 'Nowhere' }, 'Fest')).toBeNull()
+        const { state, commands } = doc()
+        const before = state.doc
+        commands.undo = () => { state.doc = before; return true }
+        const takeBack = session.changeTopic('begin', session.getSections()[0], 'Fest')
+        await pass(100)
+        expect([saves, session.getTopics().map(({ title }) => title)]).toEqual([1, ['Fest']])
+        expect(takeBack()).toBe(true)
+        await pass(100)
+        expect([saves, session.getTopics()]).toEqual([2, []])
+    })
+
+    it.each([['everywhere', false], ['only there', true]])('and a name given to a voice, %s, and what is taken back', async (_, isOnlyThere) => {
+        await settle(start())
+        await say('Wir treffen uns im Stadtpark.', 2)
+        await settle(session.stop())
+        await settle(session.open({ fileId: 7, title: 'x' }, document.createElement('div')))
+        await pass(2000)
+        saves = 0
+        const { state, commands } = doc()
+        const before = state.doc
+        commands.undo = () => { state.doc = before; return true }
+        const [section] = session.getSections()
+        expect(session.namePerson('name:Nobody', { name: 'Clara', userId: null })).toBeNull()
+        await pass(100)
+        expect(saves).toBe(0)
+        const takeBack = session.namePerson(section.key, { name: 'Clara', userId: null }, isOnlyThere ? section : null)
+        await pass(100)
+        expect([saves, session.getSections()[0].name]).toEqual([1, 'Clara'])
+        expect(takeBack()).toBe(true)
+        await pass(100)
+        expect([saves, session.getSections()[0].name]).toEqual([2, section.name])
+    })
+
     it('a new title changes nothing', async () => {
         await settle(start())
         await say('Wir treffen uns im Stadtpark.', 2)
@@ -580,7 +733,7 @@ describe('after the end', () => {
 describe('if speech recognition stops in the middle, the page knows what there will be all the same', () => {
     it.each([['text', false, null], ['text-audio', false, 'sound'], ['text', true, 'text'], ['text-audio', true, 'text']])('keep: %s, more accurate text: %s → %s', async (keep, improves, expected) => {
         app.unmount()
-        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, finish: async () => {} })
+        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, duration: () => 60, finish: async () => {} })
         mount({ improves })
         await settle(start({ keep }))
         expect(session.goesOnWith.value).toBe(expected)
@@ -601,7 +754,7 @@ describe('if the video call was wanted as well, and only the microphone works', 
     it.each(['meeting', 'dictation'])('it is no edit, so the more accurate text takes its place (%s)', async (purpose) => {
         app.unmount()
         let details
-        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, finish: async (all) => { details = all } })
+        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, duration: () => 60, finish: async (all) => { details = all } })
         mount({ improves: true })
         await settle(start({ purpose, lacksCall: true }))
         await say('Wir treffen uns im Stadtpark.', 2)
@@ -620,6 +773,15 @@ describe('only the sound of a tab or the computer', () => {
         await say('Wir treffen uns im Stadtpark.', 2)
         await settle(session.stop())
         expect(listSections(doc())).toMatchObject([{ name: 'Person 1', userId: null }])
+    })
+    it('the recognizer of the browser gets the sound as soon as it is there, and only then', async () => {
+        const order = []
+        const { startCapture } = fake.capture
+        fake.capture.startCapture = async (...args) => { order.push('sound'); return startCapture?.(...args) }
+        fake.engine.begin = () => { order.push('begin') }
+        await settle(start({ source: 'both' }))
+        expect(order).toEqual(['sound', 'begin'])
+        fake.capture.startCapture = startCapture
     })
     describe('if nothing can recognize it', () => {
         beforeEach(() => { fake.capture.prepareDisplay = vi.fn(async () => {}) })
@@ -645,25 +807,38 @@ describe('only the sound of a tab or the computer', () => {
             await settle(started)
         })
     })
-    it.each([[true, false, ['share', 'connect']], [false, true, ['connect', 'share']], [false, false, ['connect', 'click', 'share']]])('is shared before Whisper loads, unless that has to be fetched first (there: %s, just clicked: %s)', async (isCached, isActive, expected) => {
+    it.each([
+        [true, 'opens', false, ['share', 'connect']],
+        // Loading the pack has used up the click, but the browser opens the dialog all the same: nobody has to press anything again
+        [false, 'opens', false, ['connect', 'share']],
+        [false, 'wants a click', false, ['connect', 'share', 'click', 'share']],
+        [false, 'opens', true, ['connect', 'click', 'share']],
+    ])('is shared before the engine gets ready, unless something has to be fetched first (there: %s, dialog: %s, page out of sight: %s)', async (isCached, dialog, isHidden, expected) => {
         const steps = []
-        model.isCached = isCached
-        vi.stubGlobal('navigator', Object.create(navigator, { userActivation: { value: { isActive } } }))
+        obstacle.loadsFirst = async () => !isCached
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(isHidden)
         const { connect } = fake.engine
-        fake.engine.connect = async (options) => { steps.push('connect'); if (options.needsClick()) steps.push('click'); return connect(options) }
-        fake.capture.prepareDisplay = async () => { steps.push('share') }
+        fake.engine.connect = async (options) => { steps.push('connect'); if (await options.needsClick()) steps.push('click'); return connect(options) }
+        fake.capture.prepareDisplay = async () => {
+            steps.push('share')
+            if (dialog === 'wants a click' && !steps.includes('click')) throw Object.assign(new Error('no'), { name: 'InvalidStateError' })
+        }
         await settle(start({ source: 'tab' }))
-        model.isCached = true
+        obstacle.loadsFirst = async () => false
+        hidden.mockRestore()
         expect(steps).toEqual(expected)
         expect(session.state.value).toBe('recording')
     })
-    it.each([['NotAllowedError', 'share'], ['AbortError', 'share-failed']])('whoever does not share anything then reads that, and the engine is let go (%s)', async (name, problem) => {
+    it.each([[false, 'NotAllowedError', 'share'], [true, 'NotAllowedError', 'share'], [false, 'AbortError', 'share-failed'], [true, 'AbortError', 'share-failed']])('whoever does not share anything then reads that, and the engine is let go (something to load: %s, %s)', async (loads, name, problem) => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         model.isCached = false
+        obstacle.loadsFirst = async () => loads
+        const { connect } = fake.engine
+        fake.engine.connect = async (options) => { expect(await options.needsClick()).toBe(false); return connect(options) }
         fake.engine.disconnect = vi.fn()
         fake.capture.prepareDisplay = async () => { throw Object.assign(new Error('no'), { name }) }
         await settle(start({ source: 'tab' }))
-        model.isCached = true
+        obstacle.loadsFirst = async () => false
         expect(session.problem.value).toBe(problem)
         expect(fake.engine.disconnect).toHaveBeenCalled()
         expect(fake.capture.isRecording.value).toBe(false)
@@ -675,7 +850,7 @@ describe('only the sound of a tab or the computer', () => {
     it('tells the server no name, so that it can tell the voices apart', async () => {
         app.unmount()
         let details
-        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, finish: async (all) => { details = all } })
+        startAudioUpload.mockReturnValue({ stop() {}, pause() {}, resume() {}, cancel() {}, hasEndedEarly: () => false, duration: () => 60, finish: async (all) => { details = all } })
         mount({ improves: true })
         await settle(start({ source: 'tab' }))
         await say('Wir treffen uns im Stadtpark.', 2)

@@ -212,7 +212,7 @@ function phraseTask(text) {
 export function phrase(kind, spoken, today = new Date()) {
     if (kind !== 'task') return kind === 'decision' ? phraseDecision(withDigits(spoken)) : withDigits(spoken)
     // First the deadline: it may stand anywhere, and "ich melde das morgen" means one, but "das morgen melden" may not
-    const { text, due } = takeDeadline(spoken, today)
+    const { text, due } = takeDeadline(spoken, today, { takesGuesses: true }) // for a form, which tells the other meaning
     const words = withDigits(text)
     const bare = words.replace(/[\s.!]+$/, '')
     return withDue(capitalize(phraseTask(words)) ?? (sayOnce(bare) === bare ? words : sayOnce(bare)), due)

@@ -5,11 +5,14 @@ const env = vi.hoisted(() => ({ state: {}, speech: 'unavailable', others: 'unava
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => env.state }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
-vi.mock('../../src/utils/webSpeech.js', () => ({
+vi.mock('../../src/utils/webSpeech.js', () => ({ hearsTracks: () => env.hearsTracks !== false,
     checkWebSpeechAvailability: vi.fn(async language => language === 'de' ? env.speech : env.others),
     installWebSpeechLanguage: vi.fn((language, timeoutMs) => Promise.race([env.install(), new Promise(resolve => setTimeout(() => resolve(false), timeoutMs))])),
     mapToBcp47: (lang) => lang,
 }))
+const http = vi.hoisted(() => ({ get: null }))
+vi.mock('@nextcloud/axios', () => ({ default: http }))
+vi.mock('@nextcloud/router', () => ({ generateUrl: path => path }))
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => typeof env.model === 'function' ? env.model() : env.model }))
 const fake = (name) => {
     const connectionState = ref('disconnected')
@@ -33,10 +36,13 @@ const fake = (name) => {
     return engine
 }
 vi.mock('../../src/composables/useClientSideTranscription.js', () => ({ useClientSideTranscription: () => fake('transformers') }))
-vi.mock('../../src/composables/engines/WhisperLiveKitAdapter.js', () => ({ useWhisperLiveKitAdapter: () => fake('whisperlivekit') }))
-vi.mock('../../src/composables/engines/WebSpeechAdapter.js', () => ({ useWebSpeechAdapter: () => fake('webspeech') }))
+vi.mock('../../src/composables/useBetterTranscription.js', () => ({ useBetterTranscription: () => fake('better') }))
+vi.mock('../../src/utils/betterChoice.js', () => ({ isBetterReady: async language => env.hasBetter && language === 'de' }))
+vi.mock('../../src/composables/engines/WhisperLiveKitAdapter.js', () => ({ useWhisperLiveKitAdapter: wsUrl => Object.assign(fake('whisperlivekit'), { wsUrl }) }))
+vi.mock('../../src/composables/engines/WebSpeechAdapter.js', () => ({ useWebSpeechAdapter: config => Object.assign(fake('webspeech'), { config, begin: vi.fn() }) }))
 
 import { useTranscriptionEngine } from '../../src/composables/useTranscriptionEngine.js'
+import { askSettings } from '../../src/utils/settingsNow.js'
 import { Cancelled } from '../../src/utils/engineProblem.js'
 import { forgetPacks, pack, prepareRecognizer } from '../../src/utils/languagePack.js'
 import { showError, showInfo } from '@nextcloud/dialogs'
@@ -64,6 +70,8 @@ beforeEach(() => {
     env.engines = []
     env.broken = []
     env.loading = {}
+    env.hasBetter = false
+    env.hearsTracks = true
     env.finishes = undefined
 })
 
@@ -80,6 +88,62 @@ describe('engine selection', () => {
         expect(engine.connectionState.value).toBe('disconnected')
         await engine.connect({})
         expect(engine.connectionState.value).toBe('connected')
+    })
+
+    it('takes the better recognition if somebody has chosen it, but not to read along and not in another language', async () => {
+        Object.assign(env, { hasBetter: true, speech: 'available' })
+        const taken = async (options) => { env.engines = []; await useTranscriptionEngine().connect(options); return env.engines.map(({ name }) => name) }
+        expect(await taken({ language: 'de' })).toEqual(['better'])
+        expect(await taken({ language: 'de', source: 'tab' })).toEqual(['better'])
+        expect(await taken({ language: 'de', readsAlong: true })).toEqual(['webspeech'])
+        env.others = 'available'
+        expect(await taken({ language: 'fr' })).toEqual(['webspeech'])
+        env.others = 'unavailable'
+        expect(await taken({ language: 'fr' })).toEqual(['transformers'])
+        // Something else takes over if neither it nor Whisper can be loaded
+        env.broken = ['better']
+        expect(await taken({ language: 'de' })).toEqual(['better', 'webspeech'])
+    })
+
+    it('takes Whisper if a server goes away in the middle: it is there earlier, and what is said meanwhile is lost', async () => {
+        Object.assign(env, { hasBetter: true })
+        env.state = { provider: 'whisperlivekit', wsUrl: 'ws://host/asr', language: 'de' }
+        const engine = useTranscriptionEngine()
+        await engine.connect({ language: 'de' })
+        env.engines[0].connectionState.value = 'reconnecting'
+        env.engines[0].options.onConnectionLost()
+        await vi.waitFor(() => expect(env.engines.map(({ name }) => name)).toEqual(['whisperlivekit', 'transformers']))
+        // … and the one of the browser goes before Whisper then, as for everybody else
+        Object.assign(env, { speech: 'available', engines: [] })
+        const other = useTranscriptionEngine()
+        await other.connect({ language: 'de' })
+        env.engines[0].connectionState.value = 'reconnecting'
+        env.engines[0].options.onConnectionLost()
+        await vi.waitFor(() => expect(env.engines.map(({ name }) => name)).toEqual(['whisperlivekit', 'webspeech']))
+    })
+
+    it('for a tab, the recognizer of the browser waits for the sound, and never listens to the microphone', async () => {
+        env.speech = 'available'
+        const engine = useTranscriptionEngine()
+        let sound = null
+        await engine.connect({ language: 'de', source: 'tab', getSound: () => sound })
+        const [own] = env.engines
+        expect([own.name, own.config.getTrack()]).toEqual(['webspeech', null])
+        sound = { getAudioTracks: () => ['the tab'] }
+        engine.begin()
+        expect([own.begin.mock.calls.length, own.config.getTrack()]).toEqual([1, 'the tab'])
+        await useTranscriptionEngine().connect({ language: 'de' })
+        expect(env.engines[1].config.getTrack).toBeUndefined()
+    })
+
+    it('if it gives up in the middle, Whisper goes on with the sound of the tab', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        env.speech = 'available'
+        const engine = useTranscriptionEngine()
+        await engine.connect({ language: 'de', source: 'tab', getSound: () => null })
+        env.engines[0].connectionState.value = 'failed'
+        await env.engines[0].options.onConnectionLost()
+        expect(engine.activeProvider.value).toBe('transformers')
     })
 
     it('reports what the user is waiting for', async () => {
@@ -141,7 +205,13 @@ describe('which one is used, or why there is none', () => {
         [null, 'downloadable', NEVER, 'missing', {}, 'pack-late'],
         [null, 'unavailable', null, 'missing', {}, 'no-recognizer'],
         [null, 'unavailable', null, 'missing', { others: 'available' }, 'no-language'],
-        [null, 'available', null, 'missing', TAB, 'no-model'],
+        [null, 'available', null, 'missing', TAB, 'webspeech'],
+        [null, 'downloadable', LOADS, 'missing', TAB, 'webspeech'],
+        [null, 'downloadable', REFUSED, 'missing', TAB, 'no-pack'],
+        // It would open the microphone instead
+        [null, 'available', null, 'missing', { ...TAB, hearsTracks: false }, 'no-model'],
+        [null, 'available', null, 'ready', { ...TAB, hearsTracks: false }, 'transformers'],
+        [null, 'available', null, 'missing', { hearsTracks: false }, 'webspeech'],
         [null, 'downloadable', REFUSED, 'offline', {}, 'offline'],
         [null, 'unavailable', null, 'offline', {}, 'offline'],
         // Whisper is loaded
@@ -150,7 +220,8 @@ describe('which one is used, or why there is none', () => {
         [null, 'downloadable', REFUSED, 'ready', {}, 'transformers'],
         [null, 'downloadable', NEVER, 'ready', {}, 'transformers'],
         [null, 'unavailable', null, 'ready', {}, 'transformers'],
-        [null, 'available', null, 'ready', TAB, 'transformers'],
+        [null, 'available', null, 'ready', TAB, 'webspeech'],
+        ['transformers', 'available', null, 'ready', TAB, 'transformers'],
         [null, 'unavailable', null, 'unknown', {}, 'transformers'],
         // Somebody has chosen: that comes first, and what comes next gets its language pack as well
         ['transformers', 'available', null, 'ready', {}, 'transformers'],
@@ -173,10 +244,10 @@ describe('which one is used, or why there is none', () => {
         // It is there, but does not begin
         [null, 'unavailable', null, 'ready', { broken: ['transformers'] }, 'engine'],
         [null, 'available', null, 'missing', { broken: ['webspeech'] }, 'engine'],
-    ])('chosen: %s, recognizer: %s, %o, Whisper: %s, %j → %s', async (provider, speech, install, model, { source, broken = [], others = 'unavailable', ...state }, expected) => {
+    ])('chosen: %s, recognizer: %s, %o, Whisper: %s, %j → %s', async (provider, speech, install, model, { source, broken = [], others = 'unavailable', hearsTracks = true, ...state }, expected) => {
         vi.useFakeTimers()
         vi.spyOn(console, 'error').mockImplementation(() => {})
-        Object.assign(env, { speech, model, broken, others, install: install ?? (() => { throw new Error('Nothing to load') }), state: { wsUrl: '', language: 'de', ...state, provider } })
+        Object.assign(env, { speech, model, broken, others, hearsTracks, install: install ?? (() => { throw new Error('Nothing to load') }), state: { wsUrl: '', language: 'de', ...state, provider } })
         const engine = useTranscriptionEngine()
         const connecting = engine.connect({ source }).then(() => engine.activeProvider.value, err => err.problem)
         await vi.advanceTimersByTimeAsync(60_000)
@@ -244,7 +315,7 @@ describe('which one is used, or why there is none', () => {
 
     it('nobody reads that a tab needs Whisper if the server of the organization is only away for a moment', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
-        Object.assign(env, { speech: 'available', model: 'missing', broken: ['whisperlivekit'], state: { provider: 'whisperlivekit', wsUrl: 'ws://host/asr', language: 'de' } })
+        Object.assign(env, { speech: 'available', hearsTracks: false, model: 'missing', broken: ['whisperlivekit'], state: { provider: 'whisperlivekit', wsUrl: 'ws://host/asr', language: 'de' } })
         const problem = await useTranscriptionEngine().connect(TAB).catch(err => err.problem)
         expect(problem).toBe('server-failed')
     })
@@ -929,5 +1000,70 @@ describe('the end of a recording', () => {
         expect(await engine.finish()).toBe(true) // engines that know nothing about it
         env.finishes = false
         expect(await engine.finish()).toBe(false)
+    })
+})
+
+describe('the page has been open for days, and the administrators have changed something', () => {
+    const OLD = 'wss://old.example.org/asr', NEW = 'wss://new.example.org/asr'
+    const answer = data => { http.get = vi.fn(async () => ({ data })) }
+    const connect = async () => {
+        askSettings()
+        const engine = useTranscriptionEngine()
+        await engine.connect({ language: 'de' })
+        return engine
+    }
+    beforeEach(() => { env.state = { provider: 'whisperlivekit', wsUrl: OLD, language: 'de' } })
+    afterEach(() => { vi.useRealTimers(); answer(null); askSettings() })
+
+    it('the sound goes to the server of now', async () => {
+        answer({ wsUrl: NEW, provider: 'whisperlivekit', transcriptionMode: 'auto' })
+        await connect()
+        expect(env.engines.map(({ name, wsUrl }) => [name, wsUrl])).toEqual([['whisperlivekit', NEW]])
+    })
+    it.each([
+        ['there is none any more', { wsUrl: '', provider: 'whisperlivekit' }],
+        ['they have chosen recognition in the browser', { wsUrl: OLD, provider: 'transformers' }],
+        ['this user has chosen “Only on this device” elsewhere', { wsUrl: OLD, provider: 'whisperlivekit', transcriptionMode: 'offline' }],
+    ])('and to no server if %s', async (_, now) => {
+        answer(now)
+        const engine = await connect()
+        expect(env.engines.map(({ name }) => name)).not.toContain('whisperlivekit')
+        expect(engine.activeProvider.value).toBe('transformers')
+    })
+    it('a server that does not answer holds up nobody: after two seconds the page goes on with what it knows', async () => {
+        vi.useFakeTimers()
+        http.get = vi.fn(() => new Promise(() => {}))
+        const connecting = connect()
+        await vi.advanceTimersByTimeAsync(1900)
+        expect(env.engines).toEqual([])
+        await vi.advanceTimersByTimeAsync(200)
+        await connecting
+        expect(env.engines[0]).toMatchObject({ name: 'whisperlivekit', wsUrl: OLD })
+    })
+    it('recognition in the browser does not wait for it at all', async () => {
+        env.state = { provider: 'transformers', wsUrl: OLD, language: 'de' }
+        http.get = vi.fn(() => new Promise(() => {}))
+        await connect()
+        expect(env.engines.map(({ name }) => name)).toEqual(['transformers'])
+    })
+    it('an answer that comes after the start counts for whatever takes over', async () => {
+        vi.useFakeTimers()
+        env.state = { provider: 'transformers', wsUrl: OLD, language: 'de' }
+        http.get = vi.fn(() => new Promise(resolve => { setTimeout(resolve, 5000, { data: { wsUrl: NEW, provider: 'transformers' } }) }))
+        await connect()
+        await vi.advanceTimersByTimeAsync(6000)
+        const lose = env.engines[0]
+        expect(lose.name).toBe('transformers')
+        lose.connectionState.value = 'failed'
+        lose.options.onConnectionLost()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(env.engines.filter(({ name }) => name === 'whisperlivekit').map(({ wsUrl }) => wsUrl)).toEqual([NEW])
+    })
+    it('if it takes over from the browser later, it is the server of the start', async () => {
+        env.state = { provider: 'transformers', wsUrl: OLD, language: 'de' }
+        env.broken = ['transformers']
+        answer({ wsUrl: NEW, provider: 'transformers' })
+        await connect()
+        expect(env.engines.at(-1)).toMatchObject({ name: 'whisperlivekit', wsUrl: NEW })
     })
 })

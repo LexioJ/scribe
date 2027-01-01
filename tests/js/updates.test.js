@@ -8,6 +8,7 @@ vi.mock('../../src/utils/tell.js', () => ({ tellError }))
 
 import '../../src/utils/lateParts.js'
 import { isUpdating, loadWithOwnMessage } from '../../src/utils/updates.js'
+import { isWithoutAnswer } from '../../src/composables/useConnection.js'
 import { downloadModel } from '../../src/utils/modelCache.js'
 
 const PAGE = '<!DOCTYPE html>\n<html class="ng-csp"><head><title>Nextcloud</title></head></html>'
@@ -30,6 +31,16 @@ describe('while Nextcloud is being updated', () => {
     })
     it('other errors stay what they are', async () => {
         expect([isUpdating(new Error('offline')), isUpdating({ response: { status: 500 } }), isUpdating({ response: { status: 503 } })]).toEqual([false, false, true])
+    })
+    it.each([502, 504])('%i comes from something in front of the server: that is as good as no connection, and the server has refused nothing', async (status) => {
+        axios.defaults.adapter = async (config) => { throw Object.assign(new Error(`Request failed with status code ${status}`), { config, request: {}, response: { status, data: '<h1>Bad Gateway</h1>', headers: {}, config } }) }
+        const err = await axios.put('/x', 'sound').catch(err => err)
+        expect([isWithoutAnswer(err), err.response, isUpdating(err)]).toEqual([true, undefined, false])
+    })
+    it('whatever the server itself refuses stays as it is', async () => {
+        axios.defaults.adapter = async (config) => { throw Object.assign(new Error('507'), { config, request: {}, response: { status: 507, data: '', headers: {}, config } }) }
+        const err = await axios.put('/x', 'sound').catch(err => err)
+        expect([isWithoutAnswer(err), err.response.status]).toEqual([false, 507])
     })
     it('a web page is not kept in place of the model', async () => {
         const put = vi.fn()

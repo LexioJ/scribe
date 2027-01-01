@@ -4,6 +4,7 @@ namespace OCA\Scribe\Controller;
 
 use OCA\Scribe\AppInfo\Application;
 use OCA\Scribe\Service\ConfigService;
+use OCA\Scribe\Service\SpeechService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 use OCP\AppFramework\Http\JSONResponse;
@@ -14,6 +15,7 @@ class SettingsController extends Controller {
     public function __construct(
         IRequest $request,
         private ConfigService $configService,
+        private SpeechService $speech,
         private IUserSession $userSession,
         private ?string $userId,
     ) {
@@ -40,11 +42,13 @@ class SettingsController extends Controller {
         try {
             return new JSONResponse([
                 'wsUrl' => $this->configService->getWsUrl(),
+                'provider' => $this->configService->getProvider(),
                 'language' => $this->configService->getUserLanguage($this->userId),
                 'defaultFolder' => $this->configService->getDefaultFolder($this->userId),
                 'requireConsent' => $this->configService->getRequireConsent(),
                 'transcriptionMode' => $this->configService->getUserTranscriptionMode($this->userId),
-                // For a page that was opened before somebody entered a word elsewhere
+                // A page may have been open for days. It asks with every start of a recording, see settingsNow.js.
+                'improvesTranscripts' => $this->speech->isReady(),
                 'allWords' => $this->configService->getAllWords($this->userId),
             ]);
         } catch (\Exception $e) {

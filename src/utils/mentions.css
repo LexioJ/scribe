@@ -1,0 +1,30 @@
+/*
+ * Whoever is spoken to by name: only their name, with a dotted line, because a click on it opens the card. A bubble or a picture in the
+ * middle of a sentence looks like something that has to be done. Above a section the bubble stays, there the times follow, and so it
+ * does in the overview: whoever has a task is recognized by the picture.
+ */
+:is(.workspace__editor, .talk__editor) .ProseMirror .mention {
+    cursor: pointer;
+}
+:is(.workspace__editor, .talk__editor) .ProseMirror > p > .mention:not(:has(+ em)) :is(.user-bubble__wrapper, .user-bubble__content) {
+    display: inline !important; /* Text and Nextcloud set these with strong rules of their own */
+    height: auto !important;
+    background: none !important;
+    color: inherit !important; /* The bubble of whoever is signed in has light letters for its dark ground */
+    cursor: pointer !important;
+    line-height: inherit !important;
+    vertical-align: baseline !important;
+}
+:is(.workspace__editor, .talk__editor) .ProseMirror > p > .mention:not(:has(+ em)) .user-bubble__avatar {
+    display: none !important;
+}
+:is(.workspace__editor, .talk__editor) .ProseMirror > p > .mention:not(:has(+ em)) .user-bubble__name {
+    display: inline-block !important; /* Text 8 writes spaces around the name, and there would be a gap in front of the comma */
+    overflow: visible !important; /* Otherwise it stands above the line */
+    padding: 0 !important;
+    border-bottom: 2px dotted var(--color-text-maxcontrast);
+    line-height: 1.25 !important; /* The line stands right below the letters */
+}
+:is(.workspace__editor, .talk__editor) .ProseMirror > p > .mention:not(:has(+ em)):hover .user-bubble__name {
+    border-bottom-style: solid;
+}

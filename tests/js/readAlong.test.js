@@ -106,7 +106,7 @@ describe('a recording', () => {
         const tiptap = createFakeTiptap()
         window.OCA = { Text: { createEditor: async ({ el, onLoaded }) => { el.innerHTML = '<div class="ProseMirror"></div>'; el.firstChild.editor = tiptap; setTimeout(onLoaded); return { save: async () => {}, destroy() {}, insertAtCursor() {} } } } }
         const file = { fileId: 7, title: 'Lecture', path: '/Scribe/Lecture.md', name: 'Lecture.md' }
-        files = { create: vi.fn(async () => file), createAudio: vi.fn(async () => ({ fileId: 8, name: 'Lecture.webm' })), keep: async () => file, rename: async () => file, remove: async () => {}, discard: async () => {}, release: async () => {} }
+        files = { create: vi.fn(async () => file), linkSound: vi.fn(async () => {}), lookForSounds: async () => ({ sounds: [], hasNone: true }), createAudio: vi.fn(async () => ({ fileId: 8, name: 'Lecture.webm' })), keep: async () => file, rename: async () => file, remove: async () => {}, discard: async () => {}, release: async () => {} }
         app = createApp({ setup() { session = useSession({ user: { uid: 'anna', displayName: 'Anna' }, files, improves: true }); return () => null } })
         app.mount(document.createElement('div'))
     })

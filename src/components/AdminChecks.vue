@@ -9,8 +9,8 @@
 				<strong>{{ check.name }}</strong>
 				<p>{{ check.text }}</p>
 			</div>
-			<NcButton v-if="check.action" @click="check.action.run">
-				{{ check.action.label }}
+			<NcButton v-for="{ label, run } in [check.action, check.otherAction].filter(Boolean)" :key="label" @click="run">
+				{{ label }}
 			</NcButton>
 		</li>
 	</ul>
@@ -23,7 +23,7 @@ import CheckIcon from 'vue-material-design-icons/Check.vue'
 import HintIcon from 'vue-material-design-icons/InformationOutline.vue'
 
 defineProps({
-	/** @type {Array<{id: string, name: string, text: string, state: 'busy'|'ok'|'hint'|'problem', action?: {label: string, run: () => void}}>} */
+	/** @type {Array<{id: string, name: string, text: string, state: 'busy'|'ok'|'hint'|'problem', action?: {label: string, run: () => void}, otherAction?: {label: string, run: () => void}}>} */
 	checks: { type: Array, required: true },
 })
 </script>

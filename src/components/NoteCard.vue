@@ -1,14 +1,14 @@
 <template>
     <form v-if="isEditing" class="note note--open" :class="{ 'note--has-choice': alternatives.length }" :aria-busy="isSaving" @submit.prevent="submit" @keydown.esc.stop="$emit('cancel')" @keydown.enter="confirm">
-        <ChoiceBar v-model="kind" class="note__kind" :label="t('scribe', 'Kind of entry')" :choices="KINDS.map(id => ({ id, label: kindName(id) }))" :is-readonly="isSaving" />
+        <ChoiceBar v-if="!isInReview" v-model="kind" class="note__kind" :label="t('scribe', 'Kind of entry')" :choices="KINDS.map(id => ({ id, label: kindName(id) }))" :is-readonly="isSaving" />
         <!-- Right below its kind, so only a task needs to show it again -->
         <label :for="`${id}-text`" :class="{ 'hidden-visually': !isTask }">{{ kindName(kind) }}</label>
         <!-- The cursor begins here, and whoever does not see the page should know at once whom it is proposed to -->
         <span v-if="isTask" :id="`${id}-who`" class="hidden-visually">{{ person ? t('scribe', 'Who: {name}', { name: person }, undefined, plain) : t('scribe', 'Who: nobody so far') }}</span>
-        <textarea :id="`${id}-text`" ref="field" :aria-describedby="isTask ? `${id}-who ${id}-news` : `${id}-news`" v-model="text" rows="3" maxlength="500" :readonly="isSaving" aria-keyshortcuts="Enter" />
+        <textarea :id="`${id}-text`" ref="field" :aria-describedby="[isTask && `${id}-who`, before && `${id}-before`, `${id}-news`].filter(Boolean).join(' ')" v-model="text" :rows="isTask && otherMeaning ? 2 : 3" maxlength="500" :readonly="isSaving" aria-keyshortcuts="Enter" />
         <!-- Text, person, date, buttons: as people go through it with Tab. Beside each other, so that all of it is in sight on an enlarged page. -->
         <div v-if="isTask" class="note__task">
-            <PersonField ref="personField" v-model="person" :label="t('scribe', 'Who')" :people="people" :is-readonly="isSaving" @typing="typedName = $event" />
+            <PersonField ref="personField" v-model="person" v-model:account="chosenAccount" :label="t('scribe', 'Who')" :people="people" :is-readonly="isSaving" @typing="typedName = $event" />
             <div class="note__due">
                 <label :for="`${id}-due`">{{ t('scribe', 'By when (optional)') }}</label>
                 <input
@@ -30,9 +30,16 @@
                 {{ note.id === undefined ? t('scribe', 'Save') : t('scribe', 'Accept') }}
             </NcButton>
             <NcButton variant="tertiary" @click="$emit('cancel')">{{ t('scribe', 'Cancel') }}</NcButton>
-            <NcButton v-if="!isSuggestion" variant="tertiary" @click="$emit('remove')">{{ t('scribe', 'Remove') }}</NcButton>
+            <NcButton v-if="!isSuggestion && !isInReview" variant="tertiary" @click="$emit('remove')">{{ t('scribe', 'Remove') }}</NcButton>
             <!-- Its place is always there if others work on it as well: the buttons do not move, and nobody has to scroll to see it. A screen reader tells it in any case. -->
             <p :id="`${id}-news`" :class="others || isSaving || isHalf ? 'note__news' : 'hidden-visually'" role="status">{{ news }}</p>
+            <!-- With the buttons, which stay in sight: above them it lay beneath them. Its room stays when somebody chooses another date. -->
+            <p v-if="isTask && otherMeaning" class="note__quote note__meaning" :style="{ visibility: meaningText ? undefined : 'hidden' }">
+                <!-- One short line: a longer one covers the date in a low column. The sentence stands on the card. -->
+                <span class="hidden-visually" role="status">{{ meaningText }}</span>
+                <span aria-hidden="true">{{ t('scribe', '“{quote}”', { quote: otherMeaning.said }, undefined, plain) }}</span>
+                {{ ' ' }}<button type="button" class="note__leave" :disabled="isSaving" @click="due = otherDay">{{ t('scribe', 'or {date}?', { date: dayName(otherDay, 'short') }, undefined, plain) }}</button>
+            </p>
         </div>
         <!-- Below the buttons, so that they stay where they are -->
         <p v-if="settledAs === 'accepted' || (settledAs && !others)" class="note__quote note__hint">
@@ -43,6 +50,14 @@
             {{ twinText }}
             <button type="button" class="note__leave" @click="$emit('cancel')">{{ t('scribe', 'Discard mine') }}</button>
         </p>
+        <!-- The form begins with what was settled later. Whoever compares it needs what stands there until now. -->
+        <p v-if="before" :id="`${id}-before`" class="note__quote">{{ t('scribe', 'Until now: {note}', { note: lineOf(before) }, undefined, plain) }}</p>
+        <!-- What was said around the place, for whoever compares both. Only the speech the AI means has a time and the color of the text: something else may begin beside it. -->
+        <div v-if="speeches.length" class="note__speeches" role="group" :aria-label="t('scribe', 'What was said before and after')">
+            <p v-for="(speech, i) in speeches" :key="i" class="note__quote" :class="{ 'is-it': speech.isIt }">
+                <strong v-if="speech.name">{{ speech.name }}</strong><template v-if="speech.isIt">{{ speech.name && ', ' }}<button v-if="canShowPlace" type="button" class="note__time" :title="t('scribe', 'Show what was said')" @click="$emit('goto', saidAt)">{{ shortTime(saidAt) }}</button><template v-else>{{ shortTime(saidAt) }}</template></template>{{ speech.name || speech.isIt ? ': ' : '' }}{{ t('scribe', '“{quote}”', { quote: speech.text }, undefined, plain) }}
+            </p>
+        </div>
         <!-- It changes with what somebody types -->
         <p v-if="quote || wasCatchingUp" class="note__quote">
             <template v-if="quote">{{ quoteParts[0] }}<button v-if="canShowPlace" type="button" class="note__time" :title="t('scribe', 'Show what was said')" @click="$emit('goto', saidAt ?? note.at)">{{ shortTime(saidAt ?? note.at) }}</button><template v-else>{{ shortTime(saidAt ?? note.at) }}</template>{{ quoteParts[1] }}</template>
@@ -61,15 +76,18 @@
     <div v-else class="note" :class="isSuggestion ? 'note--suggested' : 'note--accepted'">
         <SuggestionIcon v-if="isSuggestion" class="note__icon" :size="18" :title="t('scribe', 'Suggestion of the AI')" />
         <p class="note__text">
-            {{ note.person && `${note.person}: ` }}{{ note.text }}
+            <PersonAvatar v-if="account.userId" class="note__avatar" :name="note.person" :user-id="account.userId" :size="18" />{{ note.person && `${note.person}: ` }}{{ note.text }}
             <template v-if="note.at !== null">
                 <button v-if="canShowPlace" type="button" class="note__time" :title="t('scribe', 'Show what was said')" @click="$emit('goto', note.at)">{{ shortTime(note.at) }}</button>
                 <span v-else class="note__time note__time--plain">{{ shortTime(note.at) }}</span>
             </template>
-            {{ ' ' }}<ForYou :person="note.person" />
+            {{ ' ' }}<ForYou :person="account.choices.length ? '' : note.person" :user-id="account.userId" />
             {{ ' ' }}<span v-if="chatState === 'outdated'" class="note__sent">· {{ t('scribe', 'older version in the chat') }}</span>
         </p>
+        <p v-if="isSuggestion && meaningText" class="note__quote note__meaning">{{ meaningText }}</p>
+        <WhoIsMeant v-if="!isReadonly && (account.choices.length || answered)" ref="who" :name="answered?.name ?? note.person" :choices="account.choices" :height="answered?.height ?? null" @choose="choose" />
         <slot />
+        <slot v-if="isSuggestion" name="below" />
         <div v-if="isSuggestion" class="note__actions">
             <!-- Screen readers list buttons without what stands around them -->
             <NcButton variant="secondary" :aria-label="t('scribe', 'Accept: {note}', { note: note.text }, undefined, plain)" @click="$emit('accept')">{{ t('scribe', 'Accept') }}</NcButton>
@@ -89,11 +107,13 @@
                 <template #icon><PencilIcon :size="18" /></template>
             </NcButton>
         </div>
+        <!-- Behind the pencil, which stays beside the text -->
+        <slot v-if="!isSuggestion" name="below" />
     </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton } from '@nextcloud/vue'
 import SuggestionIcon from 'vue-material-design-icons/CreationOutline.vue'
@@ -101,14 +121,16 @@ import PencilIcon from 'vue-material-design-icons/PencilOutline.vue'
 import ChoiceBar from './ChoiceBar.vue'
 import ForYou from './ForYou.vue'
 import InChat from './InChat.vue'
+import PersonAvatar from './PersonAvatar.vue'
 import PersonField from './PersonField.vue'
+import WhoIsMeant from './WhoIsMeant.vue'
 import { isFirefox } from '../utils/browserPack.js'
-import { focusOn, isWithMouse } from '../utils/focus.js'
+import { focusOn, isNowhere, isWithMouse } from '../utils/focus.js'
 import { countOnce, isComposing } from '../utils/keys.js'
 import { scrollerOf } from '../utils/keepPlace.js'
 import { dateTask } from '../utils/deadline.js'
 import { isMeantYear, splitDue, withDue, withWholeYear } from '../utils/due.js'
-import { KINDS, kindName, writingText } from '../utils/noteKinds.js'
+import { KINDS, kindName, waitingText, writingText } from '../utils/noteKinds.js'
 import { lineOf, splitPerson } from '../utils/notes.js'
 import { shortTime } from '../utils/transcriptDocument.js'
 import { nameWeeks } from '../utils/weeks.js'
@@ -126,6 +148,8 @@ const props = defineProps({
     startsAt: { type: String, default: null },
     /** What was typed is on its way. The buttons stay as they are, otherwise the focus is lost. */
     isSaving: { type: Boolean, default: false },
+    /** … and waits until nobody else is writing in the line, see waitingFor in useLiveNotes() */
+    waiting: { type: Object, default: null },
     /** Everybody in the call, see listPeople() in talkCall.js */
     people: { type: Array, default: () => [] },
     /** What was said at the place of the note, and who said it */
@@ -134,11 +158,15 @@ const props = defineProps({
     isCatchingUp: { type: Boolean, default: false },
     /** Its end did not come in time. Whoever saves it now knows that. */
     isHalf: { type: Boolean, default: false },
+    /** What was said around the place, by several people: [{ name, text, isIt }], see readChanged(). In place of the quote. */
+    speeches: { type: Array, default: () => [] },
     /** … and when that was, if not at the time of the note */
     saidAt: { type: Number, default: null },
     speaker: { type: String, default: '' },
     /** … and on which day, for "bis Mittwoch" and "nächste Woche" */
     day: { type: Date, default: null },
+    /** "Nächsten Freitag" may be two days, see findOtherMeaning(). null: the date is certain */
+    otherMeaning: { type: Object, default: null },
     /** 'accepted' | 'dismissed' | null: what somebody else has done with this suggestion meanwhile */
     settledAs: { type: String, default: null },
     /** Another note that says the same as what stands in the form, see findTwin() */
@@ -147,6 +175,10 @@ const props = defineProps({
     alternatives: { type: Array, default: () => [] },
     /** Who else is writing something down right now, see createWhoWrites(). null: nobody else works on it */
     others: { type: Array, default: null },
+    /** The entry as it stands there, if the form begins with something else: what they have settled later */
+    before: { type: Object, default: null },
+    /** In the review of the minutes: the entry stays in its section, and is removed in the text */
+    isInReview: { type: Boolean, default: false },
     /** Whether the text is there to show the place. After the end the document is closed. */
     canShowPlace: { type: Boolean, default: true },
     /** Not while another form has something that is not saved yet */
@@ -163,6 +195,22 @@ const props = defineProps({
 const emit = defineEmits(['accept', 'edit', 'dismiss', 'remove', 'cancel', 'save', 'typing', 'choose', 'goto', 'post'])
 const plain = { escape: false, sanitize: false }
 
+/** Who that is, see accountFor() in useLiveNotes(). Not everywhere anybody knows it. */
+const accounts = inject('scribeAccounts', null)
+const NOBODY = { userId: null, choices: [] }
+const account = computed(() => accounts?.accountFor?.(props.note) ?? { ...NOBODY, userId: props.note.userId ?? null })
+/** { name, height } once somebody has said who is meant: the place stays, so that nothing moves away from under the mouse */
+const answered = ref(null)
+const who = ref(null)
+async function choose(userId) {
+    const box = who.value.$el
+    answered.value = { name: props.note.person, height: box.offsetHeight }
+    const { parentElement: card } = box
+    if (!await accounts.chooseAccount(props.note, userId)) answered.value = null
+    await nextTick()
+    if (isNowhere(card)) focusOn(card.querySelector('.note__actions button, [data-edit]') ?? card)
+}
+
 const id = useId()
 const field = ref(null)
 const personField = ref(null)
@@ -173,6 +221,8 @@ const isTask = computed(() => kind.value === 'task')
 const text = ref('')
 /** Only a task has fields for these two. Everywhere else they are a part of the text. */
 const person = ref('')
+/** … and the account of whoever stands there, null: only a name */
+const chosenAccount = ref(null)
 /** … and what somebody is typing there right now, null: nothing. It only counts if the form goes before they are done. */
 const typedName = ref(null)
 let proposedPerson = ''
@@ -190,6 +240,14 @@ let step = null
 // The time is a button in the middle of the sentence
 const quoteParts = computed(() => t('scribe', 'Said at {time}: “{quote}”', { quote: props.quote }, undefined, plain).split('{time}'))
 
+/** A wrong date without a hint would be worse than none. Only as long as it is one of the two. */
+const shownDue = computed(() => props.isEditing ? due.value : splitDue(props.note.text).due)
+const otherDay = computed(() => props.otherMeaning && (shownDue.value === props.otherMeaning.other ? props.otherMeaning.due : props.otherMeaning.other))
+const dayName = (day, length = 'long') => new Intl.DateTimeFormat(document.documentElement.lang || undefined, { weekday: length, day: 'numeric', month: length }).format(new Date(`${day}T00:00:00`))
+const meaningText = computed(() => props.otherMeaning && [props.otherMeaning.due, props.otherMeaning.other].includes(shownDue.value)
+    ? t('scribe', 'They said “{words}”. Here that is {date}.', { words: props.otherMeaning.said, date: dayName(shownDue.value) }, undefined, plain)
+    : '')
+
 const wasCatchingUp = ref(props.isCatchingUp)
 watch(() => props.isCatchingUp, () => { wasCatchingUp.value = true })
 
@@ -206,6 +264,7 @@ const rivalText = computed(() => {
 /** What others have to do with it, in one line */
 const twinText = computed(() => props.twin ? `${t('scribe', 'This seems to stand there already:')} ${t('scribe', '“{quote}”', { quote: lineOf(props.twin) }, undefined, plain)}` : '')
 const news = computed(() => {
+    if (props.isSaving && props.waiting) return waitingText(props.waiting)
     if (props.isSaving) return props.isNew ? t('scribe', 'Waiting for the end of the sentence …') : t('scribe', 'Saving …')
     if (props.isHalf) return t('scribe', 'The sentence goes on. Save it like this?')
     if (props.settledAs) return props.settledAs === 'accepted' ? t('scribe', 'Somebody else has just accepted this.') : t('scribe', 'Somebody else has just dismissed this.')
@@ -217,12 +276,13 @@ const tidy = (value) => value.replace(/\s+/g, ' ').trim()
 
 function fillIn(whole, name) {
     const parts = splitDue(whole)
-    setFields({ text: parts.text, person: name, due: parts.due, written: { due: parts.due, words: whole.slice(parts.text.length) } })
+    setFields({ text: parts.text, person: name, account: name === props.note.person ? account.value.userId : null, due: parts.due, written: { due: parts.due, words: whole.slice(parts.text.length) } })
 }
-const getFields = () => ({ text: text.value, person: person.value, due: due.value, written })
+const getFields = () => ({ text: text.value, person: person.value, account: chosenAccount.value, due: due.value, written })
 function setFields(values) {
     text.value = values.text
     person.value = proposedPerson = values.person
+    chosenAccount.value = values.account
     typedName.value = null
     due.value = values.due
     written = values.written
@@ -278,11 +338,11 @@ const withWeek = (words) => nameWeeks(words, props.day, props.note.text)
 function compose(name = tidy(person.value)) {
     const whole = tidy(text.value)
     if (!whole) return null
-    const { due: _, ...note } = props.note
+    const { due: _, userId: __, ...note } = props.note
     if (!isTask.value) return { ...note, kind: kind.value, text: withWeek(whole), person: '' }
     // "Jonas Wolf: Räume buchen", although there is a field for the person
     const typed = whole === proposed ? { text: whole } : splitPerson(whole, listNames())
-    return { ...note, kind: kind.value, text: withWeek(textWithDate(typed.text)), person: typed.person || name }
+    return { ...note, kind: kind.value, text: withWeek(textWithDate(typed.text)), person: typed.person || name, ...(chosenAccount.value && !typed.person && name === tidy(person.value) ? { userId: chosenAccount.value } : {}) }
 }
 /** What must not get lost: also half a name, and a name or a date without any task so far */
 function draft() {
@@ -412,6 +472,13 @@ onMounted(async () => {
     min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
+}
+.note--accepted > .who {
+    order: 1; /* behind the pencil, which stays beside the text */
+}
+.note__avatar {
+    margin-inline-end: 4px;
+    vertical-align: -4px;
 }
 .note__time {
     display: inline;
@@ -613,10 +680,23 @@ button.note__time:focus-visible,
 .note textarea {
     resize: vertical;
 }
+.note__meaning {
+    flex-basis: 100%;
+    margin-bottom: 4px;
+}
 .note__quote {
     margin: 0;
     color: var(--color-text-maxcontrast);
     font-size: .9em;
+}
+/* One below the other, and the one that matters stands out. The words of the others are only there to understand it. */
+.note__speeches {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.note__speeches .is-it {
+    color: var(--color-main-text);
 }
 /* A colon follows */
 .note__quote .note__time {

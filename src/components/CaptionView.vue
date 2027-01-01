@@ -4,9 +4,9 @@
             <div ref="content">
                 <!-- A screen reader reads every piece once, when it is finished. With the running text it began anew with every word. -->
                 <div role="log" aria-live="polite">
-                    <p v-for="segment in spoken" :key="segment.startTime + segment.text" class="captions__old" :class="{ 'captions__found': isAway && segment === found }">{{ segment.text }}</p>
+                    <template v-for="piece in pieces.slice(0, -1)" :key="piece.key"><p class="captions__old"><template v-for="(part, i) in piece.parts" :key="i"><span :data-passage="part.passage" :class="{ 'captions__found': isAway && part.passage === found, 'captions__begins': part.isBegin }">{{ part.text }}</span>{{ ' ' }}</template></p></template>
                 </div>
-                <p>{{ liveText || (spoken.length ? '' : t('scribe', 'The text appears here as soon as someone speaks.')) }}</p>
+                <p><template v-if="liveText"><template v-for="(part, i) in pieces.at(-1).parts" :key="i"><span :class="{ 'captions__begins': part.isBegin }">{{ part.text }}</span>{{ ' ' }}</template></template><template v-else-if="!spoken.length">{{ t('scribe', 'The text appears here as soon as someone speaks.') }}</template></p>
             </div>
         </div>
         <!-- At the top, so that they keep their place when the line below comes and goes. Without them nobody would find the keys. -->
@@ -42,6 +42,7 @@ import DownIcon from 'vue-material-design-icons/ArrowDown.vue'
 import NextIcon from 'vue-material-design-icons/ChevronDown.vue'
 import UpIcon from 'vue-material-design-icons/ChevronUp.vue'
 import CheckIcon from 'vue-material-design-icons/Check.vue'
+import { createPassages, splitWords } from '../utils/passages.js'
 import { useFollowEnd } from '../composables/useFollowEnd.js'
 import { isShortcut, isWithoutKeyboard } from '../utils/shortcuts.js'
 import { keepCaptionLook, LARGEST, readCaptionLook, SMALLEST } from '../utils/captionLook.js'
@@ -49,6 +50,12 @@ import { keepCaptionLook, LARGEST, readCaptionLook, SMALLEST } from '../utils/ca
 const props = defineProps({
     segments: { type: Array, required: true },
     liveText: { type: String, default: '' },
+    /** The same as it came: what it shows is a moment late with full stops */
+    newText: { type: String, default: null },
+    /** The running text begins one, whatever stands at the end of the finished text */
+    isNewSentence: { type: Boolean, default: false },
+    /** The ID of whoever the running text belongs to */
+    speaker: { type: String, default: null },
     isKept: { type: Boolean, default: false },
 })
 const emit = defineEmits(['keep'])
@@ -70,6 +77,27 @@ const textBox = ref(null)
 const content = ref(null)
 /** All of it: people look up what somebody said some minutes ago. A full stop often comes late, that is no line of its own. */
 const spoken = computed(() => props.segments.filter(({ text }) => /[\p{L}\p{N}]/u.test(text)))
+const keyOf = ({ startTime, text }) => startTime + text
+const update = createPassages()
+const begins = shallowRef([])
+watch([spoken, () => props.newText ?? props.liveText, () => props.speaker], ([now, text]) => { begins.value = update(now, text, { speaker: props.speaker, isNewSentence: props.isNewSentence }) }, { immediate: true })
+/** Each finished piece and the running text, cut where a passage begins. [{ key, parts: [{ text, passage, isBegin }] }] */
+const pieces = computed(() => {
+    let at = 0
+    return [...spoken.value, { text: props.liveText, isRunning: true }].map((segment) => {
+        const words = splitWords(segment.text)
+        // In front of a new passage the full stop stands at once
+        if (segment.isRunning && props.newText) splitWords(props.newText).forEach((word, i, all) => { if (all.length === words.length && begins.value.includes(at + i + 1)) words[i] = word })
+        const cuts = [0, ...begins.value.map((i) => i - at).filter((i) => i > 0 && i < words.length), words.length]
+        const parts = cuts.slice(0, -1).map((from, k) => ({
+            text: words.slice(from, cuts[k + 1]).join(' '),
+            passage: begins.value.filter((i) => i <= at + from).length,
+            isBegin: begins.value.includes(at + from),
+        }))
+        at += words.length
+        return { key: segment.isRunning ? '' : keyOf(segment), parts }
+    })
+})
 /** With the sentence before: a new one begins with two words, and nobody knows what they are about */
 const newest = computed(() => [spoken.value.at(-1)?.text, props.liveText].filter(Boolean).join(' '))
 
@@ -81,7 +109,7 @@ const { isAway, jumpToEnd } = useFollowEnd({ getScroller: () => textBox.value, c
 const hasKeys = inject('scribeHasKeys', true)
 const hintFor = (label, key) => hasKeys && !isWithoutKeyboard() ? `${label} (${key})` : label
 /** The passage they have got to. It is as bright as the newest one, so that nobody has to look for it. */
-const found = shallowRef(null)
+const found = ref(null)
 watch(isAway, (is) => { if (!is) found.value = null })
 const canLookBack = ref(false)
 /** Also when only the window or the letters of the browser change, for example in a pause */
@@ -94,11 +122,14 @@ function step(direction) {
     if (!canLookBack.value) return
     const box = textBox.value
     const top = box.getBoundingClientRect().top + ABOVE_PX
-    const passages = [...content.value.querySelectorAll('.captions__old')].map((element, i) => ({ segment: spoken.value[i], from: element.getBoundingClientRect().top - top }))
+    // Several pieces may belong to one passage: where its first one stands
+    const passages = [...content.value.querySelectorAll('[data-passage]')]
+        .map((element) => ({ passage: Number(element.dataset.passage), from: element.getBoundingClientRect().top - top }))
+        .filter(({ passage }, i, all) => passage !== all[i - 1]?.passage)
     const next = direction < 0 ? passages.findLast(({ from }) => from < -1) ?? passages[0] : passages.find(({ from }) => from > 1)
     // Behind the last one that fits it is the end, and then it goes along again
     if (!next || box.scrollTop + next.from > box.scrollHeight - box.clientHeight) return jumpToEnd()
-    found.value = next.segment
+    found.value = next.passage
     box.scrollTop += next.from
 }
 /** Not up and down: these move the text by a little, as everywhere */
@@ -150,8 +181,20 @@ async function goToEnd() {
     line-height: 1.35;
     font-weight: 600;
 }
+/* The newest line does not stick to the edge */
+.captions__text > div {
+    padding-block-end: .4em;
+}
+/* In one line, see inLine */
+.captions__text [role="log"],
 .captions__text p {
-    margin: 0 0 .4em;
+    display: inline;
+    margin: 0;
+}
+.captions__text .captions__begins::before {
+    display: block;
+    height: .4em;
+    content: '';
 }
 .captions__text .captions__old {
     color: var(--soft);

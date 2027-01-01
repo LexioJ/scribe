@@ -207,7 +207,7 @@ it('what has come while another transcript was open waits, also after loading th
     await settle()
     scope.stop()
     begin()
-    expect(look.take(7)).toEqual({ answers: ['found'], last: null, renames: [{ from: 'Person 2', to: 'Eva' }], replaced: [] })
+    expect(look.take(7)).toEqual({ answers: ['found'], last: null, renames: [{ from: 'Person 2', to: 'Eva' }], replaced: [], checks: [], entries: [] })
 })
 it('nobody else in this browser gets to see it', async () => {
     look.start(7, short)
@@ -231,4 +231,22 @@ describe('how long it still takes', () => {
         ['nobody knows if it takes much longer', { done: 3, answeredAt: 3 * MIN }, 6 * MIN, null],
         ['… also if nothing comes at all', {}, 3 * MIN, null],
     ])('%s', (_, more, now, expected) => { expect(minutesLeft(run(more), now)).toBe(expected) })
+})
+it('asks for the rest about the same entries, also if somebody has written down another one meanwhile: the answers that are there stay', async () => {
+    const entries = [{ kind: 'decision', text: 'Das Fest ist im Mai', person: '', at: 0 }]
+    look.start(7, { ...short, entries })
+    expect(asked).toHaveLength(2)
+    expect(asked.map(({ prompt }) => prompt.includes('=== Entries so far'))).toEqual([false, true])
+    asked[0].answer('first')
+    await settle()
+    scope.stop()
+    begin()
+    asked.length = 0
+    look.start(7, { ...short, entries: [...entries, { kind: 'decision', text: 'Neu', person: '', at: 1 }] })
+    expect(look.find(7).known).toBe(1)
+    expect(asked).toHaveLength(1)
+    expect(asked[0].prompt).not.toContain('Neu')
+    asked[0].answer('second')
+    await settle()
+    expect(look.take(7)).toMatchObject({ answers: ['first'], checks: ['second'], last: null, entries })
 })

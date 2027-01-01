@@ -84,10 +84,28 @@ class ConfigService {
         $this->config->setAppValue(Application::APP_ID, 'show_overview', $show ? 'true' : 'false');
     }
 
+    /** Whether browsers keep a recording, encrypted, until it is stored on the server */
+    public function getKeepsUnsent(): bool {
+        return $this->config->getAppValue(Application::APP_ID, 'keep_unsent', 'true') === 'true';
+    }
+
+    public function setKeepsUnsent(bool $keeps): void {
+        $this->config->setAppValue(Application::APP_ID, 'keep_unsent', $keeps ? 'true' : 'false');
+    }
+
     /** For jobs in the background: such a process may have read the settings long ago, see ServiceSettings::refresh() */
     public function refresh(string $userId): void {
         $this->appConfig->clearCache();
         $this->userConfig->clearCache($userId);
+    }
+
+    /** Whether Scribe can be opened without a connection. Switched off, browsers forget what they have kept for it, see WorkerController */
+    public function getStartsOffline(): bool {
+        return $this->config->getAppValue(Application::APP_ID, 'starts_offline', 'true') === 'true';
+    }
+
+    public function setStartsOffline(bool $starts): void {
+        $this->config->setAppValue(Application::APP_ID, 'starts_offline', $starts ? 'true' : 'false');
     }
 
     /** @return list<array{word: string, heard: list<string>}> Words of the organisation */
@@ -203,5 +221,19 @@ class ConfigService {
         }
 
         return $language;
+    }
+
+    /** The page asks again for the same minutes if nobody has answered. Only the last ones, and only for some minutes. */
+    private const MINUTES_SECONDS = 1800;
+
+    public function rememberMinutes(string $userId, string $attempt, int $fileId): void {
+        $this->config->setUserValue($userId, Application::APP_ID, 'last_minutes', json_encode([$attempt, $fileId, time()], JSON_THROW_ON_ERROR));
+    }
+
+    /** @return int the document this very try has made, 0 if it has made none */
+    public function minutesOf(string $userId, string $attempt): int {
+        $last = json_decode($this->config->getUserValue($userId, Application::APP_ID, 'last_minutes', ''), true);
+        [$own, $fileId, $time] = is_array($last) && count($last) === 3 ? $last : ['', 0, 0];
+        return $own === $attempt && $time > time() - self::MINUTES_SECONDS ? (int)$fileId : 0;
     }
 }

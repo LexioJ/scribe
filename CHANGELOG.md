@@ -5,6 +5,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2027-01-01
+
+With 1.5.0, a transcript becomes something you keep working with: listen to the meeting again while you read, jump straight to the right topic, and find every word again. And Scribe now writes along even where there is no connection.
+
+### Highlights
+- **Listen while you read.** If you keep the sound ("Text and audio recording"), a player stands above the transcript, also weeks later. Click the timeline or a time in the text to hear that moment: what you hear is highlighted, and the text follows. Sharing a transcript does not share its sound
+- **Divide a long meeting into topics.** Press `P` (`T` in German) or "New topic" when something new begins, or add topics afterwards, exactly at the word where they start. The timeline shows when each one began and how long it took, and a click takes you there
+- **Keep recording when the connection breaks off.** Until a recording is stored on the server, it also lies on your device, encrypted, and Scribe stores the rest as soon as it can, even after a crash of the browser. Stay signed in until then, because Edge and Firefox, for example, delete it when you sign out. Calls in Talk and reading along keep nothing on the device
+- **Open Scribe without a connection.** Once you have recorded something in a browser, or installed Scribe as an app, it also opens there on the way. Record a meeting or a dictation, read the text, and find it as a transcript when you are connected again. Your settings say whether everything is ready
+- **Bring your transcripts from other programs.** Open a subtitle file (SRT or VTT), for example from Teams, Zoom, Buzz or MacWhisper, and it becomes a transcript with timeline and minutes, and with the names that stand in the file. You can put the recording beside it, and no speech service is needed
+
+### Added
+- **Topics from your agenda**: if the transcript has an agenda, "New topic" proposes the next item, and the others are one click away. Your own title is just as welcome
+- **Topics during calls in Talk**: begin one with a click or the same key as in the app. If the Agenda Bot leads through the meeting, every item it begins becomes a topic by itself
+- **Put a topic in the right place**: click its heading in the text, or its title in the timeline, to move it sentence by sentence, earlier or later, or to give it another title
+- **Lead the meeting from Scribe**: if the Agenda Bot is switched on, moderators have a tick beside the present item in the tab in Talk. One click finishes it and goes on to the next one, and a list takes you to any other item, also back to one that is done. Everybody sees it in the chat, and the bot needs nothing new. A click on the line itself shows the whole agenda, for everybody who works on the transcript
+- **Forgot the suggestions during a call?** Once its transcript is finished, the AI can look through all of it in the tab in Talk as well, and suggest what to write down. It gets nothing before you click, and only what you accept is kept
+- **Search in the text**: every place is marked, with who said it and when. Enter leads to the next one, and the sound goes there with you. "Muller" and "Mueller" find "Müller" as well
+- **Listen while you write**: Ctrl and the full stop plays and stops, Ctrl and the comma goes back 5 seconds, and your cursor stays in the text. You can also hear a voice before you give it a name
+- **Scribe in a window of its own**: install it from Chrome or Edge, and it has its own window and icon. A right click on the icon leads straight to "New meeting" or "New dictation", and "Open with Scribe" opens subtitles from the files of your computer
+- **Fewer mistakes on a strong computer**: with a good graphics card, you can choose a more accurate speech recognition for German and English in your personal settings, once an administrator has loaded it. It runs in your browser, and its text comes a few seconds later
+- **Changed your mind in the same meeting?** People decide on May 3 and an hour later take May 4: if the suggestions of the AI are switched on and it notices that, the entry says so and shows what was said. You decide whether to change it, also in calls in Talk and in the draft of the minutes
+- **Suggested tasks** come with whoever takes them on, and "by next Friday" becomes a date. If you meant the other Friday, one click puts it in
+- **Tasks belong to a person, not only to a name**: colleagues with an account stand there with their picture, and a task you post in a call reaches exactly this person. If two have the same name, Scribe asks which one is meant
+- **Who is that?** In "Anna, could you …", a click on the name (or Alt and Enter) shows a colleague's picture and their tasks in the transcript. From there you can write to them in Talk or open their profile, and nobody is notified
+- **Transcript and sound stay together**, wherever you move them in Files, and a new title is that of both. When you delete a transcript, you choose whether its sound goes as well
+- **The screen stays on** while Scribe records and you can see it, and the title of the tab says for how long it has been recording
+- **Speaking counts as being there**: if your organization signs out whoever does nothing for a while, a recording goes on as long as somebody speaks. One that is paused or silent for that long is finished and stored first
+
+### Changed
+- **Live text in Chrome is easier to read**: it has capitals and many of its full stops, in German and English, from Chrome 151 on (not yet in calls in Talk)
+- **Video calls and other tabs, in Chrome**: the text of what you hear there appears while people speak, with nothing to set up, and the sound stays on your device
+- **Reading along**, the large text for people who are hard of hearing, comes in passages, which begin after a pause or at the end of a sentence
+- **Going on with a transcript in Talk** takes one click, and the button stands near the top as long as the call goes on
+- **Your own headings stay** in their place when the more accurate text of a speech service arrives after the recording
+- **"Remember for the future"** in "Correct a word" is now your choice: tick it for names and terms, and ordinary words stay as they are
+- **Small things that help**: "Check names" leads from one voice without a name to the next, and Scribe tells you when the sharing of a tab has ended. If a recording is empty or you cannot find somebody to share with, it says what may help
+
+### Fixed
+- **Privacy, "Only on this device"**: pages that were already open when you chose it did not know of it yet. They still sent the sound to the speech service for the more accurate text and used the captions of Talk, if your organization has set these up (since 1.2.0). Now your choice counts from the next recording on, everywhere. If an earlier recording has no text at all, its sound still goes there to get one, and the page says so
+- **Privacy, a live speech server that was replaced or switched off**: pages that were already open went on using it (since 1.2.0). Now Scribe asks at every start which one to use, and only a recording that is running stays with its server
+- **Privacy, old addresses and API keys**: the administration settings show those that are still saved but no longer used, and one click removes them
+- **Lost text, two people in the same transcript** on Nextcloud 34: in rare cases, nothing more got into the file, although both saw the whole text. Scribe now avoids that and puts such files right when you open them. If the file was changed elsewhere, you decide which text counts
+- **Lost text, two people in the overview**: if one moved an entry while the other was typing in it, those words were lost. Now the entry waits until they have stopped, and only what is typed in the very moment it moves can still go missing
+- **Calls in Talk, a transcript that began twice**: in rare cases, its title and the first sentences stood there twice, if somebody opened it in the very moment it was stored for the first time. Now Scribe stores it right at the start and invites others only then
+- **Lost text, Chrome's speech recognition**: if it got stuck, the live text could stay away until the end. Now Scribe notices after a few seconds and starts it again
+- **Names you correct** are stored at once, also if you close the page right after
+- **The more accurate text** no longer repeats sentences, and keeps the people you clicked, also where the speech recognition leaves out the full stops
+- **Everyday reliability**: pressing a button again on a slow connection makes no second message, document or file, and a transcript you choose in the list opens at its beginning
+
+### For administrators
+- **Please do once after the update:** if you run [workers for AI tasks](https://docs.nextcloud.com/server/latest/admin_manual/ai/overview.html#improve-ai-task-pickup-speed) or `occ background-job:worker`, start them again, because until then they keep the old program. Nextcloud All-in-One does that by itself within 5 minutes. Pages of Scribe that are still open have to be loaded once more
+- **Your choice:** browsers now keep recordings until they are stored, and Scribe opens without a connection. Both can be switched off under **Administration settings → Scribe → Without a connection**, and [the guide](https://github.com/LexioJ/scribe/blob/main/docs/SETTINGS_GUIDE.md#without-a-connection) says what lies on a device, how long, and who can open it
+
 ## [1.4.4] - 2026-12-31
 
 **For administrators who have set up a speech service or an AI for texts:** install this version. Then start your [workers for AI tasks](https://docs.nextcloud.com/server/latest/admin_manual/ai/overview.html#improve-ai-task-pickup-speed) again if you run any, because they keep the old program until then (Nextcloud All-in-One does that by itself every 5 minutes). The same goes for `occ background-job:worker`, if you use it instead of cron. Nothing else has to be done.

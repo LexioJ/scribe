@@ -167,6 +167,36 @@ describe('admin settings', () => {
         })
     })
 
+    it('half a better recognition can be loaded to its end or taken away', async () => {
+        env.axios.delete = vi.fn(async () => ({ data: {} }))
+        const { check } = await open({ betterStatus: 'partial' })
+        const buttons = () => [...check('better').querySelectorAll('button')]
+        expect(buttons().map(button => button.textContent.trim())).toEqual(['Load missing files', 'Remove from the server'])
+        buttons()[1].click()
+        await flush()
+        expect(env.axios.delete).toHaveBeenCalledTimes(1)
+        expect(buttons().map(button => button.textContent.trim())).toEqual(['Load now (376 MB)'])
+    })
+
+    it('offers the better recognition with size and licence, loads it, and takes it away again', async () => {
+        env.axios.delete = vi.fn(async () => ({ data: {} }))
+        const { root, check } = await open({ betterStatus: 'not_downloaded' })
+        const row = () => check('better')
+        expect(row().dataset.state).toBe('hint')
+        expect(row().textContent).toMatch(/strong graphics card.*376 MB on this server, and every browser loads that once.*Apache License 2\.0.*Load now \(376 MB\)/)
+        row().querySelector('button').click()
+        await flush()
+        const ID = { params: { id: 'onnx-community/cohere-transcribe-2.0-nano-ONNX' } }
+        expect(env.axios.post).toHaveBeenCalledWith('/apps/scribe/api/models/download', null, ID)
+        expect(row().dataset.state).toBe('ok')
+        expect(row().textContent).toContain('Everybody can now switch it on in their personal settings')
+        expect(root.querySelectorAll('[data-check=model][data-state=ok]')).toHaveLength(1)
+        row().querySelector('button').click()
+        await flush()
+        expect(env.axios.delete).toHaveBeenCalledWith('/apps/scribe/api/models', ID)
+        expect(row().dataset.state).toBe('hint')
+    })
+
     it('says on a new server what works already, and what Whisper is good for, without an alarm', async () => {
         const { root, check, radio } = await open({ provider: null, modelStatus: 'not_downloaded' })
         expect(check('browser').dataset.state).toBe('ok')

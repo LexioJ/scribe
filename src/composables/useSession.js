@@ -1,33 +1,43 @@
 import { ref, shallowRef, computed, watch, onScopeDispose } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
-import { findObstacle } from '../utils/engineObstacle.js'
+import { fullTitle } from '../utils/documentTitle.js'
+import { findObstacle, loadsFirst } from '../utils/engineObstacle.js'
 import { Cancelled, NoEngine, packText } from '../utils/engineProblem.js'
 import { pack } from '../utils/languagePack.js'
 import { findMicrophoneProblem } from '../utils/microphoneProblem.js'
-import { canCacheModels, isModelCached } from '../utils/modelCache.js'
-import { tellNews } from '../utils/tell.js'
+import { tellError, tellNews } from '../utils/tell.js'
+import { SECOND_MS, secondText } from '../utils/savedText.js'
 import { useTranscriptionEngine, ConnectionState, Provider } from './useTranscriptionEngine.js'
+import { isWithoutAnswer } from './useConnection.js'
 import { useAudioCapture } from './useAudioCapture.js'
 import { startAudioUpload } from './useAudioUpload.js'
+import { useKeptRecording } from './useKeptRecording.js'
 import { useLiveNotes } from './useLiveNotes.js'
+import { REFUSED } from '../utils/topicSteps.js'
 import { useLookThrough } from './useLookThrough.js'
 import { useSpeakers } from './useSpeakers.js'
 import { useTextEditor } from './useTextEditor.js'
 import { useTranscriptBuffer } from './useTranscriptBuffer.js'
 import { useHearing } from './useHearing.js'
 import { useLookAgain } from './useLookAgain.js'
-import { useLevelHint } from './useLevelHint.js'
+import { useCalmText } from './useCalmText.js'
+import { QUIET_LEVEL, useLevelHint } from './useLevelHint.js'
 import { useMicMeter } from './useMicMeter.js'
+import { takeOwnChange } from '../utils/othersWriting.js'
 import { hasOverview, renamePerson, textForMinutes } from '../utils/notesDocument.js'
+import { writeDocument } from '../utils/documentMarkdown.js'
 import { createPaper } from '../utils/notesOnPaper.js'
-import { dropRepeatedStart } from '../utils/sections.js'
+import { dropRepeatedStart, endsSentence } from '../utils/sections.js'
 import { followWords } from '../utils/words.js'
 import { Purpose, PURPOSES, defaultTitles } from '../utils/purposes.js'
 import { createServerText } from '../utils/serverText.js'
 import { soundToKeep } from '../utils/startChoice.js'
+import { withIndex } from '../utils/webmIndex.js'
 import { certainLanguage } from '../utils/textLanguage.js'
 import { personKey } from '../utils/transcriptDocument.js'
 import { validateSpeakerName } from '../utils/validation.js'
+import { escapeMarkdown, isStored } from '../utils/transcriptText.js'
+import { completeFile, fingerprint, STATE_VERSION } from '../utils/unsentText.js'
 import { ANSWER_MS, limited } from '../utils/limited.js'
 import { storeDocument } from '../utils/storeDocument.js'
 import { createDivider } from '../utils/personAt.js'
@@ -36,6 +46,8 @@ import { debug, warn, error } from '../utils/logger.js'
 
 // Continuous speech is written to the document in portions of this size, so
 // the transcript keeps growing even if nobody pauses
+/** Between two levels, also behind another tab. After more than that nobody knows how loud it was. */
+const LONGEST_LEVEL_MS = 1000
 const MAX_LIVE_CHARS = 300
 
 // The server is often back before anybody could read a warning, and nothing is lost
@@ -61,11 +73,24 @@ const LATE_S = 10
 /** Of what is being said right now, so much tells whether it is still the same */
 const BEGINNING = 12
 
+/** Whoever has just begun a sentence when they press the key announces the new topic with it. */
+const ANNOUNCED_S = 0.5
+/** While a topic begins, the sentence under way may take so long at most to end. Without a full stop nobody knows where that is. */
+const SENTENCE_MS = 10_000
+/** Between two words, this is no hesitation in the middle of a sentence */
+const PAUSE_S = 1
+
 /** A server that says so soon that there can be no file is told at once, if nobody has said anything yet. Later nothing may get lost. */
 const AT_ONCE_MS = 5000
 
+/** Text stores every 30 seconds at the latest, and the document may change once a second */
+const KNOWN_STATES = 400
 /** So often the page looks into the file while somebody goes on typing */
 const MAX_LOOKS = 3
+/** After a document was opened */
+const OPENED_MS = 3000
+/** Whoever closes a transcript waits so long at most for an entry that waits for somebody else, see whenQuiet() in useLiveNotes() */
+const MOVING_MS = 5000
 /** So long the document stays open at most until Text knows itself that everything is stored, see settle(). Mostly less than a second. */
 const SETTLE_MS = 5000
 /** … after a recording or a new entry nobody waits for it, but the page may be closed soon */
@@ -83,34 +108,42 @@ const ENOUGH_SENTENCES = 3
  *
  * idle → connecting → recording ⇄ paused → finishing → done
  * Anything that goes wrong before recording leads to 'failed' with a `problem`:
- * 'microphone' | 'share' | 'engine' | 'document'
+ * 'microphone' | 'share' | 'engine' | 'document' | 'offline'
  *
  * @param {object} options
  * @param {{uid: string, displayName: string}} options.user
  * @param {ReturnType<import('./useTranscriptFiles.js').useTranscriptFiles>} options.files
- * @param {boolean} options.improves Whether a service writes a more accurate text afterwards
+ * @param {boolean|(() => boolean)} options.improves Whether a service writes a more accurate text afterwards, as the page says it before the start
+ * @param {() => Promise<boolean>} options.mayImprove … and as it is chosen now. It fails as long as the server does not say.
  * @param {() => Array<{word: string, heard: string[]}>} options.getWords Right spellings
  * @param {boolean} options.hasAi Whether an AI can suggest what to write down
+ * @param {() => void} options.onLeft Something of the recording could not be sent, and waits on this device now, see useUnsent()
  * @param {(run: object) => void} options.onLooked The AI has looked through a transcript, or could not, see useLookThrough(). `count` is null if another one is open.
  * @param {(what: 'title'|'text') => boolean} options.isOccupied Whether something is open on the page that needs the document or its file,
  *   so that a new title or the more accurate text has to wait
  * @param {() => boolean} options.isNeeded Whether somebody is still typing something for this transcript, so that it has to stay
  */
-export function useSession({ user, files, improves = false, getWords = () => [], hasAi = false, onLooked = () => {}, isNeeded = () => false, isOccupied = () => false }) {
+export function useSession({ user, files, improves = false, mayImprove = async () => true, getWords = () => [], hasAi = false, onLooked = () => {}, onLeft = () => {}, isNeeded = () => false, isOccupied = () => false }) {
     const state = ref('idle')
     const problem = ref(null)
     const purpose = ref(null)
     const title = ref('')
     const file = ref(null)
     const audioFile = ref(null)
+    /** Changes as soon as the server knows of a new sound for the transcript on the page */
+    const soundsLinked = ref(0)
     const audioFailed = ref(false)
     /** The server still gets a sound recording, maybe one of the transcript before */
     const soundsUnderWay = ref(0)
     const isTextIncomplete = ref(false)
+    /** Text was wanted, speech recognition has listened all the time, and has not recognized a word. Not if a service still looks for some in the sound, and not above what somebody has typed. */
+    const hasNoWords = ref(false)
     /** Speech recognition was gone before the first word, and the service does not have the sound: there will be no text */
     const hasLostText = ref(false)
     /** What was said stands only on this page: it could not be stored */
     const isTextUnsaved = ref(false)
+    /** … because somebody else has written the file, and Text stores nothing any more */
+    const isChangedElsewhere = ref(false)
     /** The Text app locks an open file. While it is renamed or replaced, the page has no text. */
     const isTextAway = ref(false)
 
@@ -119,10 +152,12 @@ export function useSession({ user, files, improves = false, getWords = () => [],
 
     /** The microphone went away during the recording: null | { isForbidden, hearsCall: there is still the sound of a tab } */
     const lostMicrophone = ref(null)
-    const isDeaf = computed(() => lostMicrophone.value?.hearsCall === false)
+    /** Sharing has ended during the recording: null | { hearsMicrophone: there is still the microphone } */
+    const lostShare = ref(null)
+    const isDeaf = computed(() => lostMicrophone.value?.hearsCall === false || lostShare.value?.hearsMicrophone === false)
     const isRecording = computed(() => state.value === 'recording' && !isDeaf.value)
     const meter = useMicMeter(isRecording)
-    const capture = useAudioCapture({ onMicSound: meter.hear, onMicLost, onNoSound: () => {
+    const capture = useAudioCapture({ onStoredPiece: piece => copy.addPiece(piece), onMicSound: meter.hear, onMicLost, onShareLost, onNoSound: () => {
         hasGap = true
         // A single microphone is recorded without the audio context
         if (settings.source === 'both') hasSoundGap = true
@@ -137,13 +172,28 @@ export function useSession({ user, files, improves = false, getWords = () => [],
 
     const isBusy = computed(() => ['connecting', 'recording', 'paused', 'finishing'].includes(state.value))
     const level = computed(() => Math.max(capture.micLevel.value, capture.screenLevel.value))
-    const { isTooQuiet } = useLevelHint(level, isRecording)
+    const { isTooQuiet, hasHeardVoice, voiceAt } = useLevelHint(level, isRecording)
+    let levelAt = 0
+    watch(level, (value) => {
+        const before = levelAt
+        levelAt = Date.now()
+        if (isRecording.value && value >= QUIET_LEVEL) engine.noteSound?.(Math.min(levelAt - before, LONGEST_LEVEL_MS))
+    }, { flush: 'sync' })
     const serverLive = shallowRef({ speaker: null, text: '' })
     const usesServer = () => engine.activeProvider.value === Provider.WHISPERLIVEKIT
     const live = computed(() => usesServer() ? serverLive.value : buffer.liveCaptionBuffer.value)
     const liveText = computed(() => live.value.text)
+    const calmText = useCalmText(liveText)
+    /** What was finished last is a whole sentence, although its full stop came too late */
+    const isNewSentence = computed(() => live.value.isNewSentence === true)
     const liveSpeaker = computed(() => people.find(live.value.speaker) ?? null)
     const spokenSegments = buffer.finalizedSegments
+    /** When the last words have arrived. Without speech recognition there is only the voice. */
+    let wordsAt = 0
+    watch([liveText, spokenSegments], ([text, segments], [before, segmentsBefore]) => {
+        if ((text && text !== before) || segments.length > segmentsBefore.length) wordsAt = Date.now()
+    }, { flush: 'sync' })
+    const heardAt = () => Math.max(wordsAt, voiceAt.value)
     /**
      * What everybody has said first: whoever has to name a voice recognizes it by that. "Ja." helps nobody, so it goes on
      * until there is enough. Not the latest: then it would change while somebody is reading it.
@@ -191,6 +241,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     const notes = useLiveNotes({
         inDocument,
         listNames: () => listPeople().map(({ name }) => name),
+        listPeople: () => listPeople(),
         // Without voices told apart, and if nobody clicks along, everything stands below one name
         knowsSpeakers: passages => new Set(passages.map(({ name }) => name)).size > 1,
         listRunning,
@@ -213,6 +264,8 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     let began = new Date() // for the line below the title: a text that was read along gets its document later, maybe only at the end
     let stoppedAt = null
     const seconds = () => stoppedAt ?? capture.elapsedSeconds.value
+    /** For what is compared with the moment of a key: within the same second, a sentence may have begun before or after it */
+    const exactly = () => stoppedAt ?? capture.exactSeconds()
     /** Up to here the server has listened: the text that arrives now was said then */
     const heardUntil = () => Math.max(0, seconds() - engine.transcriptionLag.value)
 
@@ -229,11 +282,18 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     let lastText = ''
     let selections = [] // [{ id, from, isClick, since }]: who was selected since when, whether somebody has clicked for that, and from when on they were really speaking
     let divide = createDivider()
+    let topicTimes = [] // when somebody has begun to enter one
+    let underWay = null // the sentence of that moment: { at, words: how many of what is being said were there, timer }
+    const topic = ref(null) // what people are talking about
+    let waitingTopics = [] // { title, at }: somebody has finished while Text took no changes
+    const unwrittenTopics = ref([]) // … their titles
     /** IDs of those who were chosen while nothing recognized speech: what they have said is only in the sound */
     const onlyInSound = new Set()
     watch([engine.hasStopped, people.selectedId], ([hasStopped, id]) => { if (hasStopped && id) onlyInSound.add(id) }, { flush: 'sync' })
     let container = null
     let upload = null // sound for the more accurate text
+    let isImproving = false // whether it may go to the service: what the page has said counts, unless something stricter was chosen since
+    let isAgreed = false // … and the server has said so
     let opening = null // the document, which may take a while
     /** What is shown right now. After every wait, look whether it is still the same: an answer that comes later belongs to something else. */
     let shown = {}
@@ -247,6 +307,80 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     let saving = null
     let stored = null // { doc, text }: as it stands in the file for certain
     let isOwn = false // this user may change it
+
+    /**
+     * The transcript as it would be written now, for the copy in this browser. Every way ends here: with the document, without
+     * one, and while it is still being opened. What stands in none of them yet comes as `rest`.
+     */
+    let known = [] // see compareWithFile()
+    /** Text has had this document open here, and how often it could not store its copy: see completeFile() */
+    let wasInText = false
+    let textTries = 0
+    function readForCopy() {
+        const doc = editor.hasFailed.value ? null : readDocument()
+        const isOpening = !doc && !editor.hasFailed.value
+        const sectionOf = ({ speaker, text, startTime, endTime }) => {
+            const person = people.find(speaker)
+            return { name: person?.name ?? '', userId: person?.assignedUser?.id ?? null, text, startTime, endTime }
+        }
+        const markdown = [writeForCopy(doc), ...waitingTopics.map(({ title }) => `#### ${escapeMarkdown(title)}`)].join('\n\n')
+        remember(markdown)
+        wasInText ||= Boolean(doc)
+        return {
+            version: STATE_VERSION,
+            known,
+            wasInText,
+            textTries,
+            fileId: file.value?.fileId ?? null,
+            title: wantedTitles(),
+            hasText: writesDocument(),
+            isTextStored: isTextThere(),
+            keepsSound: settings.keep !== 'text' && !settings.soundId,
+            // Once it is over, everything is known. Until then the server gets what is known so far.
+            isSoundAgreed: isAgreed,
+            sound: isImproving && writesDocument() ? { ...(unsentSound ?? describeSound()) } : null,
+            hasNames: PURPOSES[settings.purpose].documentFormat !== 'plain',
+            // Speech recognition may have stopped, and then what was said is only in the sound
+            isEmpty: !settings.goesOn && editor.isUntouched() && !waitingTopics.length && paper.isEmpty() && !(upload && (hasGap || engine.hasStopped.value)),
+            markdown,
+            rest: [
+                ...buffer.finalizedSegments.value.slice(isOpening ? 0 : writtenCount),
+                ...(running?.text ? [{ speaker: live.value.speaker, text: running.text, startTime: running.start, endTime: Math.max(running.start, seconds()) }] : []),
+            ].map(sectionOf),
+        }
+    }
+    let latest = ''
+    /** Text stores the document now and then. So its file says what the page has said at some moment before. */
+    function remember(markdown) {
+        if (markdown === latest) return
+        latest = markdown
+        const now = fingerprint(markdown)
+        if (!known.includes(now)) known = [...known, now].slice(-KNOWN_STATES)
+    }
+    /** Something in the document may be unknown after an update of Text. Then at least what was said. */
+    function writeForCopy(doc) {
+        try {
+            if (doc) return writeDocument(doc)
+        } catch (err) {
+            warn('Could not read the document for the copy in the browser', err)
+        }
+        return editor.getMarkdown(paper.getMarkdown())
+    }
+    const copy = useKeptRecording(readForCopy)
+    /** Details of a sound the server could not get, see describeSound() */
+    let unsentSound = null
+    /** Something else has not arrived. The session does not need it any more, so whoever looks after interrupted recordings does it. */
+    const isSoundUnsent = ref(false)
+    const isTextThere = () => state.value === 'done' && !isTextUnsaved.value
+    /** Also later, if the connection comes back after the end */
+    function endCopy() {
+        // One at a time: it may still arrive
+        if (!isTextThere() || soundsUnderWay.value || !copy.isActive.value) return
+        if (!unsentSound && !(settings?.keep !== 'text' && audioFailed.value)) return copy.forget()
+        isSoundUnsent.value = copy.isKept.value
+        copy.leave().then(onLeft)
+    }
+    watch([state, isTextUnsaved, soundsUnderWay], endCopy)
 
     const writesDocument = () => settings.keep !== 'audio' && (PURPOSES[settings.purpose].writesDocument || settings.keepCaptions)
 
@@ -262,11 +396,14 @@ export function useSession({ user, files, improves = false, getWords = () => [],
      */
     async function start(options) {
         if (isBusy.value) return
+        const hasPromised = typeof improves === 'function' ? improves() : improves // before anything is waited for: this is what people have read
         if (options.goesOn) {
             await turns.catch(() => {}) // a new title, just entered
             if (isBusy.value) return
             // Never begin a new file instead
             if (!file.value || !editor.isEditorReady.value || editor.hasFailed.value) return
+            // As it is now: with what belongs to the new part, its sound would replace the whole text
+            copy.leave().then(onLeft)
             buffer.clearAll()
             audioFile.value = null
         } else {
@@ -281,8 +418,15 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         expectsNotes.value = settings.purpose === Purpose.MEETING && writesDocument()
         state.value = 'connecting'
         problem.value = null
-        audioFailed.value = false
-        isTextIncomplete.value = hasLostText.value = false
+        audioFailed.value = isSoundUnsent.value = false
+        unsentSound = null
+        isImproving = hasPromised
+        isAgreed = false
+        known = []
+        wasInText = false
+        textTries = 0
+        latest = ''
+        isTextIncomplete.value = hasNoWords.value = hasLostText.value = hasHeardVoice.value = false
         // What was dictated before may still stand only on this page. close() has looked after everything else.
         if (!settings.goesOn) isTextUnsaved.value = false
         stoppedAt = null
@@ -293,10 +437,15 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         hasLostVoices.value = false
         hasGap = hasSoundGap = false
         isOverloaded.value = false
-        lostMicrophone.value = null
+        lostMicrophone.value = lostShare.value = null
         lastText = ''
         selections = []
         divide = createDivider()
+        topicTimes = []
+        waitingTopics = []
+        unwrittenTopics.value = []
+        endSentence()
+        topic.value = null
         onlyInSound.clear()
         container = settings.container
         paper.begin()
@@ -308,15 +457,30 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         try {
             if (settings.source !== 'microphone') {
                 // Nobody shares a tab for nothing. But the browser only asks shortly after a click, so a slow server has to be quicker.
-                const obstacle = transcribes && await Promise.race([findObstacle(settings), new Promise(resolve => setTimeout(resolve, OBSTACLE_MS))])
+                const inTime = (answer) => Promise.race([answer, new Promise(resolve => setTimeout(resolve, OBSTACLE_MS))])
+                const obstacle = transcribes && await inTime(findObstacle(settings))
                 if (obstacle) {
                     stage = 'engine'
                     throw new NoEngine(obstacle)
                 }
-                // Whisper has to be fetched first, which takes a while. The browser leads whoever shares a tab there, and nobody
+                // Whisper or a language pack may have to be fetched first, which takes a while. The browser leads whoever shares a tab there, and nobody
                 // would see that a click is missing here. So the question comes before that.
-                sharesLater = transcribes && canCacheModels() && !await isModelCached().catch(() => true)
+                sharesLater = transcribes && await inTime(loadsFirst({ language: settings.language, readsAlong: settings.purpose === Purpose.CAPTIONS }).catch(() => false)) === true
                 if (!sharesLater) await capture.prepareDisplay()
+            }
+            let shareProblem = null
+            /** Loading a language pack uses up the click, although it may be there already. Browsers often open the dialog all the same. */
+            const share = async () => {
+                try {
+                    await capture.prepareDisplay()
+                    // Cancelled meanwhile
+                    if (state.value !== 'connecting') capture.discardPrepared()
+                    sharesLater = false
+                } catch (err) {
+                    if (err?.name === 'InvalidStateError') return false
+                    shareProblem = err
+                }
+                return true
             }
             if (transcribes) {
                 stage = 'engine'
@@ -324,7 +488,10 @@ export function useSession({ user, files, improves = false, getWords = () => [],
                 await engine.connect({
                     language: settings.language,
                     source: settings.source,
-                    needsClick: () => sharesLater && navigator.userActivation?.isActive === false,
+                    readsAlong: settings.purpose === Purpose.CAPTIONS,
+                    getSound: capture.getStream,
+                    // Nobody expects a question from a page out of sight
+                    needsClick: async () => sharesLater && (document.hidden || !await share()),
                     onBuffer: handleInterim,
                     onSegments: handleSegments,
                     onDropped,
@@ -334,6 +501,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             }
             if (sharesLater) {
                 stage = 'share'
+                if (shareProblem) throw shareProblem
                 await capture.prepareDisplay()
             }
             if (!detectsSpeakers.value) {
@@ -346,13 +514,15 @@ export function useSession({ user, files, improves = false, getWords = () => [],
                 { text: 'transcribe', 'text-audio': 'both', audio: 'store-audio' }[settings.keep],
                 soundFormat(engine.activeProvider.value),
             )
+            if (transcribes && settings.source !== 'microphone') engine.begin()
             began = new Date()
             // Not before: a language pack may have taken a while
             if (!settings.goesOn) title.value = defaultTitles(settings.purpose, began)[0]
-            if (improves && writesDocument()) upload = startUpload()
+            if (isImproving && writesDocument()) upload = startUpload()
             goesOnWith.value = upload ? 'text' : settings.keep === 'text' ? null : 'sound'
             state.value = 'recording'
             stage = 'document'
+            if (writesDocument() || settings.keep !== 'text') copy.start()
             if (writesDocument()) await (opening = openDocument())
         } catch (err) {
             if (err instanceof Cancelled) {
@@ -365,9 +535,10 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             }
             error(`Could not start (${stage})`, err)
             const microphoneProblem = ['engine', 'microphone'].includes(stage) ? await findMicrophoneProblem(err) : null
+            copy.forget()
             upload?.cancel()
             upload = null
-            problem.value = { monitor: 'screen', window: 'window' }[err?.silentSurface] ?? (stage === 'share' && ['AbortError', 'NotReadableError'].includes(err?.name) ? 'share-failed' : null) ?? microphoneProblem ?? (stage === 'engine' ? err?.problem ?? stage : stage)
+            problem.value = { monitor: 'screen', window: 'window' }[err?.silentSurface] ?? (stage === 'share' && ['AbortError', 'NotReadableError'].includes(err?.name) ? 'share-failed' : null) ?? microphoneProblem ?? (stage === 'engine' ? err?.problem ?? stage : stage === 'document' && isWithoutAnswer(err) ? 'offline' : stage)
             release()
             state.value = 'failed'
         }
@@ -425,11 +596,28 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     /** A problem here must never stop the recording */
     function startUpload() {
         try {
-            return startAudioUpload(capture.getStream())
+            const own = shown
+            const mayLeave = async () => {
+                if (own === shown && isAgreed) return true
+                const may = await mayImprove()
+                if (own === shown) may ? isAgreed = true : keepSoundHere()
+                return may
+            }
+            // At once, not with the first piece: the page says what comes after the end
+            mayLeave().catch(err => warn('Nobody knows yet whether the sound may leave this page', err))
+            return startAudioUpload(capture.getStream(), copy.addSent, mayLeave)
         } catch (err) {
             warn('Could not keep the sound', err)
             return null
         }
+    }
+
+    /** Somebody has chosen “Only on this device” since the page was opened, or the service is gone */
+    function keepSoundHere() {
+        isImproving = false
+        goesOnWith.value = settings.keep === 'text' ? null : 'sound'
+        upload?.cancel()
+        if (state.value !== 'finishing') upload = null // otherwise finish() comes to its end by itself
     }
 
     /** Without the wrong keys */
@@ -452,7 +640,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
      * TranscriptWriter::assignNames(): 'heard' by a server that tells voices apart, 'clicked' during the recording, 'given' to a
      * section by hand, 'added' if nobody has said that this one is speaking.
      */
-    function listTurns() {
+    function listTurns(corrections, nameOf) {
         const hearsVoices = detectsSpeakers.value || voicesUntil > 0
         const spoken = buffer.finalizedSegments.value.map(({ speaker, startTime }) => ({ id: speaker, from: startTime, kind: hearsVoices ? 'heard' : 'added' }))
         const turns = detectsSpeakers.value && !voicesUntil
@@ -464,10 +652,11 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             ]
         const recognized = turns
             .filter(({ id }) => id !== null && people.find(id))
-            .map(({ id, from, kind }) => ({ from, name: editor.displayName({ speaker: id, speakerInfo: people.find(id) }), kind }))
+            .map(({ id, from, kind }) => ({ from, name: nameOf(editor.displayName({ speaker: id, speakerInfo: people.find(id) }), people.find(id).assignedUser?.id), kind }))
             .sort((a, b) => a.from - b.from)
         // Somebody may have said in the text who it really was
-        return editor.listCorrections().reduce((known, { from, until: next, name }) => {
+        return corrections.reduce((known, { from, until: next, name: given, userId }) => {
+            const name = nameOf(given, userId)
             // They know of no outage, and it has no text here: a name given before it ends with the last words
             const until = from < voicesUntil ? Math.min(next ?? Infinity, voicesUntil) : next
             const isOther = turn => turn.from < from || (until !== null && turn.from >= until)
@@ -537,26 +726,61 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     const notesTimer = setInterval(() => {
         mayStore()
         followNotes()
+        followTopic()
     }, 1000)
     // During the recording the end stores everything. Afterwards Text takes its time, and the page may be closed before.
     let watched = null
     watch(notes.notes, () => {
         const isLoaded = watched === notesOf.value
         watched = notesOf.value
-        if (isLoaded && notesOf.value !== null && !isBusy.value && !isReadonly.value) storeNews()
+        // What others have written their browser stores. Two at once, and Text refuses everything from then on (409, seen in Text 8).
+        const isOurs = inDocument(takeOwnChange) !== false
+        if (isLoaded && isOurs && notesOf.value !== null && !isBusy.value && !isReadonly.value) storeNews()
     })
     /** Whatever is on its way does not know of the latest entry yet */
     async function storeNews() {
         const own = shown
         await saving
-        if (own === shown) await saveAgain()
+        if (own === shown) await saveAgain(undefined, true)
     }
+    /** Somebody has decided that this text counts, and not what somebody else has written into the file */
+    async function keepThisText() {
+        await saving
+        await limited(editor.forceSave()).catch(err => warn('Could not replace the file', err))
+        await saveAgain()
+    }
+    /**
+     * The file may have an older state than the document: Text could not store it any more, and everybody has closed it. Then it
+     * opens as if nothing had happened, and whoever reads the file somewhere else does not get the end.
+     */
+    async function storeWhatIsMissing() {
+        const own = shown
+        const isStill = () => own === shown && !saving && state.value === 'done' && !isTextAway.value
+        try {
+            // Only then it is known whether this user may change it
+            await new Promise(resolve => setTimeout(resolve, OPENED_MS))
+            await saving
+            if (!editor.collisions || !isStill() || !editor.isChangeable()) return
+            const found = await limited(files.look(file.value))
+            if (!isStill() || typeof found?.content !== 'string' || isStored(found.content, editor.getWords())) return
+            const before = editor.collisions.value
+            await limited(editor.save({ isGentle: true }))
+            // Only if Text refuses it. Otherwise it is stored now, or the file only writes something in another way.
+            if (isStill() && editor.collisions.value !== before) await saveAgain()
+        } catch (err) {
+            warn('Could not look whether the file has everything', err)
+        }
+    }
+    // Text stores by itself as well, and nobody would learn that it could not
+    watch(editor.collisions ?? (() => 0), () => {
+        if (!saving && state.value === 'done' && notesOf.value !== null && !isTextAway.value && !isReadonly.value) saveAgain()
+    })
 
     /** The AI looks through the whole transcript. Only when somebody has pressed the button: before that it gets nothing. */
     function lookThrough() {
         notes.hear()
         const passages = notes.listSpoken()
-        look.start(notesOf.value, { title: title.value, passages, language: certainLanguage(passages.map(({ text }) => text).join('\n')) })
+        look.start(notesOf.value, { title: title.value, passages, entries: notes.notes.value, language: certainLanguage(passages.map(({ text }) => text).join('\n')) })
     }
     /** Its answers may have come while another transcript was open */
     async function showFound() {
@@ -568,9 +792,13 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     }
 
     /** A voice gets its name. Then its tasks have to get it as well. */
-    function followName(from, to) {
-        if (!from || from === to || people.speakers.value.some(({ name }) => name === from)) return
-        inDocument(renamePerson, from, to)
+    function followName({ name: from, userId: before }, { name: to, assignedUser }) {
+        const userId = assignedUser?.id ?? null
+        if (!from || (from === to && before === userId)) return
+        const isShared = (name) => people.speakers.value.filter(other => other.name === name && other.assignedUser?.id !== userId).length > 0
+        if (from !== to && isShared(from)) return
+        inDocument(renamePerson, from, to, { before, userId: isShared(to) ? null : userId })
+        if (from === to) return
         notes.rename(from, to)
         look.rename(notesOf.value, from, to)
     }
@@ -594,11 +822,17 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             created = await own.answer
         } catch (err) {
             const isRunning = !own.isTooLate && state.value !== 'finishing'
+            await copy.settle()
+            const isSafe = isWithoutAnswer(err) && copy.isKept.value
             const hasSaid = buffer.finalizedSegments.value.length > 0 || liveText.value !== ''
+            // This user may not write there. A server with a fault may be right again in a moment.
+            const isForbidden = err?.response?.status >= 400 && err.response.status < 500 && !hasSaid && Date.now() - beganAt < AT_ONCE_MS
             // Whoever wants to keep what they read along can try it again
-            if (isRunning && (settings.keepCaptions || (!hasSaid && Date.now() - beganAt < AT_ONCE_MS))) throw err
+            if (isRunning && !isSafe && (settings.keepCaptions || isForbidden)) throw err
             warn('The file could not be created', err)
             if (!isRunning) return // stop() goes on without it
+            // The page has said that it records, and people begin to speak. So it goes on, and the file comes at the end.
+            if (!isSafe) tellError(`${t('scribe', 'The transcript could not be created')}. ${t('scribe', 'The text is collected here and saved at the end.')}`)
             editor.collectOnly()
             if (settings.purpose === Purpose.MEETING) openNotes(false)
             return writeNewSegments()
@@ -623,11 +857,13 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     async function keepCaptions() {
         if (settings.keepCaptions) return
         settings.keepCaptions = true
+        copy.start()
         try {
             await (opening = openDocument())
         } catch (err) {
             error('Could not store captions', err)
             settings.keepCaptions = false
+            copy.forget()
             file.value = creating = null
             throw err
         }
@@ -650,7 +886,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     function handleInterim({ text = '' } = {}) {
         if (usesServer()) return serverText.preview(text)
         if (state.value === 'paused') return
-        buffer.updateInterim(correct(text), seconds(), currentSpeaker('A'))
+        buffer.updateInterim(correct(text), exactly(), currentSpeaker('A'))
     }
 
     /** A person chosen by the user always wins over the detected voice. */
@@ -660,7 +896,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
 
     function setSelected(id, isClick = false) {
         people.selectedId.value = id
-        selections.push({ id, from: stoppedAt ?? capture.exactSeconds(), isClick })
+        selections.push({ id, from: exactly(), isClick })
     }
 
     /** Whisper delivers some seconds of speech at once, many seconds later. Several people may have spoken in them. */
@@ -678,7 +914,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         })
         return runs.map((run, i) => {
             const from = Math.min(end, Math.max(start, run.from ?? start))
-            return { id: run.id, text: runs.length > 1 ? run.words.map(word => word.text).join(' ') : text, start: from, end: i < runs.length - 1 ? Math.max(from, run.words.at(-1).end) : Math.max(from, end) }
+            return { id: run.id, words: run.words, text: runs.length > 1 ? run.words.map(word => word.text).join(' ') : text, start: from, end: i < runs.length - 1 ? Math.max(from, run.words.at(-1).end) : Math.max(from, end) }
         })
     }
 
@@ -698,19 +934,125 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             if (!isDelayed) {
                 const id = currentSpeaker(segment.speaker ?? 'A')
                 beginWith(id)
-                buffer.appendSegment({ ...segment, text: correct(segment.text), speaker: id }, seconds())
+                buffer.appendSegment({ ...segment, text: correct(segment.text), speaker: id }, exactly())
+                // With full stops, Chrome may only finish the sentence before that one. Then the rest is still to come.
+                const isBefore = segment.isSentence && buffer.activeSegment.value.text.split(/\s+/).length < underWay?.words
+                if (underWay && !isBefore) endSentence(buffer.finalizeSentence)
                 continue
             }
             // With times, nothing stands there twice. "Ja, mach ich. Ich habe …" is no repetition.
             const text = segment.words ? segment.text : dropRepeatedStart(lastText, segment.text)
             lastText = segment.text
             if (!text) continue
-            for (const piece of dividePiece({ ...segment, text, start: segment.start + engineBegan, end: segment.end + engineBegan })) {
+            for (const piece of dividePiece({ ...segment, text, start: segment.start + engineBegan, end: segment.end + engineBegan }).flatMap(piece => divideByTopic(piece))) {
                 beginWith(piece.id)
+                if (piece.startsTopic) buffer.finalizeBuffer()
                 buffer.appendSegment({ ...segment, words: undefined, text: correct(piece.text), speaker: piece.id }, piece.end, piece.start)
             }
         }
         if (buffer.activeSegment.value.text.length > MAX_LIVE_CHARS) buffer.finalizeBuffer()
+    }
+
+    /**
+     * Whisper delivers what was said before a topic together with what came after it. A sentence that has begun before belongs
+     * above the heading.
+     */
+    function divideByTopic(piece, since = null) {
+        const { id, words, start, end } = piece
+        const active = buffer.activeSegment.value
+        // A window may end in the middle of a sentence, and until the next one comes it is written already
+        const last = active.text ? active : buffer.finalizedSegments.value.at(-1)
+        const at = topicTimes.find(time => time > (since ?? Math.min(last?.startTime ?? start, start)) && time <= end)
+        if (at === undefined) return [piece]
+        const goesOn = since === null && last?.speaker === id && !endsSentence(last.text) && start - last.endTime < PAUSE_S
+        const isBegin = (word, i) => word.start >= at && (i === 0 ? !goesOn : endsSentence(words[i - 1].text) || word.start - words[i - 1].end >= PAUSE_S)
+        const i = words.findIndex(isBegin)
+        // Whatever begins behind the topic would stand below it
+        const before = Math.min(start, at - 0.01)
+        if (i < 0) return [{ ...piece, start: before }]
+        // Two of them may have begun in what Whisper delivers at once
+        const divideRest = (rest) => divideByTopic(rest, at).map((own, n) => n ? own : { ...own, startsTopic: true })
+        if (i === 0) return divideRest(piece)
+        const part = (own, more) => ({ id, words: own, text: own.map(({ text }) => text).join(' '), ...more })
+        return [part(words.slice(0, i), { start: before, end: Math.max(start, words[i - 1].end) }), ...divideRest(part(words.slice(i), { start: Math.max(at, words[i].start), end: Math.max(end, words[i].start) }))]
+    }
+
+    /** @param {Function} [end] see finalizeSentence() in useTranscriptBuffer; without it nobody waits any more */
+    function endSentence(end = null) {
+        clearTimeout(underWay?.timer)
+        const { at, words } = underWay ?? {}
+        underWay = null
+        const { speaker, startTime } = buffer.activeSegment.value
+        // Something else may have ended it in the meantime
+        if (end && speaker && startTime < at) end(words, at)
+    }
+
+    /**
+     * Somebody begins to enter a new topic. It begins now, however long they type: what is said from now on gets a section of its
+     * own, so that the heading can stand above it.
+     *
+     * @returns {number} this second, for addTopic()
+     */
+    function beginTopic() {
+        const at = Math.max(0, exactly() - ANNOUNCED_S)
+        editor.divideAt(at)
+        topicTimes.push(at)
+        // A server hands over whole sentences with their times, and Whisper tells the time of each word, see divideByTopic()
+        if (usesServer() || engine.activeProvider.value === Provider.TRANSFORMERS) return at
+        endSentence()
+        if (buffer.interimText.value) {
+            const words = buffer.liveCaptionBuffer.value.text.split(/\s+/).length
+            underWay = { at, words, timer: setTimeout(() => endSentence(buffer.finalizeBuffer), SENTENCE_MS) }
+        } else buffer.finalizeBuffer()
+        return at
+    }
+
+    /** @returns {(() => boolean)|null} see insertTopic() in useTextEditor */
+    function addTopic(newTitle, at) {
+        const takeBack = editor.insertTopic(at, newTitle)
+        followTopic()
+        return takeBack && (() => {
+            const isDone = takeBack()
+            followTopic()
+            if (isDone && !isBusy.value) storeNews()
+            return isDone
+        })
+    }
+    /**
+     * People say first what comes next, and then press the key. So a topic can begin a sentence earlier, and go back again.
+     *
+     * @returns {Promise<object|string>} see moveTopic() in useTextEditor
+     */
+    async function moveTopic(topic, direction) {
+        const own = shown
+        await editor.hearOthers()
+        if (own !== shown) return REFUSED
+        // What has just arrived may stand above it
+        const place = topic.start === undefined ? topic : editor.getTopics().filter(other => other.own === topic.own && other.start === topic.start)
+            .toSorted((a, b) => Math.abs(a.pos - topic.pos) - Math.abs(b.pos - topic.pos))[0]
+        if (!place) return REFUSED
+        const isOver = !isBusy.value
+        const step = isOver || notes.canWrite() ? editor.moveTopic(place, direction, { isOver }) : REFUSED
+        if (typeof step === 'string') return step
+        if (isOver) return { ...step, takeBack: storedAtOnce(step.takeBack) }
+        followTopic()
+        return step
+    }
+    /** For whoever finishes while they type it: nobody can press Enter once more then. It is tried again until it stands in the text. */
+    function keepTopic(newTitle, at) {
+        waitingTopics.push({ title: newTitle.trim(), at })
+        writeWaitingTopics()
+    }
+    function writeWaitingTopics() {
+        waitingTopics = waitingTopics.filter(({ title, at }) => editor.insertTopic(at, title) === null)
+        unwrittenTopics.value = waitingTopics.map(({ title }) => title)
+    }
+    /** Somebody may write a heading into the text themselves, or change one */
+    function followTopic() {
+        if (isBusy.value && editor.isEditorReady.value && settings?.purpose === Purpose.MEETING) {
+            editor.noticeTopics(exactly())
+            topic.value = editor.getLatestTopic()
+        }
     }
 
     /**
@@ -729,7 +1071,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         }
         buffer.finalizeBuffer()
         buffer.clearBuffer()
-        buffer.startNewSegment(seconds())
+        buffer.startNewSegment(exactly())
         setSelected(id, isClick)
         people.find(id).isExpected = false
     }
@@ -780,37 +1122,76 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     }
 
     function renameSpeaker(id, name, assignedUser = null) {
-        const before = people.find(id)?.name
+        const { name: old = '', assignedUser: account = null } = people.find(id) ?? {}
+        const before = { name: old, userId: account?.id ?? null }
         const accepted = people.rename(id, name, assignedUser)
         if (accepted) {
             editor.refreshSpeakers(people.speakers.value)
-            followName(before, people.find(id).name)
+            followName(before, people.find(id))
         }
         return accepted
     }
 
+    /** During the recording, a name for everything belongs to the voice. The text only has the name of it, and two people may have the same one. */
+    function findVoices(key, only, clicked) {
+        const isMeant = ({ name: own, assignedUser }) => [null, assignedUser?.id ?? null].some(id => personKey({ name: own, userId: id }) === key)
+        const called = isBusy.value && !only ? people.speakers.value.filter(isMeant) : []
+        if (new Set(called.map(({ assignedUser }) => assignedUser?.id)).size < 2) return { voices: called, isTheirs: () => true, isUnclear: false }
+        const clickedVoice = clicked && called.find(({ id }) => id === editor.voiceOf(clicked))
+        const voices = clickedVoice ? called.filter(({ assignedUser }) => assignedUser?.id === clickedVoice.assignedUser?.id) : []
+        return { voices, isTheirs: section => voices.some(({ id }) => id === editor.voiceOf(section)), isUnclear: !clickedVoice }
+    }
+    /** How many sections a name for everything reaches from here */
+    const countTheirs = (section) => editor.getSections().filter(({ key }) => key === section.key).filter(findVoices(section.key, null, section).isTheirs).length
+
     /**
      * Somebody says in the text who that was. If it counts everywhere, a voice keeps the name for all that it still says.
      *
+     * @param {object|null} clicked the section somebody has clicked, if it counts everywhere
      * @returns {(() => boolean)|null} see namePerson() in useTextEditor
      */
-    function namePerson(key, person, only = null) {
+    function namePerson(key, person, only = null, clicked = null) {
         const { name, userId } = person
-        const isMeant = ({ name: own, assignedUser }) => [null, assignedUser?.id ?? null].some(id => personKey({ name: own, userId: id }) === key)
-        const voices = isBusy.value && !only ? people.speakers.value.filter(isMeant) : []
+        const { voices, isTheirs, isUnclear } = findVoices(key, only, clicked)
+        if (isUnclear) return null
         if (!voices.length) {
             const before = editor.getSections()
-            const takeBack = editor.namePerson(key, person, only)
+            const isShared = listPeople().some(other => other.name === name && ![key, personKey(person)].includes(other.key))
+            const takeBack = editor.namePerson(key, person, only, !isBusy.value, isShared)
             // The server may take this voice for somebody else, but it has been heard
             const chosen = takeBack && people.speakers.value.find(({ name: own, assignedUser }) => personKey({ name: own, userId: assignedUser?.id ?? null }) === personKey(person))
             if (chosen) chosen.hasText = true
-            return takeBack && !only ? withNotes(takeBack, before, key, name) : takeBack
+            return storedAtOnce(takeBack && !only ? withNotes(takeBack, before, key, name) : takeBack)
         }
         const isNamed = voices.map(({ id }) => renameSpeaker(id, name, userId === null ? null : { id: userId, displayName: name })).every(Boolean)
         // … and what somebody has given to this person by hand
-        for (const section of editor.getSections().filter(other => other.key === key)) editor.namePerson(key, person, section)
+        for (const section of editor.getSections().filter(other => other.key === key && isTheirs(other))) editor.namePerson(key, person, section)
         // During the recording nobody can take it back: the text goes on growing
         return isNamed ? () => false : null
+    }
+
+    /** @returns {(() => boolean)|null} see changeTopic() in useTextEditor */
+    const changeTopic = (...change) => storedAtOnce(editor.changeTopic(...change))
+    /** @returns {Promise<{takeBack: () => boolean, start: number}|string>} see addTopicAt() in useTextEditor */
+    async function addTopicAt(place, title) {
+        const own = shown
+        const added = await editor.addTopicAt(place, title)
+        return typeof added === 'string' || own !== shown ? added : { ...added, takeBack: storedAtOnce(added.takeBack) }
+    }
+
+    /**
+     * What people change after the end without typing, as an entry is: Text alone takes half a minute, and the page may be closed before.
+     *
+     * @param {(() => boolean)|null} takeBack null if nothing was changed
+     */
+    function storedAtOnce(takeBack) {
+        if (!takeBack) return null
+        const store = (isDone) => {
+            if (isDone && !isBusy.value) storeNews()
+            return isDone
+        }
+        store(true)
+        return () => store(takeBack())
     }
 
     /** The document has the name in the tasks as well, see assignPerson(). What the AI has suggested follows, there and back. */
@@ -838,13 +1219,23 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     }
     watch(buffer.finalizedSegments, () => {
         if (settings && writesDocument()) writeNewSegments()
+        copy.look()
     })
 
     /** What was recorded is kept. Nothing may listen any more either: the recognizer of the browser has a microphone of its own. */
     function onMicLost(isForbidden) {
         hasSoundGap = true
-        lostMicrophone.value = { isForbidden, hearsCall: settings.source === 'both' }
-        if (!isDeaf.value) return
+        lostMicrophone.value = { isForbidden, hearsCall: settings.source === 'both' && !lostShare.value }
+        if (isDeaf.value) hearNothing()
+    }
+
+    /** No gap in the sound: whoever closes the tab at the end of a meeting has all of it */
+    function onShareLost() {
+        lostShare.value = { hearsMicrophone: settings.source === 'both' && !lostMicrophone.value }
+        if (isDeaf.value) hearNothing()
+    }
+
+    function hearNothing() {
         buffer.finalizeBuffer()
         engine.pause()
     }
@@ -868,16 +1259,27 @@ export function useSession({ user, files, improves = false, getWords = () => [],
 
     async function stop() {
         if (!['recording', 'paused'].includes(state.value)) return
-        stoppedAt = capture.elapsedSeconds.value
+        stoppedAt = capture.exactSeconds()
+        endSentence()
         const endedAt = new Date()
         state.value = 'finishing'
+        let isSilent = false
         let isOnlySound = false
         let isBare = false // nothing but title and date
         upload?.stop() // before the stream ends
-        const recording = capture.stopCapture()
+        // Whatever goes wrong with the sound, the text still has to be written, and everything let go
+        const recording = new Promise(resolve => resolve(capture.stopCapture()))
+        recording.catch(() => {}) // told below, if somebody wanted the sound
         // The sound gets the title of the text, but does not wait for it any longer than that. Whatever happens to the text, it is stored.
         const isCreated = limited(creating?.answer).catch(() => {})
-        const storing = settings.keep !== 'text' && recording && isCreated.then(() => storeSound(recording))
+        const storing = settings.keep !== 'text' && Promise.all([recording, isCreated]).then(([blob]) => {
+            // The last piece comes behind the end
+            copy.writePieces()
+            return blob && storeSound(blob)
+        }).catch((err) => {
+            error('The recorder has failed at the end', err)
+            audioFailed.value = true
+        })
         try {
             if (settings.keep !== 'audio') {
                 const wasAway = engine.connectionState.value === ConnectionState.RECONNECTING
@@ -902,7 +1304,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             else await opening?.catch(() => {})
             // The page has promised that the text comes after the end: this sound is all there is
             isOnlySound = upload !== null && isTextIncomplete.value && !buffer.finalizedSegments.value.length
-            isBare = isOnlySound && !settings.goesOn && editor.isUntouched() && paper.isEmpty() && !isNeeded()
+            isBare = isOnlySound && !settings.goesOn && editor.isUntouched() && !waitingTopics.length && paper.isEmpty() && !isNeeded()
             if (file.value || editor.hasFailed.value) {
                 await writeNewSegments() // a pass already running
                 await writeNewSegments() // what that pass did not see
@@ -911,11 +1313,12 @@ export function useSession({ user, files, improves = false, getWords = () => [],
                     // Nothing was said, so the text stays as it was
                     upload?.cancel()
                     upload = null
-                } else if (!settings.goesOn && editor.isUntouched() && paper.isEmpty() && !isNeeded() && !isOnlySound) {
+                } else if (!settings.goesOn && editor.isUntouched() && !waitingTopics.length && paper.isEmpty() && !isNeeded() && !isOnlySound) {
                     leaveNotes()
                     const [empty, remove] = [file.value, editor.hasFailed.value ? files.discard : files.remove]
                     editor.destroyEditor()
                     file.value = null
+                    isSilent = true
                     if (empty) await limited(remove(empty))
                 } else {
                     editor.showAvatars(people.speakers.value)
@@ -929,30 +1332,20 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             warn('Could not finish cleanly', err)
         }
         await storing
+        linkText()
         release()
+        hasNoWords.value = (isSilent || (!upload && !settings.goesOn && file.value !== null && !buffer.finalizedSegments.value.length && (editor.hasFailed.value || !editor.isEdited()))) && writesDocument() && !isTextIncomplete.value
         if (upload && file.value) {
             hasSoundGap ||= upload.hasEndedEarly()
             // Before 'done': from then on any change is an edit by the user
-            const isTaken = await upload.finish({
-                fileId: file.value.fileId,
-                turns: listTurns(),
-                accounts: Object.fromEntries([
-                    ...people.speakers.value
-                        .filter(({ assignedUser }) => assignedUser)
-                        .map(speaker => [editor.displayName({ speakerInfo: speaker }), speaker.assignedUser.id]),
-                    ...editor.listCorrections().filter(({ userId }) => userId !== null).map(({ name, userId }) => [name, userId]),
-                ]),
-                live: buffer.finalizedSegments.value.map(({ startTime, endTime, text }) => ({ start: startTime, end: endTime, text })),
-                hasHeadings: PURPOSES[settings.purpose].documentFormat !== 'plain',
-                // If it only stands in the file, nobody can have changed it
-                // Nothing of this part stands in a dictation that goes on. As its whole text (`tail` 0) the server would replace what was dictated before.
-                isEdited: (settings.goesOn && isOnlySound) || (!editor.hasFailed.value && editor.isEdited()),
-                tail: editor.countPart(),
-                language: settings.language.slice(0, 2),
-            }, { isAllThereIs: isOnlySound })
-            hasLostText.value = isOnlySound && !isTaken
+            const details = describeSound(isOnlySound)
+            // What this device keeps can wait. Otherwise it is lost if this fails.
+            const isTaken = await upload.finish(details, { isAllThereIs: isOnlySound && !copy.isKept.value })
+            if (!isTaken && isImproving) unsentSound = { ...details, duration: upload.duration() }
+            hasLostText.value = isOnlySound && !isTaken && !(unsentSound && copy.isKept.value)
             // There will be no text, and an empty transcript helps nobody. Unless somebody has written something meanwhile.
-            if (hasLostText.value && isBare && !isChanged() && paper.isEmpty() && !isNeeded()) {
+            // Not if the server may still work on it: then the text needs this file
+            if (hasLostText.value && !upload.isUnclear?.() && isBare && !isChanged() && paper.isEmpty() && !isNeeded()) {
                 leaveNotes()
                 const [empty, remove] = [file.value, editor.hasFailed.value ? files.discard : files.remove]
                 editor.destroyEditor()
@@ -960,11 +1353,41 @@ export function useSession({ user, files, improves = false, getWords = () => [],
                 await limited(remove(empty)).catch(err => warn('Could not remove an empty transcript', err))
             }
         } else {
+            // Its file could not be created, so it comes together with the text
+            if (upload && isImproving && isTextUnsaved.value) unsentSound = { ...describeSound(isOnlySound), duration: upload.duration() }
             upload?.cancel()
-            hasLostText.value = isOnlySound
+            hasLostText.value = isOnlySound && !(unsentSound && copy.isKept.value)
         }
         upload = null
         state.value = 'done'
+    }
+
+    /** All the server needs to know about this recording, for the more accurate text */
+    function describeSound(isOnlySound = false) {
+        const corrections = editor.listCorrections()
+        const accounts = [
+            ...people.speakers.value
+                .filter(({ assignedUser }) => assignedUser)
+                .map(speaker => [editor.displayName({ speakerInfo: speaker }), speaker.assignedUser.id]),
+            ...corrections.filter(({ userId }) => userId !== null).map(({ name, userId }) => [name, userId]),
+        ]
+        // Two accounts with the very same name would become one person there. Only then the server gets to know who is who.
+        const namesakes = accounts.filter(([name, userId]) => accounts.some(([other, id]) => other === name && id !== userId))
+        const nameOf = (name, userId) => namesakes.some(([other, id]) => other === name && id === userId) ? `${name} (${userId})` : name
+        return {
+            fileId: file.value?.fileId ?? null,
+            turns: listTurns(corrections, nameOf),
+            accounts: Object.fromEntries(accounts.map(([name, userId]) => [nameOf(name, userId), userId])),
+            ...(namesakes.length && { labels: Object.fromEntries(namesakes.map(([name, userId]) => [nameOf(name, userId), name])) }),
+            // Also those who have said nothing: nobody else knows that there are two Annas
+            people: editor.listParticipants(people.speakers.value).map(({ name }) => name),
+            live: buffer.finalizedSegments.value.map(({ startTime, endTime, text }) => ({ start: startTime, end: endTime, text })),
+            hasHeadings: PURPOSES[settings.purpose].documentFormat !== 'plain',
+            // Nothing of this part stands in a dictation that goes on. As its whole text (`tail` 0) the server would replace what was dictated before.
+            isEdited: (settings.goesOn && isOnlySound) || editor.isEdited(),
+            tail: editor.countPart(),
+            language: settings.language.slice(0, 2),
+        }
     }
 
     /** Ends when it is stored, or when nothing has moved for a while. It may still arrive then. */
@@ -974,23 +1397,45 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         let movedAt = Date.now()
         let isOver = false
         soundsUnderWay.value++
-        const work = files.createAudio(wantedTitles(), recording, () => { movedAt = Date.now() }).catch((err) => {
+        const work = withIndex(recording).then(sound => files.createAudio(wantedTitles(), sound, () => { movedAt = Date.now() })).catch((err) => {
             error('Could not store the recording', err)
             return null
         }).then((sound) => {
             isOver = true
             soundsUnderWay.value--
             tell(sound)
+            own.soundId = sound?.fileId
+            linkSound(own)
         })
         for (let rest = ANSWER_MS; !isOver && rest > 0; rest = movedAt + ANSWER_MS - Date.now()) await limited(work, rest).catch(() => {})
         if (!isOver) tell(null)
     }
 
+    /**
+     * The sound of a recording belongs to its transcript. It may arrive when something else is shown already, and the text may
+     * get another file, so this is called whenever one of both is known. If it fails, the name and the time still tell it.
+     */
+    function linkSound(own) {
+        const { fileId, soundId, linkedTo } = own
+        if (!fileId || !soundId || linkedTo === fileId) return
+        own.linkedTo = fileId
+        files.linkSound(fileId, soundId).catch(err => warn('Could not remember which sound belongs to a transcript', err)).then(() => {
+            // It may arrive when another transcript is open already, and somebody may be listening there
+            if (file.value?.fileId === fileId) soundsLinked.value++
+        })
+    }
+    function linkText() {
+        if (!settings || !file.value) return
+        settings.fileId = file.value.fileId
+        linkSound(settings)
+    }
+
     /** @returns {Promise<boolean>} see storeDocument(); says nothing if something else is shown by then */
-    async function store(pauses) {
+    async function store(pauses, isCalm = false) {
         const own = shown
         const isShown = () => own === shown
-        const { isThere, found, now } = await storeDocument({ editor, files, getFile: () => file.value, isShown, getBefore: () => stored?.text, pauses })
+        const { isThere, isCollision = false, found, now } = await storeDocument({ editor, files, getFile: () => file.value, isShown, getBefore: () => stored?.text, isCalm, pauses })
+        if (isShown()) isChangedElsewhere.value = isCollision
         if (found && isShown()) {
             stored = now
             follow(found)
@@ -1005,6 +1450,9 @@ export function useSession({ user, files, improves = false, getWords = () => [],
      */
     async function storeAll() {
         const own = shown
+        // With another title or once it is closed, nobody would try it any more
+        writeWaitingTopics()
+        if (waitingTopics.length) return false
         for (let left = MAX_LOOKS; left > 0; left--) {
             if ((isTextUnsaved.value || isChanged()) && !await store()) return false
             if (own !== shown) break
@@ -1030,24 +1478,31 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     }
 
     /** … at the end of a recording, or once more. If the document did not open at all, the file gets the text without Text. */
-    async function keepText(pauses) {
+    async function keepText(pauses, isCalm) {
         const own = shown
+        writeWaitingTopics()
         if (!editor.hasFailed.value) {
-            const isThere = await store(pauses)
+            const isThere = await store(pauses, isCalm)
             if (own !== shown) return
-            isTextUnsaved.value = !isThere
+            isTextUnsaved.value = !isThere || waitingTopics.length > 0
             if (isThere) editor.settle({ ...SETTLE_LATER, isWanted: () => own === shown })
             // It stands on the page, with everything people have changed. Text goes on trying, and so can they.
             if (isThere || readDocument()) return
             paper.begin(notes.notes.value)
             editor.collectOnly()
+            writeWaitingTopics()
         }
         try {
-            const kept = await limited(files.keep({ ...file.value, title: wantedTitles() }, editor.getMarkdown(paper.getMarkdown())))
+            const kept = await limited(completeFile({ ...file.value, title: wantedTitles() }, editor.getMarkdown(paper.getMarkdown()), files, { known, wasInText, textTries }, (change) => { textTries = change.textTries ?? textTries }))
             if (own !== shown) return
+            if (file.value && kept.fileId !== file.value.fileId) {
+                const [first, name] = [file.value, title.value]
+                files.hasShares(first).then(isShared => tellNews(secondText(name, kept.title, isShared), SECOND_MS))
+            }
             title.value = kept.title
             file.value = { ...kept, path: file.value?.path }
             follow(kept)
+            if (state.value === 'done') linkText()
             isTextUnsaved.value = false
         } catch (err) {
             if (own !== shown) return
@@ -1055,10 +1510,18 @@ export function useSession({ user, files, improves = false, getWords = () => [],
             isTextUnsaved.value = true
         }
     }
+    /** The session has ended. Text cannot store anything until somebody signs in again, and must not do it afterwards, see letGo(). */
+    function letGoOfDocument() {
+        if (!isBusy.value || editor.hasFailed.value || !readDocument()) return
+        paper.begin(notes.notes.value)
+        wasInText = true
+        editor.letGo()
+        writeWaitingTopics()
+    }
     /** One try at a time, whoever asks for it */
-    function saveAgain(pauses) {
+    function saveAgain(pauses, isCalm = false) {
         if (saving) return saving
-        const own = saving = keepText(pauses).finally(() => { if (saving === own) saving = null })
+        const own = saving = keepText(pauses, isCalm).finally(() => { if (saving === own) saving = null })
         return own
     }
     useLookAgain(() => isTextUnsaved.value && state.value === 'done', async () => { if (!isTextAway.value) await saveAgain([0]) })
@@ -1094,7 +1557,7 @@ export function useSession({ user, files, improves = false, getWords = () => [],
      * One comes after the other, so a title that waits holds up the text behind it. Then it only waits for what the text waits
      * for as well: the dialog for the minutes waits for that text, and nobody may wait for something that waits for them.
      */
-    const isUsed = (what) => editor.isInUse() || isOccupied(isTextComing.value ? 'text' : what)
+    const isUsed = (what) => editor.isInUse() || Boolean(notes.waitingFor.value && !notes.waitingFor.value.hasStayed) || isOccupied(isTextComing.value ? 'text' : what)
     /**
      * A document is never closed while this user has the cursor in it. Ask isUsed() once more right before closing it.
      *
@@ -1262,12 +1725,14 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         await editor.initEditor({ fileId, container, isExisting: true })
         if (own !== shown) return
         stored = { doc: readDocument(), text: editor.getWords() }
+        title.value = fullTitle(editor.getTitle()?.title, title.value)
         const hasNames = editor.getSections().length > 0 || Boolean(editor.inDocument(hasOverview))
         isDictation.value = editor.isChangeable() && !hasNames
         if (hasNames) {
             openNotes(true)
             await showFound()
         }
+        if (own === shown) storeWhatIsMissing()
     }
 
     /** After a problem: back to the dictation that should have gone on, otherwise to the start */
@@ -1294,20 +1759,27 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         if (!isSure && editor.isEditorReady.value) {
             if (!editor.hasFailed.value) {
                 const own = shown
+                await notes.settled(MOVING_MS)
                 const isThere = await storeAll()
                 // Closed already, or it gets the more accurate text or another name, and is still to be closed
                 if (own !== shown) return isBusy.value || file.value?.fileId !== fileId ? true : close()
                 isTextUnsaved.value = !isThere
             }
-            if (isTextUnsaved.value) return false
+            // It is on this device, and Scribe brings it to its file as soon as it can
+            if (isTextUnsaved.value && copy.isKept.value) copy.leave().then(onLeft)
+            else if (isTextUnsaved.value) return false
         }
+        // The sound may still be on its way, and then nobody here looks after it any more
+        soundsUnderWay.value && !isSure ? copy.leave() : copy.forget()
         leaveNotes()
         editor.destroyEditor()
         buffer.clearAll()
         settings = null
         file.value = null
         audioFile.value = null
-        isTextIncomplete.value = isTextUnsaved.value = isTextAway.value = hasLostText.value = false
+        isChangedElsewhere.value = isTextIncomplete.value = isTextUnsaved.value = isTextAway.value = hasNoWords.value = hasLostText.value = false
+        waitingTopics = []
+        unwrittenTopics.value = []
         problem.value = null
         showOther()
         stored = null
@@ -1325,13 +1797,19 @@ export function useSession({ user, files, improves = false, getWords = () => [],
     })
 
     return {
-        state, problem, purpose, title, file, audioFile, audioFailed, soundsUnderWay, isBusy, isTooQuiet, hearing, level,
-        isServerAway, isOverloaded, isTextIncomplete, hasLostText, isTextUnsaved, isTextAway, isDictation, meter,
-        step: engine.connectStep, other: engine.other, isTitleComing, isTextComing, isWaitingForUser, hasStopped: engine.hasStopped, goesOnWith, lacksCall, lostMicrophone, hasNoSound: capture.hasNoSound,
-        time: capture.formattedTime,
+        state, problem, purpose, title, file, audioFile, audioFailed, soundsLinked, soundsUnderWay, isBusy, isTooQuiet, hearing, level,
+        /** What this device has kept is on the server now. @returns {boolean} whether it belongs to what is shown */
+        hasArrived(fileId) {
+            if (!isSoundUnsent.value || (file.value?.fileId ?? null) !== fileId) return false
+            isSoundUnsent.value = audioFailed.value = false
+            return true
+        },
+        isKept: copy.isKept, isSoundUnsent, isServerAway, isOverloaded, isTextIncomplete, hasNoWords, hasHeardVoice, hasLostText, isTextUnsaved, isChangedElsewhere, keepThisText, isTextAway, isDictation, meter,
+        step: engine.connectStep, other: engine.other, isTitleComing, isTextComing, isWaitingForUser, hasStopped: engine.hasStopped, goesOnWith, lacksCall, lostMicrophone, lostShare, hasNoSound: capture.hasNoSound,
+        time: capture.formattedTime, heardAt,
         speakers: people.speakers,
         selectedSpeakerId: people.selectedId,
-        detectsSpeakers, hasLostVoices, liveText, liveSpeaker, spokenSegments, saidBy,
+        detectsSpeakers, hasLostVoices, liveText, calmText, isNewSentence, liveSpeaker, spokenSegments, saidBy,
         notes, notesOf, hasNotes, expectsNotes, isReadonly, listPeople,
         /** See useLookThrough() */
         look, lookThrough,
@@ -1345,18 +1823,42 @@ export function useSession({ user, files, improves = false, getWords = () => [],
         addSpeaker,
         removeSpeaker,
         whyStays,
-        getText: ({ isForMinutes = false } = {}) => (isForMinutes && editor.inDocument(textForMinutes)) || editor.getContent(paper.getText()),
+        getText: ({ isForMinutes = false } = {}) => (isForMinutes && editor.inDocument(textForMinutes)) || editor.getContent(paper.getText(), { hasTopics: !isForMinutes }),
         /** The document did not open: there is only the text, and nobody can change it here */
         hasOnlyText: editor.hasFailed,
         collectedText: editor.collectedText,
         saveAgain: () => saveAgain(),
+        letGoOfDocument,
+        /** Without a connection, the copy on this device can be opened without the server */
+        setOffline: copy.setOffline,
+        /** Everything so far is written on this device */
+        settleCopy: copy.settle,
         isEditorReady: editor.isEditorReady,
         getSections: editor.getSections,
+        countTheirs,
         getCurrentSection: editor.getCurrentSection,
         getCuts: editor.getCuts,
+        getMention: editor.getMention,
+        countPlaces: editor.countPlaces,
+        showNextPlace: editor.showNextPlace,
+        forgetMention: pos => storedAtOnce(editor.forgetMention(pos)),
         getSectionElement: editor.getSectionElement,
         focusText: editor.focusText,
+        placeCursor: editor.placeCursor,
         namePerson,
+        topic, beginTopic, addTopic, moveTopic, keepTopic, unwrittenTopics,
+        getTitle: editor.getTitle,
+        keepOutOfTitle: editor.keepOutOfTitle,
+        getTopics: editor.getTopics,
+        getTopicChoices: editor.getTopicChoices,
+        changeTopic,
+        getTopicPlace: editor.getTopicPlace,
+        getTopicReach: editor.getTopicReach,
+        getTopicAtCursor: editor.getTopicAtCursor,
+        toTopic: editor.toTopic,
+        toSpoken: editor.toSpoken,
+        getPlaceRect: editor.getPlaceRect,
+        addTopicAt,
         getSelectedWord: editor.getSelectedWord,
         countWord: editor.countSpoken,
         correctWord: editor.correctWord,

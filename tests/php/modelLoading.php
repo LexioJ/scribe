@@ -48,6 +48,7 @@ namespace {
         public function getFolder(string $n): self { return is_dir("$this->path/$n") ? new self("$this->path/$n") : throw new NotFoundException(); }
         public function newFolder(string $n): self { mkdir("$this->path/$n"); return $this->getFolder($n); }
         public function getFile(string $n): StoredFile { return is_file("$this->path/$n") ? new StoredFile("$this->path/$n") : throw new NotFoundException(); }
+        public function delete(): void { exec('rm -r ' . escapeshellarg($this->path)); }
         public function newFile(string $n, $data = null): StoredFile { $file = new StoredFile("$this->path/$n"); $file->putContent($data); return $file; }
     }
     $hash = function (string $name): string { $h = hash_init('sha256'); foreach (content($name, 0, SIZES[$name]) as $p) hash_update($h, $p); return hash_final($h); };
@@ -162,6 +163,29 @@ namespace {
     check('… and only this one is loaded', [null, true, ['onnx/small.onnx']], [$load($s), $isRight(), array_column($asked(), 1)]);
     file_put_contents($file, str_repeat('x', SIZES['onnx/small.onnx']));
     check('a file of the same size with something else in it is replaced', [null, true], [$load($s), $isRight()]);
+
+    file_put_contents("$home/data/models/invented-small/config.json", 'half');
+    try { $s->serveModelFile('invented/small', 'config.json'); $answer = 'sent'; } catch (RuntimeException) { $answer = 'refused'; }
+    check('half a file is not sent, browsers would keep it for a year', 'refused', $answer);
+
+    // The better model may go again, Whisper not
+    $better = OCA\Scribe\Service\ModelService::BETTER; $folder = "$home/data/models/" . str_replace('/', '-', $better);
+    $real = new OCA\Scribe\Service\ModelService(new StoredFolder("$home/data"), $log, $temp, $config);
+    mkdir($folder); file_put_contents("$folder/config.json", 'x');
+    $real->removeModel($better); check('the better model is removed', false, is_dir($folder));
+    $real->removeModel($better); check('… also if it is gone already', false, is_dir($folder));
+    try { $real->removeModel('Xenova/whisper-base'); $answer = 'removed'; } catch (InvalidArgumentException) { $answer = 'refused'; }
+    check('… but not Whisper', 'refused', $answer);
+
+    // Server and browser have to know the same models, files and revisions
+    $script = file_get_contents(REPO . '/src/utils/browserModels.js');
+    foreach ((new ReflectionClassConstant(OCA\Scribe\Service\ModelService::class, 'MODELS'))->getValue() as $id => $model) {
+        $part = substr($script, (int)strpos($script, "id: '$id'")); $part = substr($part, 0, (int)strpos($part, "    ],\n"));
+        preg_match_all("~^        '([^']+)',$~m", $part, $names); preg_match('~megabytes: (\d+)~', $part, $size); $known = array_keys($model['files']); sort($known); sort($names[1]);
+        check("$id: the same files in the browser", $known, $names[1]);
+        check("$id: the size people read is right", true, abs((int)$size[1] - array_sum(array_column($model['files'], 'bytes')) / 1e6) < 1);
+        if ($id === $better) check("$id: the same revision", true, str_contains($part, $model['revision']));
+    }
 
     // What 1.3.0 has loaded stays. These are the files and checksums of that version.
     $whisper = (new ReflectionClassConstant(OCA\Scribe\Service\ModelService::class, 'MODELS'))->getValue()['Xenova/whisper-base'];

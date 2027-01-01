@@ -5,7 +5,7 @@ import { escapeHTML } from '../../src/utils/validation.js'
  * The small part of TipTap/ProseMirror that Scribe uses: a tree of nodes with
  * marked text, and transactions with ProseMirror's position rules.
  */
-const TAGS = { paragraph: 'p', horizontalRule: 'hr', bulletList: 'ul', listItem: 'li', taskList: 'ul', taskItem: 'li' }
+const TAGS = { paragraph: 'p', horizontalRule: 'hr', bulletList: 'ul', orderedList: 'ol', listItem: 'li', taskList: 'ul', taskItem: 'li' }
 const MARKS = { strong: 'strong', em: 'em' }
 
 class Node {
@@ -49,7 +49,18 @@ class Node {
         })
     }
 
+    nodeAt(pos) {
+        let found = null
+        this.descendants((node, at) => { if (at === pos) found ??= node })
+        return found
+    }
+
     resolve(pos) { return pos }
+    nodeAt(pos) {
+        let found = null
+        this.descendants((node, start) => { if (start === pos || (node.isText && pos > start && pos < start + node.nodeSize)) found ??= node })
+        return found
+    }
 
     /** The same node with only what lies between two positions, as in ProseMirror */
     cut(from, to = this.content.size) { return this.with(this.parts(from, to)) }
@@ -182,7 +193,11 @@ export function createFakeTiptap() {
             },
         },
         getHTML: () => state.doc.children.map(toHTML).join(''),
-        getText: () => state.doc.children.map(child => child.plainText).join('\n\n'),
+        getText({ textSerializers = {} } = {}) {
+            const read = (node, parent) => textSerializers[node.type.name]?.({ node, parent })
+                ?? (node.children.length ? node.children.map(child => read(child, node)).join('') : node.plainText)
+            return state.doc.children.map(child => read(child, state.doc)).join('\n\n')
+        },
         select(from, to = from) { state.selection = { ...selectionAt(from), to, empty: from === to } },
         /** What a user does by hand */
         type(search, replacement) {

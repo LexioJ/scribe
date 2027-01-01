@@ -5,7 +5,7 @@ import { ref } from 'vue'
 vi.mock('@nextcloud/initial-state', () => ({ loadState: () => ({ provider: 'webspeech', wsUrl: '', language: 'de' }) }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
-vi.mock('../../src/utils/webSpeech.js', () => ({ checkWebSpeechAvailability: async () => 'available', installWebSpeechLanguage: async () => true, mapToBcp47: lang => lang }))
+vi.mock('../../src/utils/webSpeech.js', () => ({ hearsTracks: () => true, checkWebSpeechAvailability: async () => 'available', installWebSpeechLanguage: async () => true, mapToBcp47: lang => lang }))
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => 'ready' }))
 const fake = (error) => ({ connectionState: ref('connected'), segments: ref([]), connect: async () => { if (error) throw new Error(error) }, disconnect() {}, sendAudio() {} })
 vi.mock('../../src/composables/engines/WebSpeechAdapter.js', () => ({ useWebSpeechAdapter: () => fake('Web Speech error: audio-capture') }))

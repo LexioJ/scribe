@@ -36,7 +36,7 @@ it('a Whisper that breaks in the middle of a recording, with nothing to take ove
         terminate() {}
     })
     const engine = useTranscriptionEngine()
-    // The sound of a tab: the recognizer of the browser cannot hear it, and there is no server
+    // This browser has no recognizer, and there is no server
     await engine.connect({ source: 'tab' })
     expect(engine.connectionState.value).toBe('connected')
     worker.onerror({ message: 'out of memory' })

@@ -15,7 +15,11 @@
 				v-model="right"
 				:label="t('scribe', 'Right spelling')"
 				:maxlength="MAX_LENGTH" />
-			<p class="correction__done" role="status">{{ isRememberedByItself ? t('scribe', 'This looks like a name or a term, so Scribe remembers it for new recordings.') : doneText }}</p>
+			<!-- Its place is always there, so that nothing moves while somebody types. Below both fields: it comes with the word, and Tab led to it instead of the second field. -->
+			<div v-if="playback?.hasTimes.value" class="correction__hear">
+				<HearButton v-if="place" :from="place.from" :to="place.to" />
+			</div>
+			<p class="correction__done" role="status">{{ doneText }}</p>
 			<NcCheckboxRadioSwitch
 				v-if="isWord"
 				v-model="remembers"
@@ -35,29 +39,23 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, inject, nextTick, onMounted, ref } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcCheckboxRadioSwitch, NcDialog, NcTextField } from '@nextcloud/vue'
+import HearButton from './HearButton.vue'
 import { replacedText } from '../utils/replacedText.js'
-import { isTerm } from '../utils/words.js'
 
 const props = defineProps({
 	/** What was selected in the text */
 	selected: { type: String, default: '' },
 	/** (wrong, right) => how often it would be replaced */
 	countWord: { type: Function, required: true },
+	/** (word) => { from, to }: when it was said, or null if that is not certain, see findWordPlace() */
+	findPlace: { type: Function, default: () => null },
 })
+const playback = inject('scribePlayback', null)
 /** correct: goesOn if the dialog stays open for the next word */
 const emit = defineEmits(['close', 'correct'])
-
-const STORAGE_KEY = 'scribe_remember_words'
-function remembersByDefault() {
-	try {
-		return localStorage.getItem(STORAGE_KEY) !== 'false'
-	} catch {
-		return true
-	}
-}
 
 /** Whole sentences go wrong as well */
 const MAX_LENGTH = 500
@@ -65,25 +63,19 @@ const MAX_LENGTH = 500
 const MAX_WORD_LENGTH = 60
 const wrong = ref(props.selected.length <= MAX_LENGTH ? props.selected : '')
 const right = ref(wrong.value)
-const choice = ref(null) // of the user, for this word
-const remembers = computed({
-	get: () => choice.value ?? (isComplete.value && remembersByDefault() && isTerm(wrong.value.trim(), right.value.trim())),
-	set(is) {
-		choice.value = is
-		try {
-			localStorage.setItem(STORAGE_KEY, String(is))
-		} catch { /* private mode: simply not remembered */ }
-	},
-})
+/**
+ * Only if somebody ticks it. Names and terms were ticked by themselves, and all six people of a test were about to make every later
+ * "Kutsche" a "Rutsche". No rule tells them from ordinary words: in German all nouns have a capital, and most misheard names are words.
+ */
+const remembers = ref(false)
 const isComplete = computed(() => Boolean(wrong.value.trim() && right.value.trim()))
-/** The box changes by itself then, and somebody who does not see it must not miss that */
-const isRememberedByItself = computed(() => choice.value === null && remembers.value)
 /** What it means for this word: somebody feared that every "sehen" would be wrong from now on, and was right */
 const futureText = computed(() => {
 	const hint = t('scribe', 'You can change this in the settings under Own words.')
 	if (!isComplete.value) return `${t('scribe', 'Scribe then writes it correctly in new recordings.')} ${hint}`
-	return `${t('scribe', 'In new recordings, “{wrong}” then always becomes “{right}”.', { wrong: wrong.value.trim(), right: right.value.trim() }, undefined, { escape: false, sanitize: false })} ${hint}`
+	return `${t('scribe', 'In new recordings, “{wrong}” then always becomes “{right}”, also where “{wrong}” is right.', { wrong: wrong.value.trim(), right: right.value.trim() }, undefined, { escape: false, sanitize: false })} ${hint}`
 })
+const place = computed(() => props.findPlace(wrong.value.trim()))
 const isWord = computed(() => Math.max(wrong.value.trim().length, right.value.trim().length) <= MAX_WORD_LENGTH)
 const doneText = ref('')
 const wrongField = ref(null)
@@ -111,7 +103,7 @@ function submit(goesOn) {
 	if (!goesOn) return
 	doneText.value = replacedText(correction)
 	wrong.value = right.value = ''
-	choice.value = null
+	remembers.value = false
 	wrongField.value?.focus()
 }
 </script>
@@ -123,9 +115,44 @@ function submit(goesOn) {
 	gap: 12px;
 	padding: 4px 4px 16px;
 }
+.correction__hear {
+	min-height: var(--default-clickable-area, 34px);
+}
 .correction__done {
 	min-height: 3em; /* two lines, so that the box below does not move */
 	margin: 0;
 	color: var(--color-text-maxcontrast);
+}
+/* On an enlarged page the box was out of sight, and nothing said so: both fields stand beside each other */
+@media (max-height: 500px) and (min-width: 480px) {
+	.correction {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 2px 12px;
+		padding-block: 0 4px;
+	}
+	.correction > * {
+		grid-column: 1 / -1;
+	}
+	.correction > :nth-child(1) {
+		grid-column: 1;
+	}
+	.correction > :nth-child(2) {
+		grid-column: 2;
+	}
+	.correction__hear {
+		grid-column: 1;
+	}
+	/* In sight to its end: it says what the box does to this word */
+	.correction :deep(.checkbox-content__description) {
+		font-size: 13px;
+		line-height: 1.3;
+	}
+	.correction__done {
+		min-height: var(--default-clickable-area, 34px);
+	}
+	.correction__hear + .correction__done {
+		grid-column: 2;
+	}
 }
 </style>

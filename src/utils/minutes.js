@@ -8,6 +8,7 @@
 import { splitRemark } from './moment.js'
 import { translate as t } from '@nextcloud/l10n'
 import { parseLine } from './agendaDocument.js'
+import { changedSection, entryList } from './changedLater.js'
 import { isAgendaHeading, isHeadingOf, KINDS, kindOfHeading, kindTitle, WRITTEN } from './noteKinds.js'
 import { withoutNobody, withoutPlace } from './nobody.js'
 import { splitSentences } from './sections.js'
@@ -69,7 +70,7 @@ export const noteSections = (language = null) => [
     { kind: 'point', name: t('scribe', 'Key points'), instruction: `Important facts somebody mentioned, such as amounts, numbers, dates and problems, but no decisions, no tasks and nothing private. One fact per line, in one short sentence. ${EVIDENCE}` },
 ].map(section => ({ name: kindTitle(section.kind), ...section, ...(isNeeded(language) && { name: WRITTEN_IN[language][section.kind].at(-1) }) }))
 const WRITTEN_IN = { German: WRITTEN.de, English: WRITTEN.en }
-const isOurs = ({ instruction }) => [...STANDARD, ...noteSections()].some(ours => ours.instruction === instruction)
+const isOurs = ({ instruction }) => [...STANDARD, ...noteSections(), changedSection(null)].some(ours => ours.instruction === instruction)
 
 /** About 15 minutes of speech. Half of it was no better: more invented open questions, tasks not more reliable */
 const MAX_PART_LENGTH = 12000
@@ -113,7 +114,11 @@ function readNotes(blocks) {
         // An item may be called "Tasks"
         else if (isAgenda) agenda.push(block)
         else if (title) kind = title
-        else if (kind) (notes[kind] ??= []).push(block.replace(/\s*\(\d\d:\d\d:\d\d\)$/, ''))
+        else if (kind) {
+            const line = block.replace(/\s*\(\d\d:\d\d:\d\d\)$/, '')
+            // Whoever has a task may be an account. The minutes and the AI only get the name.
+            ;(notes[kind] ??= []).push(kind === 'task' ? line.replace(/^@(?=[^:]{1,100}: )/, '') : line)
+        }
     }
     return { notes, agenda: agenda.map(agendaLine) }
 }
@@ -307,7 +312,8 @@ The people in the conversation have written these notes and checked them. They a
 `
 }
 
-function request(intro, sections, label, text, notes = {}, language = null) {
+/** @param {string} before what stands right in front of the text */
+function request(intro, sections, label, text, notes = {}, language = null, before = '') {
     const { sections: named, rule, end } = describeLanguage(sections, language, notes)
     return `${intro}
 
@@ -317,7 +323,7 @@ ${sectionList(named)}
 
 ${rules(rule)}
 ${checkedNotes(notes)}
-=== ${label} ===
+${before}=== ${label} ===
 ${text}
 === End of ${label.toLowerCase()} ===${end}`
 }
@@ -337,6 +343,18 @@ export function buildPrompt(sections, text, notes, language) {
 
 /** While a call is going on: the same request, for notes with their place */
 export const buildNotesPrompt = (text, language = null) => buildPrompt(noteSections(language), text, {}, language)
+
+/**
+ * Whether what people have written down still holds, see changedLater.js. A request of its own: with one more section in the usual one, a
+ * small model may find less of everything else.
+ *
+ * @param {string} text what was said since the last time
+ * @param {Array} entries see listChangeable()
+ */
+export const buildChangedPrompt = (text, language, entries) => request(
+    'Some people have written down what they settled in a conversation. Compare it with what they say later. A line "Name (start - end)" tells who says the text below it.',
+    [changedSection(language)], 'Transcript', text, {}, language, entryList(entries),
+)
 
 /** Combine the answers for the parts of a long transcript */
 export function buildMergePrompt(sections, answers, notes, language) {

@@ -22,6 +22,7 @@ const isSame = (one, other) => isSign(one) || isSign(other) ? signOf(one) !== ''
 const textOf = (words) => words.map(({ text }) => text).join(' ')
 const split = (text) => text.split(/\s+/).filter(Boolean)
 const hasDigit = ({ text }) => /\d/.test(text)
+const digitsOf = ({ text }) => text.match(/\d+/)?.[0] ?? ''
 const count = (text, sign) => text.match(sign)?.length ?? 0
 
 /** Nobody needs longer for it. "740" is a long word. */
@@ -30,6 +31,44 @@ const longest = (text) => 0.25 + 0.1 * count(text, /\p{L}/gu) + 0.45 * count(tex
 export const spokenFrom = ({ text, start, end }) => Math.max(start, end - longest(text))
 const middle = (word) => (spokenFrom(word) + word.end) / 2
 const spokenSeconds = (words) => words.reduce((sum, word) => sum + word.end - spokenFrom(word), 0)
+
+/** The first times of a long number are often too late: "2.000." from 206.1 s on, and then "2234,60" from 206.8 s on */
+const LATE_S = 1
+/** A number so close to the end of a window may be the piece of a longer one, also if it seems to be over */
+const PIECE_S = 2
+
+/**
+ * A number that the end of the window has cut may get an end the recognizer has made up: "2000 Euro." and then "2234,60 Euro",
+ * "13.000 sieben" and then "13.714". The next window has the longer one in the place of the piece: at the same time, or right behind
+ * the same word. Two numbers somebody has really said come one after the other, and the next window hears both.
+ *
+ * @param {Array} held what is held back
+ * @param {object} [last] the word written before
+ * @param {Array} words of the next window
+ * @param {number} first where the words begin that are not written yet
+ * @returns {{at: number, by: number}|null} where the piece stands in what is held back, and the longer one in the next window
+ */
+function findPiece(held, last, words, first) {
+    const at = held.findLastIndex(hasDigit)
+    if (at < 0) return null
+    const piece = digitsOf(held[at])
+    const isLonger = (word) => {
+        if (!hasDigit(word) || word.end <= held.at(-1).end || held.some(other => isSame(other, word))) return false
+        const whole = digitsOf(word)
+        // In German the 5 of 45 comes first, and the rest is guessed: "25.000 Euro." and then "45.000"
+        return piece[0] === whole[0] || (whole.length === 2 && piece.length <= 2 && piece.at(-1) === whole[1])
+    }
+    if (first < words.length && isLonger(words[first]) && spokenFrom(words[first]) < middle(held[at])) return { at, by: first }
+    const before = held[at - 1] ?? last
+    if (!before || before.start === null) return null
+    // Behind the same word as the piece, the one at nearly the same time: people say "um 5, um 50"
+    const apart = (word) => isSame(word, before) ? Math.abs(middle(word) - middle(before)) : Infinity
+    const by = 1 + words.reduce((best, word, i) => apart(word) < (best < 0 ? LATE_S : apart(words[best])) ? i : best, -1)
+    if (by === 0 || by === words.length || !isLonger(words[by]) || spokenFrom(words[by]) - words[by - 1].end >= LATE_S) return null
+    // If the next window has heard the short one as well, both were said. A lost number is worse than one that stands there twice.
+    const isHeard = words.slice(0, by).some(word => isSame(word, held[at]) && Math.abs(middle(word) - middle(held[at])) < LATE_S)
+    return isHeard ? null : { at, by }
+}
 
 /** People do not speak evenly, so more of the words may lie in the part that was heard before */
 const UNEVEN = 1.7
@@ -51,6 +90,7 @@ export function createJoint() {
     let told = 0 // … and the last segment ended there
     let tail = [] // the last words that were written
     let held = []
+    let waitingFor = 0 // so many of the first of them only wait for a longer number, see findPiece()
     let heldUntil = 0 // the end of their window
 
     function write(words, end) {
@@ -62,9 +102,18 @@ export function createJoint() {
 
     function letGo() {
         const words = write(held, heldUntil)
-        if (held.length) until = heldUntil
+        if (held.length > waitingFor) until = heldUntil
         held = []
+        waitingFor = 0
         return words
+    }
+
+    /** There is no longer number, and nothing else may take their place */
+    function letNumberGo() {
+        const words = held.slice(0, waitingFor)
+        held = held.slice(waitingFor)
+        waitingFor = 0
+        return words.length ? write(words, words.at(-1).end) : []
     }
 
     /** Where the words begin that are not written yet */
@@ -123,13 +172,13 @@ export function createJoint() {
      *   written now. Without times if Whisper lost track of them.
      */
     function add(chunks, { start, end, stitchFrom, padding = 0, goesOn = false, loudSeconds = () => Infinity }) {
-        const isTooLate = held.length > 0 && start > held[0].start
         const began = held.length ? told : Math.max(start, stitchFrom)
-        const written = isTooLate ? [...letGo()] : []
         const words = newWords(chunks, { windowStart: start, stitchFrom: start - 1, windowLength: end - start, padding })
+        const written = []
+        if (held.length > waitingFor && start > held[waitingFor].start) written.push(...letNumberGo(), ...letGo())
 
         if (words[0]?.start === null) {
-            written.push(...letGo())
+            written.push(...letNumberGo(), ...letGo())
             // Better twice than lost, but not in the very same words
             const most = Math.ceil(words.length * Math.max(0, stitchFrom - start) / (end - start) * UNEVEN)
             const rest = withoutRepeated(tail, words, most).map(text => ({ text, start: null, end: null }))
@@ -141,7 +190,19 @@ export function createJoint() {
         const looksBack = stitchFrom > start
         let from = Math.max(start, until)
         let first = findStart(words, from, looksBack, stitchFrom)
-        if (held.length && isPassedOver(words.slice(first))) {
+        const piece = findPiece(held, tail.at(-1), words, first)
+        if (!piece && waitingFor) {
+            written.push(...letNumberGo())
+            from = Math.max(start, until)
+            first = findStart(words, from, looksBack, stitchFrom)
+        }
+        if (piece) {
+            // What stands in front of it was heard to its end, unless the next window has it as well
+            if (first >= piece.by) written.push(...write(held.slice(0, piece.at), heldUntil))
+            if (piece.at === 0 || first > piece.by) first = piece.by
+            held = []
+            waitingFor = 0
+        } else if (held.length && isPassedOver(words.slice(first))) {
             from = held.at(-1).end
             written.push(...letGo())
         } else if (held.length && !isHeardAgain(words.slice(first))) {
@@ -155,6 +216,10 @@ export function createJoint() {
         const fresh = words.slice(first).map(word => word === words[0] || word.start < from ? { ...word, start: Math.min(word.end, Math.max(from, spokenFrom(word))) } : word)
         let certain = fresh.length
         while (goesOn && certain > 0 && fresh[certain - 1].end > end - EDGE_S) certain--
+        // A number and one word behind it wait as well: both may be a guess, see findPiece()
+        const number = fresh.findLastIndex(hasDigit)
+        waitingFor = goesOn && number >= 0 && number >= fresh.length - 2 && fresh.at(-1).end > end - PIECE_S ? Math.max(0, certain - number) : 0
+        certain -= waitingFor
         until = Math.max(until, from)
         written.push(...write(fresh.slice(0, certain), end))
         held = fresh.slice(certain)

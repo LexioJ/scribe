@@ -15,6 +15,16 @@ axios.interceptors?.response.use((response) => {
     throw Object.assign(new Error('Nextcloud answers with a web page, it is probably being updated'), { config: response.config, response: { ...response, status: 503 } })
 })
 
+/**
+ * Something in front of the server says that there is none behind it. For whoever has sent something that is as good as no
+ * connection: nobody has refused it, it waits, and it is sent again. With the answer in it, a recording would not even begin.
+ */
+const NOBODY_BEHIND = [502, 504]
+axios.interceptors?.response.use(undefined, (err) => {
+    if (!NOBODY_BEHIND.includes(err?.response?.status)) throw err
+    throw Object.assign(new Error(`Nobody behind the proxy (${err.response.status})`), { config: err.config, request: err.request ?? {}, code: 'ERR_NETWORK' })
+})
+
 let own = 0
 /** Whether a part is being loaded whose place on the page says itself that it could not be loaded */
 export const saysItself = () => own > 0

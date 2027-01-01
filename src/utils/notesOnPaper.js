@@ -8,11 +8,12 @@ import { formatTimestamp } from './transcriptDocument.js'
 const isEqual = (a, b) => ['kind', 'text', 'person', 'at'].every(key => a[key] === b[key])
 
 /** As it would be read from the document again: only a task has a person, and the time has no fractions */
-const asWritten = ({ kind, text, person, at }) => ({
+const asWritten = ({ kind, text, person, at, userId }) => ({
     kind,
     text: `${person && kind !== 'task' ? `${person}: ` : ''}${text}`.trim(),
     person: kind === 'task' ? (person ?? '').replace(/^@/, '') : '',
     at: at === null || at === undefined ? null : Math.floor(at),
+    ...(kind === 'task' && person && userId ? { userId } : {}),
 })
 
 /**
@@ -51,7 +52,10 @@ export function createPaper({ listSections, isEditable }) {
             }
             return true
         }],
-        [renamePerson, (from, to) => { notes = notes.map(note => renameIn(note, from, to)) }],
+        [renamePerson, (from, to, { before = null, userId = null } = {}) => {
+            const isTheirs = note => note.kind === 'task' && note.person === to && (note.userId === undefined || note.userId === before)
+            notes = notes.map(note => renameIn(note, from, to)).map(note => userId !== null && isTheirs(note) ? { ...note, userId } : note)
+        }],
         [listPassages, () => listSections().filter(({ name }) => name !== null)
             .map(({ name, startTime, endTime, text }) => ({ name, start: Math.floor(startTime), end: Math.floor(endTime), text }))],
     ])
@@ -67,7 +71,8 @@ export function createPaper({ listSections, isEditable }) {
         getMarkdown: () => writeOverview(notes, {
             title: text => `## ${escapeMarkdown(text)}`,
             kind: text => `#### ${escapeMarkdown(text)}`,
-            list: (items, kind) => items.map(({ line, time }) => `- ${kind === 'task' ? '[ ] ' : ''}${escapeMarkdown(line)}${time && ` *${time}*`}`).join('\n'),
+            // As Text writes a mention, see nameNode() in transcriptDocument.js
+            list: (items, kind) => items.map(({ person, userId, text, line, time }) => `- ${kind === 'task' ? '[ ] ' : ''}${userId && !/[[\]\\]/.test(person) ? `@[${escapeMarkdown(person)}](mention://user/${encodeURIComponent(userId)}): ${escapeMarkdown(text)}` : escapeMarkdown(line)}${time && ` *${time}*`}`).join('\n'),
         }),
         getText: () => writeOverview(notes, {
             title: text => text,
@@ -82,7 +87,10 @@ function writeOverview(notes, write) {
     const groups = KINDS.map(kind => [kind, notes.filter(note => note.kind === kind)]).filter(([, own]) => own.length)
     return [write.title(t('scribe', 'Overview')), ...groups.flatMap(([kind, own]) => [
         write.kind(kindTitle(kind)),
-        write.list(own.map(({ person, text, at }) => ({
+        write.list(own.map(({ person, userId, text, at }) => ({
+            person,
+            userId,
+            text,
             line: `${person && `${person}: `}${text}`,
             time: at === null ? '' : `(${formatTimestamp(at)})`,
         })), kind),

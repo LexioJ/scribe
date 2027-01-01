@@ -19,6 +19,7 @@ namespace {
         public bool $mayChange = true; public bool $isLocked = false; public array $asked = [];
         public function getPath(): string { return '/emma/files/Projekte/Budget.md'; }
         public function getEtag(): string { $this->asked[] = 'etag'; return 'abc'; }
+        public function getMTime(): int { return 1798754640; }
         public function getContent(): string { $this->asked[] = 'content'; return $this->isLocked ? throw new OCP\Lock\LockedException() : $this->content; }
         public string $content = "# Büdget\n"; public int $size = 9;
         public function getSize(): int { return $this->size; }
@@ -43,7 +44,7 @@ namespace {
     $make = fn () => new OCA\Scribe\Controller\TranscriptController(new class implements OCP\IRequest {}, $files, new OCA\Scribe\Service\TextLock(), 'emma');
     $show = function (int $id) use ($make): array { $answer = $make()->show($id); return [$answer->status, $answer->data]; };
 
-    check('where it is now, and what stands there', [200, ['path' => 'Projekte/Budget.md', 'etag' => 'abc', 'content' => "# Büdget\n"]], $show(7));
+    check('where it is now, and what stands there', [200, ['path' => 'Projekte/Budget.md', 'etag' => 'abc', 'mtime' => 1798754640, 'content' => "# Büdget\n"]], $show(7));
     check('the etag comes first: it must not belong to something newer than the content', ['etag', 'content'], $file->asked);
     check('nobody else learns whether there is such a file', [[404, []], [404, []]], [$show(9), $show(8)]);
     $file->isLocked = true;
@@ -54,7 +55,7 @@ namespace {
     $file->download = true;
     check('a share that may be changed and downloaded', 200, $show(7)[0]);
     $file->download = false;
-    $hidden = [200, ['path' => 'Projekte/Budget.md', 'etag' => 'abc', 'content' => null]];
+    $hidden = [200, ['path' => 'Projekte/Budget.md', 'etag' => 'abc', 'mtime' => 1798754640, 'content' => null]];
     check('a share that may be changed, but not downloaded, does not give away its content, and says so', $hidden, $show(7));
     $file->download = null;
     $file->content = "B\xfcdget"; // JSONResponse::render() would throw, outside of every middleware

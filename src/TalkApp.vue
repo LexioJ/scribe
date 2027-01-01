@@ -35,8 +35,9 @@
         :is-encrypted="isEncrypted()"
         :needs-consent="config.requireConsent"
         :can-continue="record !== null"
+        :opens-all="changesSettings"
         :problem="helpProblem ? null : problem"
-        :is-server-only="config.transcriptionMode === 'server'"
+        :is-server-only="isServerOnly"
         @start="start" />
 
     <div v-else-if="state === 'done'" class="talk__result">
@@ -46,19 +47,33 @@
             <NcNoteCard v-if="warning" type="warning" role="alert">{{ warning }}</NcNoteCard>
             <!-- Its documents, as in the list of all transcripts -->
             <slot name="result" v-bind="result" />
+            <!-- One click goes on: what the form would say stands below the button -->
+            <div v-if="isInCall && canStart" class="talk__more">
+                <NcButton class="talk__go-on" wide :aria-describedby="record ? 'scribe-talk-more' : undefined" @click="startMore">
+                    <template #icon><span class="scribe-talk-icon" aria-hidden="true" /></template>
+                    {{ record ? t('scribe', 'Continue transcript') : t('scribe', 'Start transcript') }}
+                </NcButton>
+                <template v-if="record">
+                    <p id="scribe-talk-more">{{ t('scribe', 'What is said in between will be missing.') }}<template v-if="config.requireConsent">{{ ' ' }}{{ t('scribe', 'Ask them briefly: “Scribe is writing along here. Does everyone agree?”') }}</template></p>
+                    <button type="button" class="talk__settings" @click="changeSettings">{{ t('scribe', 'Change settings') }}</button>
+                </template>
+            </div>
             <NotesList
+                ref="list"
                 :notes="notes.notes.value"
                 :people="people"
                 :day="new Date(startedAt)"
                 :unsaved="unsaved?.suggestion ? null : unsaved"
                 :open-count="suggestions?.isShown ? suggestions.count : null"
                 :others="isShared ? notes.others.value : null"
+                :waiting="notes.waitingFor.value"
                 :lost="notes.lost.value"
                 @writing="notes.tellWriting"
                 :chat-state="notes.chatState"
                 :is-under-way="isUnderWay"
                 :has-failed="hasPostFailed"
                 :amend="session.amend"
+                :later="later"
                 @update:unsaved="unsaved = $event"
                 @review="suggestions.show()"
                 @edit="people.length || loadPeople()"
@@ -78,16 +93,27 @@
                 :accept="session.accept"
                 :dismiss="notes.dismiss"
                 :undismiss="notes.undismiss"
+                :later="later"
+                :is-looked-through="reading?.state === 'done'"
                 :unsaved="unsaved?.suggestion ? unsaved : null"
                 @update:unsaved="unsaved = $event"
                 @edit="people.length || loadPeople()"
                 @read="session.readRest"
                 @skip="notes.skipRest" />
+            <LookThrough
+                v-if="canLook && notes.aiState.value !== 'working' && !notes.hasRest.value"
+                in-talk
+                :run="reading"
+                :has-title="!suggestions?.isShown"
+                :hint-count="notes.entryChanges.value.length"
+                :is-shared="isShared"
+                @start="session.lookThrough"
+                @cancel="session.look.cancel(file.fileId)"
+                @show-hint="list.showHint($event)"
+                @shown="suggestions.show()" />
             <slot v-if="isLongList" name="next" v-bind="result" />
         </template>
-        <NcButton v-if="isInCall && canStart" variant="tertiary" @click="startMore">
-            {{ record ? t('scribe', 'Continue transcript') : t('scribe', 'Start transcript') }}
-        </NcButton>
+        <NcButton v-if="isInCall && canStart && !file" @click="startMore">{{ record ? t('scribe', 'Continue transcript') : t('scribe', 'Start transcript') }}</NcButton>
         <template v-if="isInCall && transcript?.canJoin">
             <p role="status">{{ t('scribe', '{name} is writing along', { name: transcript.by }, undefined, plain) }}</p>
             <NcButton @click="join">{{ t('scribe', 'Open the overview') }}</NcButton>
@@ -122,7 +148,7 @@
     </NcNoteCard>
 
     <template v-if="state === 'recording'">
-        <AgendaLine v-if="shownAgenda && !isLow" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" @open="showAgenda" />
+        <AgendaLine v-if="shownAgenda && !isLow" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" />
         <ChoiceBar v-model="view" class="talk__views" :label="t('scribe', 'What to show')" :choices="views" @update:model-value="showNew" @again="showNew" />
         <!-- Kept while hidden: somebody may be writing there -->
         <NotesView
@@ -144,11 +170,23 @@
             @finish="session.stop"
             @back="isClosing = false">
             <!-- At 200 % there is no room for a line of its own -->
-            <template v-if="isLow && hasPlan" #label><AgendaLine class="talk__agenda talk__agenda--low" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" @open="showAgenda" /></template>
+            <template v-if="isLow && hasPlan" #label><AgendaLine class="talk__agenda talk__agenda--low" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" /></template>
             <!-- As below, for whoever goes backwards from here: every entry above has up to three buttons -->
             <template #way-out><button v-if="isInCall" type="button" class="talk__skip" @click="page.focusCall">{{ t('scribe', 'Go to the buttons of the call') }}</button></template>
         </NotesView>
     </template>
+
+    <PersonCard
+        v-if="container && state === 'recording'"
+        :document="container"
+        :get-mention="session.getMention"
+        :show-next="session.showNextPlace"
+        :count-places="session.countPlaces"
+        :focus-text="session.focusText"
+        :notes="notes.notes.value"
+        :people="people"
+        :has-form="false"
+        @tasks="showTasks" />
 
     <!-- The editor is mounted here before the first word -->
     <div v-show="showsText" ref="scroller" class="talk__document" tabindex="-1">
@@ -165,7 +203,7 @@
     <footer v-if="state === 'recording' && view === 'text'" class="talk__source">
         <button v-if="isInCall" type="button" class="talk__skip" @click="page.focusCall">{{ t('scribe', 'Go to the buttons of the call') }}</button>
         <SourceWarning v-if="warning" :text="warning" />
-        <AgendaLine v-else-if="shownAgenda && isLow && !switchedFrom" class="talk__agenda" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" @open="showAgenda" />
+        <AgendaLine v-else-if="shownAgenda && isLow && !switchedFrom" class="talk__agenda" :items="shownAgenda" :word="agendaTitle" :seconds="seconds" />
         <template v-else-if="!isHelping">
             <p v-if="switchedFrom" role="status">
                 {{ t('scribe', 'No text arrived from “{source}”. Scribe now uses “{other}”.', { source: sourceName(switchedFrom), other: sourceName(provider) }) }}
@@ -178,7 +216,7 @@
         <KindButtons class="talk__kinds" :label="t('scribe', 'Write down the following:')" @choose="kind => writeDown(kind)" />
     </footer>
 
-    <KeysDialog v-if="showsKeys" is-in-talk :is-off="keysOff" :letters="letters" :works="{ write: true }" @close="showsKeys = false" />
+    <KeysDialog v-if="showsKeys" is-in-talk :is-off="keysOff" :letters="letters" :works="{ write: true, topic: true }" @close="showsKeys = false" />
 
     <!-- Only in sight for whoever gets here with the keyboard. It lies over the rest, so that nothing moves. -->
     <button v-if="isInCall" type="button" class="talk__skip" @click="page.focusCall">{{ t('scribe', 'Go to the buttons of the call') }}</button>
@@ -198,14 +236,19 @@ import AudienceSelect from './components/AudienceSelect.vue'
 import ChoiceBar from './components/ChoiceBar.vue'
 import NotesView from './components/NotesView.vue'
 import OpenSuggestions from './components/OpenSuggestions.vue'
+import PersonCard from './components/PersonCard.vue'
 import SaveWarning from './components/SaveWarning.vue'
 import SourceWarning from './components/SourceWarning.vue'
 import TalkStart from './components/TalkStart.vue'
 import KeysDialog from './components/KeysDialog.vue'
 import KindButtons from './components/KindButtons.vue'
+import LookThrough from './components/LookThrough.vue'
 import NotesList from './components/NotesList.vue'
+import { askAgenda, useAgendaDone } from './composables/useAgendaDone.js'
 import { useCallInfo } from './composables/useCallInfo.js'
 import { useCallSession } from './composables/useCallSession.js'
+import { useCallTopics } from './composables/useCallTopics.js'
+import { useNotIdle } from './composables/useNotIdle.js'
 import { useFollowEnd } from './composables/useFollowEnd.js'
 import { usePageTitle } from './composables/usePageTitle.js'
 import { useLongList } from './composables/useLongList.js'
@@ -217,17 +260,17 @@ import { findAudience, saveAudience } from './talk/audienceChoice.js'
 import { findRecord } from './talk/callRecord.js'
 import { sourceName } from './talk/callSourceNames.js'
 import { findSources, isEncrypted } from './talk/callSources.js'
-import { canTranscribe, isOneToOne, isPublic } from './talk/rooms.js'
+import { canModerate, canTranscribe, isOneToOne, isPublic } from './talk/rooms.js'
 import { Provider } from './utils/engineChoice.js'
 import { announce } from './utils/announce.js'
 import { packQuestion } from './utils/engineProblem.js'
 import { focusOn, isNowhere } from './utils/focus.js'
+import { tellNews } from './utils/tell.js'
 import { warn } from './utils/logger.js'
 import { findPassage } from './utils/notes.js'
-import { loadOwnWords } from './utils/ownWords.js'
+import { askSettings, placeOf } from './utils/settingsNow.js'
 import { platformName } from './utils/platform.js'
 import { releaseFile } from './utils/releaseFile.js'
-import { isAgendaHeading } from './utils/noteKinds.js'
 import { areKeysOff, isWithoutKeyboard, lettersForTalk } from './utils/shortcuts.js'
 import { highlightPassage } from './utils/showPassage.js'
 
@@ -246,13 +289,22 @@ const emit = defineEmits(['gone', 'progress'])
 const config = loadState('scribe', 'config', {})
 const user = getCurrentUser()
 let words = config.words ?? []
+/** Where speech may go: as the page was opened, and with every start as it is then, see settingsNow.js */
+let place = config
 const session = useCallSession({
     user,
     files: useTranscriptFiles({ userId: user.uid, folder: config.defaultFolder || '/Scribe' }),
-    wsUrl: config.wsUrl,
+    // Somebody may have chosen “Only on this device” meanwhile
+    mayUseServer: () => place.transcriptionMode !== 'offline',
+    getWsUrl: () => place.transcriptionMode === 'offline' ? '' : place.wsUrl ?? '',
+    findSources: lookAgain,
     getWords: () => words,
 })
 const { notes, state, problem, step, file, provider, switchedFrom, isSilent, isBusy, time, seconds, startedAt, live, agenda, agendaTitle, audience, hasAudienceFailed, isHelping, hasSaveFailed } = session
+// Whoever is heard is there. A quiet call is not ended for whoever sits still: only a recording in Scribe is, see useNotIdle().
+useNotIdle({ heardAt: session.heardAt ?? (() => 0), isRunning: () => state.value === 'recording' && !isHelping.value })
+/** What was settled later than it stands in an entry */
+const later = { of: notes.changeOf, correct: session.correct, leave: notes.leaveAsIs }
 const { hasAi, summaryBot, transcript, isKnown, ask } = useCallInfo(props.call.token)
 
 /** It took so long that somebody has to press a button again before anything begins */
@@ -285,25 +337,47 @@ const captionLanguage = ['', 'detect_language'].includes(props.room.liveTranscri
 const language = ref(record.value?.language || captionLanguage || config.language || 'en')
 const sources = shallowRef([])
 const isReady = ref(false)
+const WHERE = ['transcriptionMode', 'wsUrl', 'provider']
+let lookedAt = place // for `sources`
+const isServerOnly = ref(config.transcriptionMode === 'server')
 watch(language, async (wanted) => {
-    const found = await findSources(wanted, config)
+    lookedAt = place
+    const found = await findSources(wanted, place)
     if (wanted !== language.value) return
     sources.value = found
     isReady.value = true
 }, { immediate: true })
 
 const wantsMore = ref(false)
+const changesSettings = ref(false)
 watch(state, () => {
     record.value = findRecord(user.uid, props.room)
-    wantsMore.value = false
+    wantsMore.value = changesSettings.value = false
 })
-/** Going on takes one click: the settings are known, and so is what happens. Unless the others have to be asked, that stands in the form. */
-const canGoOn = computed(() => record.value !== null && sources.value.length > 0 && isKnown.value && !config.requireConsent)
-/** The form takes the place of the result, which goes back into the list */
+/** Going on takes one click: the settings are known, and so is what happens */
+const isReadyToGoOn = computed(() => record.value !== null && sources.value.length > 0 && isKnown.value)
+/** … also from above the call, unless the others have to be asked: that stands in the tab */
+const canGoOn = computed(() => isReadyToGoOn.value && !config.requireConsent)
+/** Somebody is writing below the finished transcript. That would be gone with its form. */
+function isStillWriting() {
+    const open = [list.value, suggestions.value].find(own => own?.isEditing)
+    if (!open) return false
+    tellNews(t('scribe', 'You are still writing something here. Save it first, or cancel it.'))
+    focusOn(props.page.tab.querySelector('form.note textarea'))
+    return true
+}
+/** The form takes the place of the result, which goes back into the list. Only if it is not known yet with what it can go on. */
 function startMore() {
+    if (isStillWriting()) return
     session.handOver()
-    if (canGoOn.value) start()
+    if (isReadyToGoOn.value) start()
     else wantsMore.value = true
+}
+function changeSettings() {
+    if (isStillWriting()) return
+    session.handOver()
+    wantsMore.value = changesSettings.value = true
+    nextTick(() => startForm.value?.focus())
 }
 /** Although somebody else writes down this call */
 function startAsWell() {
@@ -327,13 +401,27 @@ function changeAudience(wanted) {
     session.setAudience(wanted)
 }
 
-/** Somebody may have entered some since the page was opened. Nobody waits for them. */
-async function readWords() {
-    words = await loadOwnWords() ?? words
+/**
+ * Since the page was opened, somebody may have entered own words or chosen “Only on this device”, and the administrators may have chosen
+ * another server. Nobody waits for that here: useCallSession() does, before any sound goes to a server, and everybody sees that it begins.
+ */
+async function readSettings() {
+    const now = await askSettings()
+    place = placeOf(place, now)
+    if (Array.isArray(now?.allWords)) words = now.allWords
+}
+
+/** @returns {Promise<string[]|null>} where the text can come from now, null if nothing was changed since the last look */
+async function lookAgain() {
+    if (WHERE.every(key => (place[key] || null) === (lookedAt[key] || null))) return null
+    lookedAt = place
+    isServerOnly.value = place.transcriptionMode === 'server'
+    sources.value = await findSources(language.value, place)
+    return sources.value
 }
 
 function start() {
-    readWords()
+    readSettings()
     saveAudience(props.room.token, wantedAudience.value)
     return session.start({
         call: props.call, sources: sources.value, language: language.value, container: container.value, record: record.value, audience: wantedAudience.value,
@@ -427,25 +515,71 @@ async function switchAiOff() {
 }
 const notesView = ref(null)
 const suggestions = ref(null) // of the AI, after the end
+const list = ref(null) // what was written down, after the end
+/** The AI may read all of it afterwards, above all if nobody has switched on the suggestions. Only for whoever wrote it down. */
+const reading = computed(() => file.value ? session.look.runs.get(file.value.fileId) ?? null : null)
+const canLook = computed(() => notes.hasAi.value && !isHelping.value && reading.value?.state !== 'off')
 /** @param {HTMLElement|null} backTo see capture() in NotesView */
 async function writeDown(kind, backTo = null) {
+    // A title nobody has saved yet
+    if (topics.isTyping()) return topics.goOn()
+    topics.leave()
     view.value = 'notes'
     await nextTick()
     notesView.value.capture(kind, backTo)
 }
 
-// One letter for each kind. What else is pressed on this page is up to createTalkKeys().
+const topics = useCallTopics({ session, isActive: computed(() => isWritable.value), getTab: () => props.page.tab, showTopic })
+/** So long a topic that was moved stays in sight, if the text had to go back for it */
+const SHOWN_MS = 5000
+let goingOn = null
+/**
+ * Whoever moves it wants to see where it stands now. Going back means for useFollowEnd() that somebody is reading there, so the text
+ * would not follow the newest words any more: it does so again after a moment, unless somebody has scrolled, clicked into it, has the
+ * mouse there to click something, or looks at the card of a person.
+ */
+function showTopic(title) {
+    if (view.value !== 'text') return
+    const hasFollowed = !isAway.value || goingOn !== null
+    clearTimeout(goingOn)
+    goingOn = null
+    const { scrollTop } = scroller.value
+    session.getTopicElement?.(title)?.scrollIntoView?.({ block: 'nearest' })
+    const shown = scroller.value.scrollTop
+    if (!hasFollowed || (shown === scrollTop && !isAway.value)) return
+    goingOn = setTimeout(() => {
+        goingOn = null
+        const isReading = !scroller.value || Math.abs(scroller.value.scrollTop - shown) > 1 || container.value?.contains(document.activeElement)
+            || scroller.value.matches(':hover') || document.querySelector('.person-card') !== null
+        if (!isReading) jumpToEnd()
+    }, SHOWN_MS)
+}
+onBeforeUnmount(() => clearTimeout(goingOn))
+async function topicWithKey(backTo) {
+    // The form of an entry has the place of these buttons, and an enlarged page has them only in the overview
+    if (view.value === 'notes' && notesView.value.unsaved()) return notesView.value.goOn()
+    if (view.value === 'notes') notesView.value.leave()
+    else if (isLow.value) view.value = 'notes'
+    await nextTick()
+    topics.open(backTo)
+}
+
+// One letter for each kind, and one for a new topic. What else is pressed on this page is up to createTalkKeys().
 const letters = lettersForTalk()
 const keysOff = areKeysOff()
 const showsKeys = ref(false)
 const isWritable = computed(() => state.value === 'recording' && notes.isRunning.value && !isClosing.value)
+provide('scribeAccounts', notes)
 provide('scribeKeys', isWithoutKeyboard() ? null : reactive({ letters, isOff: keysOff, isInTalk: true, isActive: isWritable, show: () => { showsKeys.value = true } }))
 if (!keysOff) {
     props.page.keys.listen({
         letters,
         canWrite: () => isWritable.value && props.page.isTabVisible(),
         // Whoever is in the overview stays there. All others are at the tab afterwards, where the next letter works.
-        write: kind => writeDown(kind, view.value === 'notes' && notesView.value.hasFocus() ? null : props.page.tab),
+        write(kind) {
+            const backTo = view.value === 'notes' && notesView.value.hasFocus() ? null : props.page.tab
+            return kind === 'topic' ? topicWithKey(backTo) : writeDown(kind, backTo)
+        },
     })
 }
 onBeforeUnmount(() => props.page.keys.listen(null))
@@ -466,6 +600,11 @@ async function loadPeople() {
     people.value = [...new Map([...people.value, ...props.call.listPeople()].map(person => [person.key, person])).values()]
 }
 watch(view, () => { if (view.value === 'notes') loadPeople() })
+async function showTasks([first]) {
+    view.value = 'notes'
+    await nextTick()
+    notesView.value.showNote(first)
+}
 /** Whoever presses "Overview, 4 new" wants to see these four */
 async function showNew() {
     await nextTick()
@@ -518,13 +657,19 @@ watch(() => [presentItem.value?.title, presentItem.value && timeOf(presentItem.v
     told.add(title)
     announce(t('scribe', 'The planned time for “{title}” is over.', { title }, undefined, plain))
 })
-async function showAgenda() {
-    view.value = 'text'
-    await nextTick()
-    // On the page, Text puts a "#" in front of a heading, for a link to it
-    const heading = [...container.value.querySelectorAll('.ProseMirror > h2')].find(({ textContent }) => isAgendaHeading(textContent.replace(/^\s*#\s*/, '')))
-    heading?.scrollIntoView({ block: 'start' })
-    scroller.value.focus({ preventScroll: true })
+/** For the agenda above the page, see AgendaLook: everybody may read it */
+provide('scribeAskAgenda', () => askAgenda(props.call.token))
+/** The tick and the list beside the line. Whoever helps may lead the meeting as well. */
+if (canModerate(props.room)) {
+    provide('scribeAgendaLead', reactive(useAgendaDone({
+        token: props.call.token,
+        getItems: () => shownAgenda.value,
+        getSeconds: () => seconds.value,
+        sendMessage: props.call.sendMessage,
+        onClick: () => session.goOnAgenda?.(),
+        // Whoever does not see the line gets to know what it says now
+        onDone: () => { nextTick(() => announce(props.page.tab.querySelector('.agenda__text')?.textContent ?? '')) },
+    })))
 }
 
 /** Recognition and AI run in the browser of whoever writes down the call */
@@ -682,6 +827,7 @@ defineExpose({
     pointer-events: none;
 }
 .talk__skip:focus-visible {
+    z-index: 2; /* above the four buttons */
     opacity: 1;
     pointer-events: auto;
 }
@@ -757,12 +903,41 @@ defineExpose({
 .talk__result h3 {
     font-size: 1.2em;
 }
+.talk__more {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    align-self: stretch;
+}
+.talk__more p {
+    flex: 1 1 60%;
+    color: var(--color-text-maxcontrast);
+}
+.talk__settings {
+    min-height: 24px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--color-main-text);
+    font-weight: normal;
+    text-decoration: underline;
+}
+.talk__settings:focus-visible {
+    outline: 2px solid var(--color-main-text);
+    outline-offset: 2px;
+}
 /* Room for the text: the full editor with its tools opens from the chat */
 .talk__editor :deep(.text-menubar),
 .talk__editor :deep(.text-readonly-bar),
 .talk__editor :deep(.floating-buttons),
 .talk__editor :deep(.container-suggestions),
 .talk__editor :deep(.editor__toc-container) {
+    display: none;
+}
+/* Text gives every heading a link to itself. Here it leads nowhere, and without a mouse each topic was one more stop nobody sees. */
+.talk__editor :deep(.heading-anchor) {
     display: none;
 }
 .talk__editor :deep(.editor__content) {

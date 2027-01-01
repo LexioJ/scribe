@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
-import { areKeysOff, isShortcut, kindLetters, lettersForTalk, readKey } from '../../src/utils/shortcuts.js'
+import { areKeysOff, isShortcut, kindLetters, lettersForTalk, readKey, topicLetter } from '../../src/utils/shortcuts.js'
 import { KINDS } from '../../src/utils/noteKinds.js'
 
 const ENGLISH = { decision: 'd', task: 't', question: 'o', point: 'n' }
@@ -40,6 +40,32 @@ describe('the four letters', () => {
     })
 })
 
+describe('the letter for a new topic', () => {
+    const files = readdirSync('l10n').filter(file => file.endsWith('.json'))
+    it.each(files)('%s: a fifth one, as it stands in the translation, and free in Talk', (file) => {
+        const { translations } = JSON.parse(readFileSync(`l10n/${file}`, 'utf8'))
+        const translate = (app, text) => translations[text] ?? text
+        const letters = kindLetters(translate)
+        const letter = topicLetter(letters, translate)
+        expect(letter).toBe(translations['One letter: the key for “New topic” (p in English)'])
+        expect(Object.values(letters)).not.toContain(letter)
+        expect('fcmvr'.includes(letter)).toBe(false)
+    })
+    it('is T in German and P in English, where T stays the task', () => {
+        const of = (file) => { const { translations } = JSON.parse(readFileSync(`l10n/${file}.json`, 'utf8')); const translate = (app, text) => translations[text]; return topicLetter(kindLetters(translate), translate) }
+        expect([of('de'), of('de_DE'), of('en')]).toEqual(['t', 't', 'p'])
+        expect(kindLetters().task).toBe('t')
+    })
+    it.each([['t', 'p'], ['', 'p'], ['Thema', 'p'], ['+', 'p'], ['s', 's'], ['S ', 's']])('translated as “%s” beside the English four it is %s: none of them gives way', (wanted, letter) => {
+        expect(topicLetter(ENGLISH, () => wanted)).toBe(letter)
+    })
+    it('none is left', () => {
+        expect(topicLetter({ ...ENGLISH, point: 'p' }, () => 't')).toBe(null)
+        expect(readKey({ key: 'p', code: 'KeyP' }, { ...ENGLISH, topic: null })).toBe(null)
+        expect(readKey({ key: 'π', code: 'KeyP' }, { ...ENGLISH, topic: 'p' })).toEqual({ name: 'topic' })
+    })
+})
+
 describe('the letters in Talk', () => {
     it.each([
         ['Italian “compito”', { task: 'c' }, ENGLISH],
@@ -47,12 +73,21 @@ describe('the letters in Talk', () => {
         ['every key of Talk', { decision: 'f', task: 'm', question: 'v', point: 'r' }, ENGLISH],
         ['no letter of a to z: nobody knows where it lies on the keyboard', { decision: 'μ', task: 'ü' }, ENGLISH],
         ['all others stay', { decision: 'b', task: 'a' }, { ...ENGLISH, decision: 'b', task: 'a' }],
-    ])('%s', (what, letters, expected) => expect(lettersForTalk(translated(letters))).toEqual(expected))
+    ])('%s', (what, letters, expected) => expect(lettersForTalk(translated(letters))).toEqual({ ...expected, topic: 'p' }))
     it.each(readdirSync('l10n').filter(file => file.endsWith('.json')))('%s: the same ones as in the app', (file) => {
         const { translations } = JSON.parse(readFileSync(`l10n/${file}`, 'utf8'))
-        expect(lettersForTalk((app, text) => translations[text] ?? text)).toEqual(kindLetters((app, text) => translations[text] ?? text))
+        expect(lettersForTalk((app, text) => translations[text] ?? text)).toEqual(withTopic((app, text) => translations[text] ?? text))
+    })
+    it('the one for a new topic gives way to Talk, and never takes one of the four', () => {
+        const topic = 'One letter: the key for “New topic” (p in English)'
+        const find = (letter, letters = {}) => lettersForTalk((app, text) => text === topic ? letter : translated(letters)(app, text)).topic
+        expect([find('m'), find('s'), find('t'), find('p', { point: 'p' })]).toEqual(['p', 's', 'p', null])
     })
 })
+function withTopic(translate) {
+    const letters = kindLetters(translate)
+    return { ...letters, topic: topicLetter(letters, translate) }
+}
 
 describe('what a key stands for', () => {
     const read = (key, more = {}, letters = ENGLISH) => readKey({ key, code: '', shiftKey: false, ...more }, letters)

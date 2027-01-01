@@ -21,7 +21,9 @@ let asked // [{ prompt, signal, answer(text), fail() }]
 let running = [] // what people are saying right now
 let isClosed // the document
 const runTask = vi.fn((prompt, { signal }) => new Promise((resolve, reject) => asked.push({ prompt, signal, answer: resolve, fail: reject })))
-const create = (options = {}) => useLiveNotes({ inDocument: (change, ...args) => isClosed ? undefined : change(editor, ...args), listNames: () => ['Anna', 'Miriam Kaya'], listRunning: () => running, runTask, ...options })
+/** Whether the entries still hold is asked in requests of their own, see liveNotesChanged.test.js. Here nothing has changed. */
+const runBoth = (prompt, options) => prompt.includes('=== Entries so far') ? Promise.resolve('-') : runTask(prompt, options)
+const create = (options = {}) => useLiveNotes({ inDocument: (change, ...args) => isClosed ? undefined : change(editor, ...args), listNames: () => ['Anna', 'Miriam Kaya'], listRunning: () => running, runTask: runBoth, ...options })
 const open = () => { live?.dispose(); live = create(); live.hasAi.value = true; live.open(7) }
 const say = (name, startTime, text) => { appendSection(editor, { text, startTime, endTime: startTime + 9 }, name); live.tick() }
 const filler = (name, startTime) => say(name, startTime, 'Darüber haben wir lange gesprochen, und es gab viele Meinungen dazu. '.repeat(24).trim())

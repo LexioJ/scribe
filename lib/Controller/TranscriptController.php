@@ -41,10 +41,13 @@ class TranscriptController extends Controller {
         try {
             // First the etag: if somebody writes in between, it is the old one, and nothing can be overwritten with it
             $etag = $file->getEtag();
+            $mtime = $file->getMTime();
             $content = $file->getSize() <= self::MAX_BYTES && Shares::mayDownload($file) ? $file->getContent() : null;
             return new JSONResponse([
                 'path' => ltrim((string)$home->getRelativePath($file->getPath()), '/'),
                 'etag' => $etag,
+                // Text compares with it as well, see isOlderState() in the browser
+                'mtime' => $mtime,
                 // Anything else than UTF-8 could not be sent
                 'content' => $content !== null && mb_check_encoding($content, 'UTF-8') ? $content : null,
             ]);

@@ -99,6 +99,26 @@
 				{{ t('scribe', 'Show speaking times') }}
 			</NcCheckboxRadioSwitch>
 		</NcSettingsSection>
+
+		<NcSettingsSection
+			:name="t('scribe', 'Without a connection')"
+			:description="t('scribe', 'If the connection breaks, the browser crashes or the session ends, nothing of a recording is lost: until it is stored on the server, it also lies in the browser of whoever records, encrypted.')">
+			<NcCheckboxRadioSwitch
+				type="switch"
+				:model-value="settings.keepsUnsent"
+				:description="t('scribe', 'Scribe opens it only for the same user, and deletes it as soon as everything is stored, otherwise after 30 days at the earliest, when somebody opens Scribe there. Whoever opens it while the server does not answer keeps their own recordings. It does not protect from somebody who uses this browser while the user is signed in, or has not signed out. Reading along keeps nothing.')"
+				@update:model-value="value => save({ keepsUnsent: value })">
+				{{ t('scribe', 'Keep recordings in the browser until they are stored') }}
+			</NcCheckboxRadioSwitch>
+			<NcCheckboxRadioSwitch
+				type="switch"
+				:model-value="settings.keepsUnsent && settings.startsOffline"
+				:disabled="!settings.keepsUnsent"
+				:description="t('scribe', 'Whoever has recorded something in a browser, or installed Scribe, can also open it and record there without a connection. The browser keeps the program for that, about 15 MB. If somebody only closes the window and does not sign out, the next person at this computer can open that page without a connection as well: with the name, the language, the own words and recordings that are not stored yet. It opens for 30 days at most. If you switch it off, every page of the platform deletes it, with a tiny script that is only loaded then.')"
+				@update:model-value="value => save({ startsOffline: value })">
+				{{ t('scribe', 'Open Scribe without a connection') }}
+			</NcCheckboxRadioSwitch>
+		</NcSettingsSection>
 	</div>
 </template>
 
@@ -118,7 +138,7 @@ import AdminTemplates from './AdminTemplates.vue'
 import WordList from './WordList.vue'
 import { FALLBACK_ORDER, Provider } from '../utils/engineChoice.js'
 import { error } from '../utils/logger.js'
-import { WHISPER_MODEL } from '../utils/whisperModel.js'
+import { BETTER_MODEL, WHISPER_MODEL } from '../utils/browserModels.js'
 import { announcement } from '../utils/announce.js'
 import { tell, tellError } from '../utils/tell.js'
 
@@ -130,6 +150,8 @@ const settings = reactive({
 	requireConsent: config.requireConsent !== false,
 	platformName: config.platformName ?? '',
 	showOverview: config.showOverview === true,
+	keepsUnsent: config.keepsUnsent !== false,
+	startsOffline: config.startsOffline !== false,
 	words: config.words ?? [],
 })
 
@@ -213,47 +235,65 @@ async function checkServer() {
 	}
 }
 
-// Whisper model
-const modelStatus = ref(config.modelStatus)
-const isDownloading = ref(false)
+// Models for the speech recognition of Scribe in the browser
 const LOOK_AGAIN_MS = 5000
 /** So many looks in a row may fail */
 const MAX_FAILED = 5
 let isGone = false
 onUnmounted(() => { isGone = true })
 
-async function downloadModel() {
-	isDownloading.value = true
-	let answer = null
-	try {
-		await axios.post(generateUrl('/apps/scribe/api/models/download'), null, { params: { id: WHISPER_MODEL.id } })
-	} catch (err) {
-		// A proxy may give up waiting although the download goes on; the status decides
-		error('Model download request failed', err)
-		answer = err.response?.data
-	}
-	await followModel(answer)
-}
+function useModel({ id }, known) {
+	const status = ref(known)
+	const isDownloading = ref(false)
+	const params = { id }
 
-/** As long as the server is loading it, also if somebody else has begun or this page was opened anew */
-async function followModel(answer = null) {
-	isDownloading.value = true
-	let failed = 0 // in a row. A short gap in the network does not mean that the server has stopped.
-	do {
+	async function load() {
+		isDownloading.value = true
+		let answer = null
 		try {
-			const { data } = await axios.get(generateUrl('/apps/scribe/api/models/status'), { params: { id: WHISPER_MODEL.id } })
-			modelStatus.value = data.data.status
-			failed = 0
+			await axios.post(generateUrl('/apps/scribe/api/models/download'), null, { params })
 		} catch (err) {
-			error('Could not read the model status', err)
-			if (++failed >= MAX_FAILED) break
+			// A proxy may give up waiting although the download goes on; the status decides
+			error('Model download request failed', err)
+			answer = err.response?.data
 		}
-		if (modelStatus.value === 'loading' || failed) await new Promise(resolve => setTimeout(resolve, LOOK_AGAIN_MS))
-	} while ((modelStatus.value === 'loading' || failed) && !isGone)
-	isDownloading.value = false
-	if (modelStatus.value !== 'available' && !isGone) tellError(whyNotLoaded(answer))
+		await follow(answer)
+	}
+
+	/** As long as the server is loading it, also if somebody else has begun or this page was opened anew */
+	async function follow(answer = null) {
+		isDownloading.value = true
+		let failed = 0 // in a row. A short gap in the network does not mean that the server has stopped.
+		do {
+			try {
+				const { data } = await axios.get(generateUrl('/apps/scribe/api/models/status'), { params })
+				status.value = data.data.status
+				failed = 0
+			} catch (err) {
+				error('Could not read the model status', err)
+				if (++failed >= MAX_FAILED) break
+			}
+			if (status.value === 'loading' || failed) await new Promise(resolve => setTimeout(resolve, LOOK_AGAIN_MS))
+		} while ((status.value === 'loading' || failed) && !isGone)
+		isDownloading.value = false
+		if (status.value !== 'available' && !isGone) tellError(whyNotLoaded(answer))
+	}
+	if (status.value === 'loading') follow()
+
+	async function remove() {
+		try {
+			await axios.delete(generateUrl('/apps/scribe/api/models'), { params })
+			status.value = 'not_downloaded'
+			tell(t('scribe', 'Removed from the server'))
+		} catch (err) {
+			error('Could not remove the model', err)
+			tellError(t('scribe', 'The change could not be saved.'))
+		}
+	}
+	return { status, isDownloading, load, remove }
 }
-if (modelStatus.value === 'loading') followModel()
+const { status: modelStatus, isDownloading, load: downloadModel } = useModel(WHISPER_MODEL, config.modelStatus)
+const better = useModel(BETTER_MODEL, config.betterStatus)
 
 function whyNotLoaded(answer) {
 	if (answer?.reason === 'space') return t('scribe', 'There is not enough free space on the server: {needed} MB are needed, {free} MB are free.', { needed: answer.needed, free: answer.free })
@@ -268,8 +308,18 @@ const modelText = computed(() => {
 		? t('scribe', 'Files are missing, so Whisper does not work.')
 		: settings.provider === Provider.TRANSFORMERS
 			? t('scribe', 'You prefer Whisper, but it is not loaded. Until then, only browsers with their own speech recognition can record.')
-			: t('scribe', 'Not loaded yet. It lets browsers without speech recognition of their own record as well, and Chrome write down the sound of a tab or a video call.')
+			: t('scribe', 'Not loaded yet. It lets browsers without speech recognition of their own record as well.')
 })
+
+const betterText = computed(() => [
+	better.isDownloading.value
+		? t('scribe', 'Loading. This can take a few minutes, please keep this page open.')
+		: better.status.value === 'available'
+			? t('scribe', 'Loaded. Everybody can now switch it on in their personal settings, if their computer is strong enough.')
+			: t('scribe', 'Not loaded. Computers with a strong graphics card make far fewer mistakes with it, for now in German and English. Everybody decides for themselves in their personal settings.'),
+	t('scribe', 'It needs {size} MB on this server, and every browser loads that once from here.', { size: BETTER_MODEL.megabytes }),
+	t('scribe', 'Model: Cohere Transcribe 2.0 Nano, Apache License 2.0.'),
+].join(' '))
 
 const checks = computed(() => {
 	const isModelReady = modelStatus.value === 'available'
@@ -308,6 +358,17 @@ const checks = computed(() => {
 					: t('scribe', 'Load now ({size} MB)', { size: WHISPER_MODEL.megabytes }),
 				run: downloadModel,
 			},
+		},
+		{
+			id: 'better',
+			name: t('scribe', 'Fewer mistakes in the browser'),
+			state: better.isDownloading.value ? 'busy' : better.status.value === 'available' ? 'ok' : 'hint',
+			text: betterText.value,
+			action: !better.isDownloading.value && (better.status.value === 'available'
+				? { label: t('scribe', 'Remove from the server'), run: better.remove }
+				: { label: better.status.value === 'partial' ? t('scribe', 'Load missing files') : t('scribe', 'Load now ({size} MB)', { size: BETTER_MODEL.megabytes }), run: better.load }),
+			// Half of it takes room as well
+			otherAction: !better.isDownloading.value && better.status.value === 'partial' && { label: t('scribe', 'Remove from the server'), run: better.remove },
 		},
 	]
 	if (settings.serverUrl) {

@@ -35,7 +35,7 @@ vi.mock('@nextcloud/vue', async () => {
         },
     }
 })
-vi.mock('../../src/utils/webSpeech.js', () => ({
+vi.mock('../../src/utils/webSpeech.js', () => ({ hearsTracks: () => true,
     checkWebSpeechAvailability: vi.fn(async () => env.speech),
     canLoadLanguages: () => env.canLoad,
     installWebSpeechLanguage: vi.fn((...args) => env.install(...args)),
@@ -46,6 +46,8 @@ vi.mock('../../src/utils/modelCache.js', async (original) => {
     const real = await original()
     return { ...real, findModel: async () => env.model ?? real.findModel() }
 })
+
+vi.mock('../../src/utils/offlineStart.js', () => ({ isReadyOffline: async (address, owner) => env.readyFor === `${address} ${owner}` }))
 
 import { checkWebSpeechAvailability, installWebSpeechLanguage } from '../../src/utils/webSpeech.js'
 import { forgetPacks } from '../../src/utils/languagePack.js'
@@ -77,6 +79,35 @@ describe('personal settings', () => {
     const choose = async ({ radio }, mode) => { radio(mode).dispatchEvent(new Event('change')); await flush() }
     /** Without what is behind "More about this" */
     const visible = ({ root }) => { const copy = root.cloneNode(true); copy.querySelectorAll('details').forEach(fold => fold.remove()); return copy.textContent }
+
+    describe('opening without a connection', () => {
+        const canStart = () => {
+            Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {} })
+            Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory() {} } })
+            vi.stubGlobal('caches', { open: async () => ({ match: async () => undefined, keys: async () => [] }), keys: async () => [], delete: async () => true })
+        }
+        afterEach(() => { delete navigator.serviceWorker; delete navigator.storage; delete env.readyFor; vi.unstubAllGlobals() })
+        const button = ({ root }) => [...root.querySelectorAll('button')].find(b => b.textContent.includes('Get ready now'))
+
+        it('says whether this browser is ready, for this user, and leads to where it gets ready', async () => {
+            canStart()
+            const before = await open({ isOn: true, owner: 'eva' })
+            expect(says(before)).toContain('does not open without a connection in this browser yet')
+            expect(button(before).getAttribute('href')).toMatch(/\/apps\/scribe\/#offline$/)
+            // Somebody comes back from there
+            env.readyFor = '/apps/scribe/ eva'
+            document.dispatchEvent(new Event('visibilitychange'))
+            await flush()
+            expect(says(before)).toContain('Ready. In this browser, Scribe opens without a connection as well.')
+            expect(button(before)).toBeUndefined()
+        })
+        it('says it if the browser cannot, and nothing if the administrators have switched it off', async () => {
+            const cannot = await open({ isOn: true, owner: 'eva' })
+            expect(says(cannot)).toContain('In this browser, Scribe only opens with a connection.')
+            expect(button(cannot)).toBeUndefined()
+            expect(says(await open())).not.toContain('Without a connection')
+        })
+    })
 
     it('says that everything is ready, or what helps', async () => {
         vi.stubGlobal('caches', { open: async () => ({ match: async () => ({}), keys: async () => [] }), keys: async () => [], delete: async () => true })
@@ -308,13 +339,13 @@ describe('the language pack of the browser', () => {
         expect(text(page)).toContain('You do not have to do anything. Your next recording loads up to 80 MB, only once. If you do not want to wait then, load it now.')
         expect(text(page)).not.toMatch(/Ready|700|Firefox|Chrome/)
     })
-    it('Chrome hears the microphone itself, but a tab needs more: says for what it is ready', async () => {
+    it('Chrome hears the microphone and a tab itself: nothing more to load', async () => {
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia() {}, getSupportedConstraints: () => ({ suppressLocalAudioPlayback: true }) } })
         env.speech = 'available'
         const page = await show()
-        expect(text(page)).toContain('Ready for recordings with the microphone')
-        expect(text(page)).toContain('Meetings in another tab, such as Teams, need up to 80 MB more.')
-        expect(button(page)).toBeDefined()
+        expect(text(page)).toContain('Ready. You do not have to load anything.')
+        expect(text(page)).not.toMatch(/another tab|MB/)
+        expect(button(page)).toBeUndefined()
         expect(text(await show({ provider: 'whisperlivekit', hasServer: true }))).toContain('Ready. You do not have to load anything.')
     })
 

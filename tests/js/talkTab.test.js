@@ -233,6 +233,14 @@ describe('the overview of earlier calls', () => {
         expect(overviews()).toEqual(['2 of 3', '1 of 2'])
     })
 
+    it('with an AI also if nobody has written anything down: it can look through the transcript afterwards', async () => {
+        keep(3, 0)
+        stored = [item(3), item(2)]
+        const list = http.get
+        http.get = vi.fn(async (url, ...more) => url.endsWith('/api/talk/abc') ? { data: { hasAi: true, summaryBot: null } } : list(url, ...more))
+        await open()
+        expect(overviews()).toEqual(['0 of 3']) // what this browser tab does not know is opened in Scribe
+    })
     it('stays once it is empty: somebody may be about to undo that, or to write down the next entry', async () => {
         keep(3, 1)
         await open()

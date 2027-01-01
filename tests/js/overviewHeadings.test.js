@@ -218,9 +218,11 @@ describe('later, items of an agenda may stand between the sections', () => {
         assignPerson(editor, 'name:Ben', { name: 'Anna', userId: null })
         expect(outline().slice(-3)).toEqual(['Anna', 'Guten Morgen.', 'Ich rufe an.'])
     })
-    it('until the more accurate text keeps them, they are an edit', () => {
+    it('they are no edit, but one with a time and what stands below one are', () => {
         open(`${own}${first}<h4>Budget</h4>${second}`)
-        expect(said()).toContain('Budget')
+        expect(said()).toEqual(['Guten Morgen.', 'Ich rufe an.'])
+        open(`${own}${first}<h4>Budget (00:00:16 - 00:00:18) neu</h4><p>Bitte prüfen!</p>${second}`)
+        expect(said()).toEqual(['Guten Morgen.', 'Budget (00:00:16 - 00:00:18) neu', 'Bitte prüfen!', 'Ich rufe an.'])
     })
 })
 
@@ -308,9 +310,9 @@ describe.each([3, 4, 5, 6])('a heading H%i that people put into the transcript',
         appendSection(editor, { text: 'Danke.', startTime: 40, endTime: 42 }, 'Anna')
         expect(outline().slice(4)).toEqual(['Anna', 'Guten Morgen.', 'Dora', 'Hallo.', `${mark} Budget`, 'Dora', 'Ich rufe an. Gut.', `${mark} Personal`, 'Anna', 'Danke.'])
     })
-    it('counts as an edit, so the more accurate text becomes a second file and the heading is not lost', () => {
+    it('is no edit, wherever it stands: the more accurate text keeps it', () => {
         open(`${own}${first}${title('Budget')}${second}`)
-        expect(said()).toEqual(['Guten Morgen.', 'Budget', 'Ich rufe an.'])
+        expect(said()).toEqual(['Guten Morgen.', 'Ich rufe an.'])
         // Above the first section it stays in any case
         open(`${own}${title('Budget')}${first}${second}`)
         expect(said()).toEqual(['Guten Morgen.', 'Ich rufe an.'])

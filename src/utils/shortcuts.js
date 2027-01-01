@@ -44,11 +44,27 @@ export function kindLetters(translate = t, isAllowed = () => true) {
 }
 
 /**
+ * The letter that begins a new topic. The four kinds come first: people know them from before, so none of them ever gives way.
+ *
+ * @param {object} letters see kindLetters()
+ * @returns {string|null} null: there is no letter left
+ */
+export function topicLetter(letters, translate = t, isAllowed = () => true) {
+    // TRANSLATORS: A single letter, not a sentence. It is the key that begins a new topic during a recording, if possible the first letter of your word for “Topic”. It has to differ from the four letters for decision, task, open question and note.
+    const wanted = String(translate('scribe', 'One letter: the key for “New topic” (p in English)')).trim().toLowerCase()
+    return [wanted, 'p'].find(letter => /^\p{L}$/u.test(letter) && !Object.values(letters).includes(letter) && isAllowed(letter)) ?? null
+}
+
+/**
  * The same in the tab in Talk (25), which has keys of its own: full screen, chat, microphone, camera, hand. A translation that
  * needs one of them gets the English letter there: Italian “compito” would lead into the chat. Only a to z, because with other
  * alphabets Talk goes by the place of the key, and nobody knows that place from a letter.
  */
-export const lettersForTalk = (translate = t) => kindLetters(translate, letter => /^[a-z]$/.test(letter) && !'fcmvr'.includes(letter))
+export function lettersForTalk(translate = t) {
+    const isAllowed = (letter) => /^[a-z]$/.test(letter) && !'fcmvr'.includes(letter)
+    const letters = kindLetters(translate, isAllowed)
+    return { ...letters, topic: topicLetter(letters, translate, isAllowed) }
+}
 
 /** Wherever a key is a letter of a text, or means something else. In a form every key belongs to the form. */
 const TYPING = [
@@ -75,8 +91,8 @@ export const isInText = ({ target }) => target.closest?.('[contenteditable]:not(
 /**
  * What a key stands for, whatever the keyboard looks like: + needs Shift on many, and ? on nearly all.
  *
- * @param {object} letters see kindLetters()
- * @returns {{name: 'pause'|'choose'|'add'|'remove'|'help'|'write', number?: number, kind?: string}|null}
+ * @param {object} letters see kindLetters(), and `topic`: see topicLetter()
+ * @returns {{name: 'pause'|'choose'|'add'|'remove'|'help'|'write'|'topic', number?: number, kind?: string}|null}
  */
 export function readKey({ key, code, shiftKey }, letters) {
     if (key === ' ') return { name: 'pause' }
@@ -86,9 +102,10 @@ export function readKey({ key, code, shiftKey }, letters) {
     if (key === '-') return { name: 'remove' }
     if (/^[1-9]$/.test(key)) return { name: 'choose', number: Number(key) }
     if (shiftKey) return null // screen readers jump back with it
-    const find = (letter) => KINDS.find(kind => letters[kind] === letter)
+    const find = (letter) => [...KINDS, 'topic'].find(kind => letter && letters[kind] === letter)
     // Somebody may have English texts and a Greek keyboard. Nextcloud goes by the place of the key then as well.
     const kind = find(key.toLowerCase()) ?? (/^[^\x20-\x7F]$/.test(key) ? find(code?.match(/^Key([A-Z])$/)?.[1].toLowerCase() ?? '') : undefined)
+    if (kind === 'topic') return { name: 'topic' }
     return kind ? { name: 'write', kind } : null
 }
 

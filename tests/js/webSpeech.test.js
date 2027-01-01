@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import {
     getSpeechRecognitionCtor,
     mapToBcp47,
@@ -28,6 +28,42 @@ describe('getSpeechRecognitionCtor', () => {
         const prefixed = function () {}
         window.webkitSpeechRecognition = prefixed
         expect(getSpeechRecognitionCtor()).toBe(prefixed)
+    })
+})
+
+describe('hearsTracks', () => {
+    const ask = async () => { vi.resetModules(); return (await import('../../src/utils/webSpeech.js')).hearsTracks() }
+    const track = { readyState: 'live', stop() { this.readyState = 'ended' } }
+    let started
+    /** knows: as Chrome from 135 on. Otherwise start() ignores what it gets, and would open the microphone. */
+    const recognizer = (knows, more = { available() {} }) => Object.assign(class {
+        start(given) {
+            if (knows) throw Object.assign(new Error('ended'), { name: given.readyState === 'ended' ? 'InvalidStateError' : 'TypeError' })
+            started.push([this.lang, this.processLocally])
+        }
+        abort() { started.push('abort') }
+    }, more)
+    beforeEach(() => {
+        started = []
+        track.readyState = 'live'
+        vi.stubGlobal('AudioContext', class { createMediaStreamDestination() { return { stream: { getAudioTracks: () => [track] } } } close() { return Promise.resolve() } })
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('is true if it refuses a track that has ended', async () => {
+        window.SpeechRecognition = recognizer(true)
+        expect([await ask(), started]).toEqual([true, []])
+    })
+    it('is false if it ignores the track, for example because Google has switched it off, and nothing listens meanwhile', async () => {
+        window.SpeechRecognition = recognizer(false)
+        // There is no recognition for this language, so it fails before it opens the microphone
+        expect([await ask(), started]).toEqual([false, [['zxx', true], 'abort']])
+    })
+    it('does not even try an old one', async () => {
+        window.SpeechRecognition = recognizer(false, {})
+        expect([await ask(), started]).toEqual([false, []])
+        delete window.SpeechRecognition
+        expect(await ask()).toBe(false)
     })
 })
 

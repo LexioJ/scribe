@@ -24,7 +24,9 @@ export function usePostNotes({ session, conversation, prepare = async () => {}, 
     let isOver = false
     onScopeDispose(() => { isOver = true })
 
-    function userIdOf(name) {
+    /** @param {string} known the account that stands in the document. Two people may have the same name. */
+    function userIdOf(name, known) {
+        if (known) return conversation.listPeople().some(({ user }) => user?.id === known) ? known : null
         const people = conversation.listPeople().filter(person => person.name === name)
         return people.length === 1 ? people[0].user?.id ?? null : null
     }

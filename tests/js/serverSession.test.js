@@ -6,7 +6,7 @@ vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (match, key) => vars[key] ?? match) }))
 vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path }))
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => 'ready', canCacheModels: () => false }))
-const upload = vi.hoisted(() => ({ pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), finish: vi.fn(), cancel: vi.fn(), hasEndedEarly: vi.fn(() => false) }))
+const upload = vi.hoisted(() => ({ pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), finish: vi.fn(), cancel: vi.fn(), hasEndedEarly: vi.fn(() => false), duration: () => 60 }))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({ startAudioUpload: () => upload }))
 
 import { showInfo } from '@nextcloud/dialogs'
@@ -229,6 +229,48 @@ describe('the microphone goes away in the middle of a recording', () => {
         expect(session.state.value).toBe('paused')
     })
 
+    describe('sharing ends in the middle', () => {
+        function share(state = 'live') {
+            const sound = Object.assign(new EventTarget(), { stop() {}, readyState: state })
+            const picture = { stop() {} }
+            vi.stubGlobal('MediaStream', class { constructor(tracks = []) { this.tracks = tracks } getTracks() { return this.tracks } getAudioTracks() { return this.tracks } })
+            navigator.mediaDevices.getDisplayMedia = async () => ({ getTracks: () => [sound, picture], getAudioTracks: () => [sound], getVideoTracks: () => [picture] })
+            return async () => { sound.dispatchEvent(new Event('ended')); await vi.advanceTimersByTimeAsync(600) }
+        }
+        it('nothing listens any more, and nothing is missing', async () => {
+            const end = share()
+            await start({ source: 'tab' })
+            await until(5)
+            await end()
+            expect(session.lostShare.value).toEqual({ hearsMicrophone: false })
+            const time = session.time.value
+            session.pause()
+            session.resume()
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect([session.state.value, session.time.value]).toEqual(['recording', time])
+            await session.cancel?.()
+        })
+        it('it had ended before the recording began', async () => {
+            share('ended')
+            await start({ source: 'tab' })
+            expect(session.lostShare.value).toEqual({ hearsMicrophone: false })
+        })
+        it('the microphone goes on, until that is gone as well', async () => {
+            const end = share()
+            const endMicrophone = await lose('granted')
+            await start({ source: 'both' })
+            await end()
+            expect(session.lostShare.value).toEqual({ hearsMicrophone: true })
+            session.pause()
+            expect(session.state.value).toBe('paused')
+            session.resume()
+            await endMicrophone()
+            expect(session.lostMicrophone.value).toEqual({ isForbidden: false, hearsCall: false })
+            session.pause()
+            expect(session.state.value).toBe('recording')
+        })
+    })
+
     it('nobody hears about it if Scribe ends it itself', async () => {
         const end = await lose('granted')
         await start()
@@ -387,6 +429,27 @@ describe('a recording with WhisperLiveKit', () => {
             expect(turns.every(({ from }, i) => i === 0 || from >= turns[i - 1].from)).toBe(true)
         })
 
+        it('mention whoever is spoken to after the end, and that is no edit', async () => {
+            await say(1, ' Anna, kannst du die Tische bestellen?')
+            await say(2, ' Ja, das mache ich.')
+            session.namePerson('name:Person 2', { name: 'Anna Berger', userId: 'anna' })
+            const listMade = () => { const made = []; tiptap.state.doc.forEach((node) => { if (!/\(\d\d:/.test(node.textContent)) node.descendants((child) => { if (child.type.name === 'mention') made.push(`${child.attrs.label}=${child.attrs.id}`) }) }); return made }
+            expect(listMade()).toEqual([])
+            const { isEdited, people } = await finish()
+            expect(listMade()).toEqual(['Anna=anna'])
+            expect([isEdited, people]).toEqual([false, ['Person 1', 'Anna Berger']])
+            expect(session.getText()).toContain('\n\nAnna, kannst du die Tische bestellen?')
+            expect(session.getText()).toContain('@Anna Berger (')
+        })
+
+        it('… but one that somebody has made is an edit', async () => {
+            await say(1, ' Anna, kannst du die Tische bestellen?')
+            let at
+            tiptap.state.doc.descendants((node, pos) => { if (node.isTextblock && node.textContent.includes('Tische')) at = pos + 1 + node.textContent.indexOf('Anna') })
+            tiptap.view.dispatch(tiptap.state.tr.replaceWith(at, at + 4, tiptap.state.schema.nodes.mention.create({ id: 'anna', label: 'Anna' })))
+            expect((await finish()).isEdited).toBe(true)
+        })
+
         it('… but other words do', async () => {
             await say(1, ' Guten Morgen zusammen.')
             tiptap.type('Morgen', 'Abend')
@@ -401,6 +464,100 @@ describe('a recording with WhisperLiveKit', () => {
             session.namePerson(section.key, { name: 'Ben', userId: null }, { ...section, rest: cut.rest })
             session.renameSpeaker('A', 'Anna')
             expect(session.getSections().map(({ name }) => name)).toEqual(['Anna', 'Ben'])
+        })
+    })
+
+    describe('two people with the very same name', () => {
+        const EVA = { name: 'Eva Lindner', userId: 'eva' }
+        const EVA2 = { name: 'Eva Lindner', userId: 'eva2' }
+        const TYPED = { name: 'Eva Lindner', userId: null }
+        let lines
+        const say = async (speaker, text) => {
+            lines.push({ speaker, text })
+            socket.onmessage({ data: JSON.stringify({ status: 'active_transcription', lines, remaining_time_diarization: 2 }) })
+            await vi.advanceTimersByTimeAsync(4000)
+        }
+        const call = (id, { name, userId }) => session.renameSpeaker(id, name, userId && { id: userId, displayName: name })
+        const people = () => session.getSections().map(({ name, userId }) => userId ?? name)
+        async function talk(first, second) {
+            lines = []
+            await start()
+            await say(1, ' Ich bin die Eva aus der Buchhaltung.')
+            await say(2, ' Und ich bin die Eva aus dem Lager.')
+            call('A', first)
+            call('B', second)
+            await say(1, ' Die Zahlen sind fertig.')
+            await say(2, ' Das Lager ist voll.')
+        }
+        async function finish() {
+            upload.finish.mockClear()
+            const stopped = session.stop()
+            await vi.advanceTimersByTimeAsync(31_000)
+            await stopped
+            return upload.finish.mock.calls[0][0]
+        }
+
+        it('both from the list: each has the own account, in the text and for the more accurate one', async () => {
+            await talk(EVA, EVA2)
+            const { turns, accounts, labels, isEdited } = await finish()
+            expect(people()).toEqual(['eva', 'eva2', 'eva', 'eva2'])
+            expect(session.getSections().map(session.countTheirs)).toEqual([2, 2, 2, 2])
+            expect(turns.map(({ name }) => name)).toEqual(['@Eva Lindner (eva)', '@Eva Lindner (eva2)', '@Eva Lindner (eva)', '@Eva Lindner (eva2)'])
+            expect(accounts).toEqual({ '@Eva Lindner (eva)': 'eva', '@Eva Lindner (eva2)': 'eva2' })
+            expect(labels).toEqual({ '@Eva Lindner (eva)': '@Eva Lindner', '@Eva Lindner (eva2)': '@Eva Lindner' })
+            expect(isEdited).toBe(false)
+        })
+
+        it('one from the list, the other one typed: as before', async () => {
+            await talk(EVA, TYPED)
+            const details = await finish()
+            expect(people()).toEqual(['eva', 'Eva Lindner', 'eva', 'Eva Lindner'])
+            expect(details.turns.map(({ name }) => name)).toEqual(['@Eva Lindner', 'Eva Lindner', '@Eva Lindner', 'Eva Lindner'])
+            expect(details.accounts).toEqual({ '@Eva Lindner': 'eva' })
+            expect(details).not.toHaveProperty('labels')
+        })
+
+        it.each([['two accounts', EVA2], ['one of them typed', TYPED]])('another name everywhere is only for the one who was clicked: %s', async (_, second) => {
+            await talk(EVA, second)
+            const [first, section] = session.getSections()
+            expect([first, section].map(session.countTheirs)).toEqual([2, 2])
+            // Nobody has said which one
+            expect(session.namePerson(section.key, { name: 'Clara', userId: null })).toBeNull()
+            expect(session.namePerson(section.key, { name: 'Clara', userId: null }, null, section)).toBeTruthy()
+            await say(2, ' Noch etwas.')
+            expect(session.speakers.value.map(({ name }) => name)).toEqual(['Eva Lindner', 'Clara'])
+            const { labels } = await finish()
+            expect(people()).toEqual(['eva', 'Clara', 'eva', 'Clara'])
+            expect(labels).toBeUndefined()
+        })
+
+        it.each([['the other account', EVA, EVA2, 'eva2', '@Eva Lindner (eva2)'], ['somebody typed', EVA, TYPED, 'Eva Lindner', 'Eva Lindner'], ['an account in place of a typed name', TYPED, EVA, 'eva', '@Eva Lindner']])('only this section is for %s', async (_, voice, other, shown, sent) => {
+            lines = []
+            await start()
+            await say(1, ' Guten Morgen zusammen.')
+            await say(2, ' Hallo in die Runde.')
+            await say(1, ' Fangen wir an.')
+            call('A', voice)
+            const [, , section] = session.getSections()
+            expect(session.namePerson(section.key, other, section)).toBeTruthy()
+            const { turns } = await finish()
+            expect(people()).toEqual([voice.userId ?? voice.name, 'Person 2', shown])
+            expect(turns.at(-1)).toMatchObject({ name: sent, kind: 'given' })
+        })
+
+        it('somebody chosen anew keeps nothing of the one before', async () => {
+            await talk(EVA, EVA2)
+            call('A', EVA2)
+            const details = await finish()
+            expect(people()).toEqual(['eva2', 'eva2', 'eva2', 'eva2'])
+            expect(details.accounts).toEqual({ '@Eva Lindner': 'eva2' })
+            expect(details).not.toHaveProperty('labels')
+        })
+
+        it('and without them the server gets the very same as ever, letter by letter', async () => {
+            await talk({ name: 'Anna Berger', userId: 'anna' }, { name: 'Ben', userId: null })
+            const details = await finish()
+            expect(JSON.stringify(details)).toBe('{"fileId":7,"turns":[{"from":0,"name":"@Anna Berger","kind":"heard"},{"from":0.7999999999999998,"name":"Ben","kind":"heard"},{"from":6.4,"name":"@Anna Berger","kind":"heard"},{"from":10.4,"name":"Ben","kind":"heard"}],"accounts":{"@Anna Berger":"anna"},"people":["Anna Berger","Ben"],"live":[{"start":0,"end":0,"text":"Ich bin die Eva aus der Buchhaltung."},{"start":0.7999999999999998,"end":4,"text":"Und ich bin die Eva aus dem Lager."},{"start":6.4,"end":8,"text":"Die Zahlen sind fertig."},{"start":10.4,"end":12,"text":"Das Lager ist voll."}],"hasHeadings":true,"isEdited":false,"tail":0,"language":"de"}')
         })
     })
 

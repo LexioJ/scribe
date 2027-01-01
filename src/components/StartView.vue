@@ -1,10 +1,27 @@
 <template>
-    <div class="start">
+    <!-- A file from another program, or a recording: dropped here, it opens the same dialog as the buttons below -->
+    <div class="start" @dragover.prevent @drop.prevent="drop">
         <h2>{{ t('scribe', 'What would you like to record?') }}</h2>
         <p class="start__privacy">
             {{ improves
                 ? t('scribe', 'For the live text, your voice stays on this device or on your organization\'s server. Afterwards, the speech service chosen by your administration writes a more accurate text.')
                 : t('scribe', 'While you record, your voice stays on this device or on your organization\'s server.') }}
+        </p>
+
+        <!-- Above the pack: this is about something people have said already -->
+        <p v-if="owner" class="start__pack">
+            <InfoIcon :size="20" />
+            <span>{{ isGateway
+                ? t('scribe', '{platform} cannot be reached at the moment. What you record now goes to the account of {name}.', { platform: platformName(), name: owner }, undefined, { escape: false, sanitize: false })
+                : t('scribe', 'There is no connection. What you record now goes to the account of {name}.', { name: owner }, undefined, { escape: false, sanitize: false }) }}</span>
+        </p>
+        <p v-if="unsent.length" class="start__pack" role="status">
+            <InfoIcon :size="20" />
+            <span>
+                {{ unsentText }}
+                <!-- Without a connection there is no other way to look something up -->
+                <button v-for="{ id, beganAt } in unsent.filter(entry => !entry.isLocked)" :key="id" type="button" class="start__read" @click="$emit('read', id)">{{ unsent.length === 1 ? t('scribe', 'Read the text') : t('scribe', 'Read the text of {time}', { time: shortMomentOf(new Date(beganAt)) }) }}</button>
+            </span>
         </p>
 
         <!-- There from the beginning, so nothing moves when the pack has come -->
@@ -13,18 +30,21 @@
             {{ packText(pack?.state) }}
         </p>
 
-        <div class="start__cards">
+        <div ref="cardsElement" class="start__cards">
             <button
                 v-for="card in cards"
                 :key="card.purpose"
                 type="button"
                 class="card"
-                :class="{ 'card--main': card.isMain }"
+                :data-purpose="card.purpose"
+                :class="{ 'card--main': card.isMain, 'card--chosen': card.purpose === chosen?.purpose }"
                 @click="start(card.purpose)">
                 <component :is="card.icon" :size="card.isMain ? 44 : 32" class="card__icon" />
                 <span>
                     <strong>{{ card.name }}</strong>
                     <span class="card__text">{{ card.text }}</span>
+                    <!-- From a shortcut at the icon of the app. Nothing begins by itself: the people present may not have been asked yet. -->
+                    <span v-if="card.purpose === chosen?.purpose" class="card__begin">{{ t('scribe', 'Press here to start.') }}</span>
                 </span>
             </button>
         </div>
@@ -86,9 +106,17 @@
 
         <p v-if="canImport" class="start__import">
             {{ t('scribe', 'Already have a recording?') }}
-            <NcButton variant="tertiary" @click="$emit('import')">
+            <NcButton variant="tertiary" @click="$emit('import', { isText: false })">
                 <template #icon><UploadIcon :size="20" /></template>
                 {{ t('scribe', 'Turn a recording into text') }}
+            </NcButton>
+        </p>
+        <!-- Needs no service: the browser reads it -->
+        <p class="start__import" :class="{ 'start__import--more': canImport }">
+            {{ t('scribe', 'Already have a transcript from another program?') }}
+            <NcButton variant="tertiary" @click="$emit('import', { isText: true })">
+                <template #icon><TextIcon :size="20" /></template>
+                {{ t('scribe', 'Open a file (SRT, VTT, TXT)') }}
             </NcButton>
         </p>
     </div>
@@ -97,10 +125,14 @@
 <script setup>
 import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
+import { platformName } from '../utils/platform.js'
+import { KEEP_MS } from '../utils/journal.js'
+import { shortDayOf, shortMomentOf } from '../utils/moment.js'
 import { generateUrl } from '@nextcloud/router'
 import { NcButton } from '@nextcloud/vue'
 import AccountGroupIcon from 'vue-material-design-icons/AccountGroupOutline.vue'
 import CaptionIcon from 'vue-material-design-icons/ClosedCaptionOutline.vue'
+import TextIcon from 'vue-material-design-icons/FileDocumentOutline.vue'
 import UploadIcon from 'vue-material-design-icons/FileUploadOutline.vue'
 import InfoIcon from 'vue-material-design-icons/InformationOutline.vue'
 import MicrophoneIcon from 'vue-material-design-icons/MicrophoneOutline.vue'
@@ -112,14 +144,28 @@ import { focusOn } from '../utils/focus.js'
 import { pack } from '../utils/languagePack.js'
 import { LANGUAGE_CODES, languageName } from '../utils/languages.js'
 import { readStartChoice, rememberStartChoice, soundToKeep } from '../utils/startChoice.js'
+import { isTextFile } from '../utils/subtitles.js'
 
-defineProps({
+const props = defineProps({
     /** Only with a service that turns recordings into text */
     canImport: { type: Boolean, default: false },
     /** Such a service also gets the sound of live recordings. It may be anywhere. */
     improves: { type: Boolean, default: false },
+    /** What a shortcut has asked for: { purpose }. A new object each time, also for the same purpose. */
+    chosen: { type: Object, default: null },
+    /** Recordings that still wait on this device: { id, beganAt, isLocked }, see useUnsent() */
+    /** Opened without a connection: whose page this is. Somebody else may sit there, and nobody can tell. */
+    owner: { type: String, default: '' },
+    /** … because the server is away, and not the connection */
+    isGateway: { type: Boolean, default: false },
+    unsent: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['start', 'import'])
+const emit = defineEmits(['start', 'import', 'read'])
+
+function drop(event) {
+    const files = [...event.dataTransfer?.files ?? []]
+    if (files.length) emit('import', { isText: files.some(isTextFile), files })
+}
 
 const canShareTab = canShareSound()
 
@@ -148,6 +194,29 @@ const cards = computed(() => [
         text: t('scribe', 'Large text for people who are hard of hearing. Nothing is saved until you choose “Keep text”.'),
     },
 ])
+
+/** It says when, so that somebody knows which one is meant. Whoever has several only wants to know that none is lost. */
+const WARN_MS = 3 * 24 * 3600_000
+const unsentText = computed(() => {
+    const [{ beganAt }] = props.unsent
+    const time = shortMomentOf(new Date(beganAt))
+    const isLocked = props.unsent.some(entry => entry.isLocked)
+    const day = shortDayOf(new Date(beganAt + KEEP_MS))
+    return [
+        // More cannot be done here: the secret of the server is another one than before
+        isLocked ? t('scribe', 'Your recording of {time} is kept on this device, but {platform} cannot open it at the moment. Please ask your administration.', { time: shortMomentOf(new Date(props.unsent.find(entry => entry.isLocked).beganAt)), platform: platformName() }, undefined, { escape: false, sanitize: false })
+            : props.unsent.length === 1 ? t('scribe', 'Your recording of {time} is kept on this device. Scribe stores it as soon as there is a connection.', { time })
+            : t('scribe', '{count} recordings are kept on this device. Scribe stores them as soon as there is a connection.', { count: props.unsent.length }),
+        (isLocked || Date.now() - beganAt > KEEP_MS - WARN_MS) && t('scribe', 'What cannot be stored is deleted from this device after {day}.', { day }),
+    ].filter(Boolean).join(' ')
+})
+
+const cardsElement = ref(null)
+watch(() => props.chosen, async (chosen) => {
+    if (!chosen) return
+    await nextTick()
+    focusOn(cardsElement.value?.querySelector(`[data-purpose="${chosen.purpose}"]`))
+}, { immediate: true })
 
 const languages = LANGUAGE_CODES
     .map(code => ({ code, name: languageName(code) }))
@@ -180,8 +249,8 @@ const obstacle = computed(() => choice.source !== 'microphone' && (choice.keep !
 const obstacleText = computed(() => {
     const reason = obstacle.value === 'no-server' ? t('scribe', 'You only allow a server for speech recognition, but there is none.')
         : refusesServer() ? t('scribe', 'For a tab or a video call, this device needs the speech recognition Whisper, or you allow the server.')
-        : isAdmin() ? t('scribe', 'A tab or a video call needs the speech recognition Whisper, and you have not loaded it yet.')
-        : t('scribe', 'A tab or a video call needs the speech recognition Whisper, and your administration has to load it first.')
+        : isAdmin() ? t('scribe', 'In this browser, a tab or a video call needs the speech recognition Whisper, and you have not loaded it yet.')
+        : t('scribe', 'In this browser, a tab or a video call needs the speech recognition Whisper, and your administration has to load it first.')
     if (problems.value.microphone) return reason
     return `${reason} ${choice.source === 'both' ? t('scribe', 'Until then, Scribe only hears your microphone.') : t('scribe', 'Until then, choose the microphone.')}`
 })
@@ -240,6 +309,15 @@ async function start(purpose) {
     gap: 8px;
     min-height: 3em;
 }
+.start__privacy + .start__pack {
+    margin-top: 8px;
+}
+/* As high as the first line beside it */
+.start__pack :deep(.material-design-icon) {
+    align-self: start;
+    height: 1.5em;
+    min-height: 0;
+}
 .start__sharing {
     display: grid;
     margin-top: 12px; /* room for the frame of the focus */
@@ -291,6 +369,35 @@ async function start(purpose) {
     outline: 3px solid var(--color-main-text);
     outline-offset: 2px;
 }
+/* Also with the mouse, where the browser shows no focus */
+.start__read {
+    display: inline;
+    min-height: 24px;
+    margin: 0;
+    padding: 0 4px;
+    border: none;
+    background: none;
+    color: var(--color-main-text);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+}
+.start__read:is(:hover, :focus, :active) {
+    background: var(--color-background-hover);
+    color: var(--color-main-text);
+}
+.start__read:focus-visible {
+    outline: 2px solid var(--color-main-text);
+}
+.card--chosen {
+    outline: 3px solid var(--color-main-text);
+    outline-offset: 2px;
+}
+.card__begin {
+    display: block;
+    margin-top: 8px;
+    font-weight: 600;
+}
 .card strong {
     display: block;
     font-size: 18px;
@@ -333,6 +440,9 @@ async function start(purpose) {
     align-items: center;
     gap: 4px 8px;
     margin-top: 24px;
+}
+.start__import--more {
+    margin-top: 4px;
 }
 .start__options {
     /* Goes by the room beside the list of transcripts, not by the window */

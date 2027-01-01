@@ -11,11 +11,14 @@ const ASK_EVERY_MS = 20_000
  *
  * @param {ReturnType<import('./talkCall.js').openCall>} call
  * @param {() => void} onBack called once; from then on nobody waits any more
+ * @param {object} options
+ * @param {() => boolean} options.mayAsk false: the user wants no server any more, and the page has only got to know it now
  * @returns {() => void} stops waiting
  */
-export function awaitCaptions(call, onBack) {
+export function awaitCaptions(call, onBack, { mayAsk = () => true } = {}) {
     let isRequested = false
     const timer = setInterval(async () => {
+        if (!mayAsk()) return stop()
         try {
             await call.requestCaptions()
             isRequested = true
@@ -24,7 +27,7 @@ export function awaitCaptions(call, onBack) {
         }
     }, ASK_EVERY_MS)
     const stopListening = call.onCaption(({ isFinal }) => {
-        if (!isFinal) return
+        if (!isFinal || !mayAsk()) return
         end()
         isRequested = false // Somebody needs them now
         onBack()
@@ -35,11 +38,13 @@ export function awaitCaptions(call, onBack) {
         stopListening()
     }
 
-    return function stop() {
+    function stop() {
         end()
         if (!isRequested || !call.isActive()) return
         // Otherwise the caption app goes on working for nobody
         isRequested = false
         call.releaseCaptions().catch(err => warn('Could not switch off the captions', err))
     }
+
+    return stop
 }

@@ -1,22 +1,19 @@
 import { ref, shallowRef } from 'vue'
 import axios from '@nextcloud/axios'
 import { generateOcsUrl, generateRemoteUrl, generateUrl } from '@nextcloud/router'
-import { cutToBytes } from '../utils/cutToBytes.js'
+import { toFileName } from '../utils/fileName.js'
+import { limited } from '../utils/limited.js'
 import { error, warn } from '../utils/logger.js'
-import { SHARE_WITH_CONVERSATION, shareWithConversation } from '../utils/shareWithConversation.js'
+import { findSoundOf } from '../utils/soundOf.js'
+import { isInConversation, shareWithConversation } from '../utils/shareWithConversation.js'
+import { isUnclear, isWithoutServer } from '../utils/unclear.js'
 
 const PROPERTIES = `<?xml version="1.0"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
     <d:prop><oc:fileid /><d:getlastmodified /><d:resourcetype /></d:prop>
 </d:propfind>`
 
-/** Nextcloud allows 250 bytes, together with a number and the extension */
-const MAX_NAME_BYTES = 230
-
-/** Remove what file systems and Nextcloud do not allow in a name. */
-export function toFileName(title) {
-    return cutToBytes(title.replace(/[/\\?%*:|"<>\u0000-\u001f]/g, '-').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 180), MAX_NAME_BYTES)
-}
+export { toFileName }
 
 function encodePath(path) {
     return path.split('/').filter(Boolean).map(encodeURIComponent).join('/')
@@ -24,6 +21,13 @@ function encodePath(path) {
 
 // Failed attempts before a leftover lock is released
 const RELEASE_AFTER = 3
+
+/** Nobody waits longer for a new title because of the sound */
+const SOUNDS_MS = 5000
+
+const folderOf = (path) => path.split('/').slice(0, -1).join('/')
+/** "Budget (2)" → "Budget": text and sound get their numbers one by one */
+const withoutNumber = (title) => title.replace(/ \(\d+\)$/, '')
 
 /**
  * The user's transcripts: Markdown files in the configured Scribe folder.
@@ -159,16 +163,53 @@ export function useTranscriptFiles({ userId, folder }) {
         }
     }
 
-    /** @param {boolean} options.isUnique nobody else writes this very text. Two imports with the same name begin with the same one. */
+    /** Files whose answer got lost, and what should stand in them. Whoever tries it again gets that one, for example the same import. */
+    const lost = new Map()
+    const describe = (path) => { const name = path.split('/').pop(); return { name, title: name.replace(/\.md$/i, ''), path } }
+    /** For a look that decides whether another name is needed: without an answer nobody knows, and the next try has to look again */
+    const unlessAway = (otherwise) => (err) => {
+        if (isWithoutServer(err)) throw err
+        return otherwise
+    }
+    /** It is there, says this very text, and was not in the list before. Rejects if nobody answers. */
+    async function isOurs(path, content) {
+        try {
+            const [entry] = await propfind(path, 0)
+            return !files.value.some(({ fileId }) => fileId === entry.fileId) && (await look(entry))?.content === content
+        } catch (err) {
+            return unlessAway(false)(err)
+        }
+    }
+
+    /**
+     * @param {boolean} options.isUnique nobody else writes this very text. Two imports with the same name begin with the same one.
+     *   An empty file with this name is used as well: a recording begins with one, and the answer about it may have been lost.
+     */
     async function create(title, content = '', { isUnique = false } = {}) {
         await ensureFolder()
-        const file = await withFreeName(title, async (path) => {
+        const key = JSON.stringify([title, content])
+        const before = lost.get(key)
+        const isBack = before !== undefined && await isOurs(before, content)
+        lost.delete(key)
+        const file = isBack ? describe(before) : await withFreeName(title, async (path) => {
             try {
                 await axios.put(url(path), content, { headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'If-None-Match': '*' } })
             } catch (err) {
                 // An answer may get lost or come too late. With this very text it is the file of the try before.
-                const isOwn = isUnique && await propfind(path, 0).then(([entry]) => look(entry)).then(now => now?.content === content, () => false)
-                if (!isOwn) throw err
+                if (!isUnique && content !== '' && isUnclear(err) && !isLock(err)) {
+                    if (await isOurs(path, content).catch(() => false)) return
+                    lost.set(key, path)
+                    throw err
+                }
+                const now = isUnique ? await propfind(path, 0).then(([entry]) => look(entry)).catch(unlessAway(null)) : null
+                if (now?.content === content) return
+                // The first request of the recording was carried out as well, and only its answer was lost: an empty file with this day and minute
+                if (now?.content !== '') throw err
+                // Whoever has written something there in the meantime keeps it, and the file has got its name from somebody else then
+                await axios.put(url(path), content, { headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'If-Match': `"${now.etag}"` } }).catch((late) => {
+                    // Without an answer it may stand there by now. Another name would make two of it; the next try finds it.
+                    throw (isUnclear(late) || isWithoutServer(late)) && !isLock(late) ? late : err
+                })
             }
         })
         const [entry] = await propfind(file.path, 0)
@@ -179,7 +220,7 @@ export function useTranscriptFiles({ userId, folder }) {
      * The file as it is stored right now, wherever it was moved to. Not over DAV: a browser may answer that itself, with
      * what stood there before.
      *
-     * @returns {Promise<{path: string, etag: string, content: string|null}|null>} null if it is gone, or if this user may not
+     * @returns {Promise<{path: string, etag: string, mtime: number, content: string|null}|null>} null if it is gone, or if this user may not
      *   change it. Without content if nobody can look, for example because the share does not allow a download
      */
     async function look({ fileId }) {
@@ -196,21 +237,33 @@ export function useTranscriptFiles({ userId, folder }) {
      * It may be called again after any problem: whatever has arrived already is found again.
      *
      * @param {{fileId: number|undefined, title: string|string[]}} file without an ID if there is none yet, see withFreeName() for several titles
+     * @param {(content: string) => boolean} mayReplace what else than nothing may stand there, see bringText()
+     * @param {() => boolean} isThere asked after that: the file says the same, in other words of Markdown
+     * @param {() => void} guard asked right before anything is written into this file, and throws if it must not be
      * @returns {Promise<object>} the file with this content
      */
-    async function keep(file, content) {
+    async function keep(file, content, mayReplace = () => false, isThere = () => false, guard = () => {}) {
         for (let isLast = false; ; isLast = true) {
             const now = file.fileId ? await look(file) : null
             if (now?.content === content) return { ...file, path: now.path }
-            if (!now || now.content === null || now.content.trim()) return create(file.title, content, { isUnique: true })
+            const isFree = Boolean(now) && now.content !== null && (!now.content.trim() || mayReplace(now.content))
+            if (now && isThere()) return { ...file, path: now.path }
+            if (!isFree) return create(file.title, content, { isUnique: true })
+            guard()
             try {
                 // The server refuses it if somebody has written something since
-                await whenUnlocked(() => axios.put(url(now.path), content, {
-                    headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'If-Match': `"${now.etag}"` },
-                }), { fileId: file.fileId })
+                await whenUnlocked(() => {
+                    // It waits for some seconds, and somebody may open it in between
+                    guard()
+                    return axios.put(url(now.path), content, {
+                        headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'If-Match': `"${now.etag}"` },
+                    })
+                }, { fileId: file.fileId })
                 return { ...file, path: now.path }
             } catch (err) {
                 warn('Could not write into the empty transcript', err)
+                // It may be this page that has it open by now
+                guard()
                 // Somebody else keeps it open, or it must not be changed any more
                 if (isLast && (err.response?.status === 403 || isLock(err))) return create(file.title, content, { isUnique: true })
                 if (isLast) throw err
@@ -224,22 +277,48 @@ export function useTranscriptFiles({ userId, folder }) {
         if (now?.content === '') await whenUnlocked(() => axios({ method: 'DELETE', url: url(now.path), headers: { 'If-Match': `"${now.etag}"` } }), { fileId: file.fileId })
     }
 
-    /** @param {() => void} onProgress whenever a part has been sent */
-    async function createAudio(title, blob, onProgress) {
+    /**
+     * @param {() => void} onProgress whenever a part has been sent
+     * @param {{extension?: string, type?: string, signal?: AbortSignal, isUnique?: boolean}} options the first three only for a file
+     *   somebody has brought along. isUnique: it may be the second try, and the answer of the first one was lost. Then a file with
+     *   this name and size is ours.
+     */
+    async function createAudio(title, blob, onProgress, { extension = 'webm', type = 'audio/webm', signal, isUnique = false } = {}) {
         await ensureFolder()
-        const file = await withFreeName(title, path => axios.put(url(path), blob, {
-            headers: { 'Content-Type': 'audio/webm', 'If-None-Match': '*' },
-            onUploadProgress: onProgress,
-        }), 'webm')
+        const file = await withFreeName(title, async (path) => {
+            try {
+                await axios.put(url(path), blob, {
+                    headers: { 'Content-Type': type, 'If-None-Match': '*' },
+                    onUploadProgress: onProgress,
+                    signal,
+                })
+            } catch (err) {
+                const isOwn = isUnique && err.response?.status === 412 && await axios.head(url(path)).then(({ headers }) => Number(headers['content-length']) === blob.size, unlessAway(false))
+                if (!isOwn) throw err
+            }
+        }, extension)
         const [entry] = await propfind(file.path, 0)
         return { ...file, fileId: entry.fileId }
     }
 
+    /** @returns {Promise<Uint8Array>} what is in a file of this user, wherever it lies. Not what the browser remembers of it. */
+    async function download(path) {
+        const { data } = await axios.get(url(path), { responseType: 'arraybuffer', headers: { 'Cache-Control': 'no-cache' } })
+        return new Uint8Array(data)
+    }
+
+    /** Its sound gets the same name, without anybody waiting for that */
     async function rename({ path, fileId }, title) {
-        if (`${toFileName(title)}.md` === path.split('/').pop()) {
+        const name = path.split('/').pop()
+        if (`${toFileName(title)}.md` === name) {
             return { path, title }
         }
-        return withFreeName(title, async (target) => {
+        // Before the file has another name: with transcripts from before Scribe 1.5, only that leads to the sound
+        const sounds = await limited(findSounds({ fileId }), SOUNDS_MS).catch((err) => {
+            warn('Could not look for the sound of a transcript', err)
+            return []
+        })
+        const renamed = await withFreeName(title, async (target) => {
             try {
                 await whenUnlocked(() => axios({
                     method: 'MOVE',
@@ -251,7 +330,61 @@ export function useTranscriptFiles({ userId, folder }) {
                 const isUnclear = !err.response || err.response.status === 404 || err.response.status >= 500
                 if (!isUnclear || !await look({ fileId }).then(now => now?.path === target, () => false)) throw err
             }
-        }, 'md', path.split('/').slice(0, -1).join('/'))
+        }, 'md', folderOf(path))
+        following = renameSounds(sounds, name.replace(/\.md$/i, ''), renamed.title)
+        return renamed
+    }
+
+    const soundsUrl = (fileId) => generateUrl('/apps/scribe/api/transcripts/{fileId}/sounds', { fileId })
+    /** The sounds are still getting the last title */
+    let following = Promise.resolve()
+
+    /**
+     * The server remembers that this sound belongs to this transcript, whatever both are called later
+     *
+     * @param {'recorded'|'import'|'guess'} kind only what Scribe itself has recorded is ever renamed or deleted
+     */
+    const linkSound = (fileId, soundId, kind = 'recorded') => axios.post(soundsUrl(fileId), { soundId, kind })
+
+    /**
+     * The sound recordings of a transcript this user can read, in the order in which they were made
+     *
+     * @returns {Promise<{sounds: {fileId: number, path: string, isImport: boolean, mayRename: boolean, mayDelete: boolean}[], hasNone: boolean}>}
+     *   hasNone: there is certainly none, and nothing this user is just not told about
+     */
+    async function lookForSounds({ fileId }) {
+        await following
+        const { data: { sounds = [], guesses = [], hasNone = false } } = await axios.get(soundsUrl(fileId))
+        if (sounds.length || !guesses.length) return { sounds, hasNone }
+        const now = await look({ fileId })
+        const found = now?.content ? findSoundOf(now.content, guesses) : null
+        if (!found) return { sounds: [], hasNone: false }
+        await linkSound(fileId, found.fileId, 'guess')
+        return { sounds: [found], hasNone: false }
+    }
+    const findSounds = async (file) => (await lookForSounds(file)).sounds
+
+    /** Nextcloud locks a file as long as somebody listens to it. Whoever plays it lets go here, see usePlayback(). */
+    let letGo = () => {}
+    const beforeSoundMoves = (work) => { letGo = work }
+
+    /** Only those that were called like the transcript: another name was somebody's own choice. Never fails. */
+    async function renameSounds(sounds, before, title) {
+        for (const { fileId, path, mayRename } of sounds) {
+            const [, own, extension] = path.split('/').pop().match(/^(.*)\.([^.]+)$/) ?? []
+            if (!mayRename || own === undefined || withoutNumber(own) !== withoutNumber(before)) continue
+            letGo(fileId)
+            await limited(withFreeName(title, target => whenUnlocked(() => axios({
+                method: 'MOVE',
+                url: url(path),
+                headers: { Destination: url(target), Overwrite: 'F' },
+            }), { target }), extension, folderOf(path))).catch(err => warn('The sound keeps its old name', err))
+        }
+    }
+
+    /** Moves these sounds of a transcript to the user's trash bin, wherever they are by now */
+    async function removeSounds(sounds) {
+        for (const { path } of sounds) await whenUnlocked(() => axios({ method: 'DELETE', url: url(path) }))
     }
 
     /** Moves the file to the user's trash bin. */
@@ -265,10 +398,17 @@ export function useTranscriptFiles({ userId, folder }) {
     const share = ({ path }, options) => shareWithConversation(path, options)
 
     /** Whether a transcript is shared in this conversation */
-    async function isShared({ path }, token) {
-        const { data } = await axios.get(generateOcsUrl('/apps/files_sharing/api/v1/shares'), { params: { path: `/${path}` } })
-        return data.ocs.data.some(share => share.share_type === SHARE_WITH_CONVERSATION && share.share_with === token)
+    const isShared = ({ path }, token) => isInConversation(path, token)
+
+    /** With anybody. Not known counts as no: it is only for a hint. */
+    async function hasShares({ path }) {
+        try {
+            const { data } = await axios.get(generateOcsUrl('/apps/files_sharing/api/v1/shares'), { params: { path: `/${path}` }, timeout: 10_000 })
+            return data.ocs.data.length > 0
+        } catch {
+            return false
+        }
     }
 
-    return { files, isLoading, load, create, look, keep, discard, createAudio, share, isShared, rename, remove, whenUnlocked, url }
+    return { files, isLoading, load, hasShares, create, look, keep, discard, createAudio, download, share, isShared, rename, remove, linkSound, findSounds, lookForSounds, removeSounds, beforeSoundMoves, whenUnlocked, url }
 }

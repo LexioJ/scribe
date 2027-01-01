@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const env = vi.hoisted(() => ({ capabilities: {}, speech: 'available', model: 'ready' }))
 vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => app === 'core' ? env.capabilities : fallback }))
-vi.mock('../../src/utils/webSpeech.js', () => ({ checkWebSpeechAvailability: async () => env.speech, installWebSpeechLanguage: vi.fn(), mapToBcp47: language => language }))
+vi.mock('../../src/utils/webSpeech.js', () => ({ hearsTracks: () => env.hearsTracks !== false, checkWebSpeechAvailability: async () => env.speech, installWebSpeechLanguage: vi.fn(), mapToBcp47: language => language }))
 
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => env.model }))
 

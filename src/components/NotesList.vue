@@ -2,7 +2,7 @@
     <div ref="root" class="notes-list">
         <h4>{{ t('scribe', 'Overview') }}</h4>
         <p ref="message" role="status" tabindex="-1">{{ messageText }}</p>
-        <OthersWriting v-if="!editing && others" :others="others" />
+        <OthersWriting v-if="!editing && (others || waiting)" :others="others ?? []" :waiting="waiting" />
         <!-- They stand below, out of sight if there are many entries -->
         <p v-if="openCount !== null" class="notes-list__jump">
             <button type="button" @click="$emit('review')">{{ openCount ? t('scribe', 'Suggestions of the AI ({count})', { count: openCount }) : t('scribe', 'Suggestions of the AI') }}</button>
@@ -17,11 +17,16 @@
                             is-editing
                             :is-suggestion="editing.isNew"
                             :takes-focus="!editing.unsaved || !isBusyElsewhere"
-                            :note="editing.unsaved ?? note"
+                            :note="editing.unsaved ?? (editing.change ? versionOf(note, editing.change) : note)"
                             :starts-at="editing.unsaved ? props.unsaved?.field : undefined"
                             :people="people"
                             :day="day"
+                            :before="editing.change ? note : null"
+                            :speeches="editing.change?.quote.around"
+                            :said-at="editing.change?.quote.at"
+                            :can-show-place="false"
                             :is-saving="isSaving"
+                            :waiting="waiting"
                             :twin="twin"
                             :others="others"
                             @typing="follow"
@@ -38,8 +43,8 @@
                     </template>
                     <template v-else>
                         <span class="notes-list__text">
-                            {{ note.person && `${note.person}: ` }}{{ note.text }}
-                            <ForYou :person="note.person" />
+                            <PersonAvatar v-if="note.userId" class="notes-list__avatar" :name="note.person" :user-id="note.userId" :size="18" />{{ note.person && `${note.person}: ` }}{{ note.text }}
+                            <ForYou :person="choicesFor(note).length ? '' : note.person" :user-id="note.userId" />
                             {{ ' ' }}<span v-if="stateOf(note) === 'outdated'" class="notes-list__hint">· {{ t('scribe', 'older version in the chat') }}</span>
                         </span>
                         <InChat
@@ -56,10 +61,14 @@
                             @click="edit(key, note)">
                             <template #icon><PencilIcon :size="18" /></template>
                         </NcButton>
+                        <WhoIsMeant v-if="choicesFor(note).length && !isSaving && !typed" :name="note.person" :choices="choicesFor(note)" @choose="userId => choose(key, note, userId)" />
+                        <ChangedHint v-if="later.of(note)" :change="later.of(note)" :can-edit="!isSaving && !typed && !editing?.unsaved" @remove="removeDropped(key, note)" @change="edit(key, note, later.of(note))" @leave="height => leaveAsIs(key, note, height)" />
+                        <p v-else-if="checked?.key === key" class="notes-list__checked notes-list__hint" :style="{ minHeight: `${checked.height}px` }">{{ t('scribe', 'Checked by you') }}</p>
                     </template>
                 </li>
             </ul>
         </section>
+        <NcNoteCard v-if="hasAmendFailed && !editing" type="error" role="alert">{{ t('scribe', 'This did not work just now. Nothing was changed.') }}</NcNoteCard>
         <NcNoteCard v-if="hasFailed" type="error" role="alert">{{ t('scribe', 'The message could not be sent.') }}</NcNoteCard>
         <!-- Not while somebody corrects a note: the old words would go out. And not disabled while it is on its way: that would take the focus away. -->
         <NcButton v-if="missing.length && !editing" :aria-busy="isAllUnderWay" :title="missing.length > 1 ? t('scribe', 'In a single message') : undefined" @click="postAll">
@@ -77,17 +86,22 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcLoadingIcon, NcNoteCard } from '@nextcloud/vue'
 import PostIcon from 'vue-material-design-icons/MessageArrowRightOutline.vue'
 import PencilIcon from 'vue-material-design-icons/PencilOutline.vue'
+import ChangedHint from './ChangedHint.vue'
 import ForYou from './ForYou.vue'
 import InChat from './InChat.vue'
 import KindButtons from './KindButtons.vue'
 import NoteCard from './NoteCard.vue'
 import OthersWriting from './OthersWriting.vue'
+import PersonAvatar from './PersonAvatar.vue'
+import WhoIsMeant from './WhoIsMeant.vue'
+import { bringUp } from '../utils/bringUp.js'
 import { useSteadyFocus } from '../composables/useSteadyFocus.js'
+import { versionOf } from '../utils/changedLater.js'
 import { allPostedText } from '../utils/chatSummary.js'
 import { focusOn, isWritingElsewhere } from '../utils/focus.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
@@ -114,8 +128,12 @@ const props = defineProps({
     openCount: { type: Number, default: null },
     /** Who else has a form open right now, see createWhoWrites(). null: nobody else works on it */
     others: { type: Array, default: null },
+    /** What waits until nobody else is writing in it, see waitingFor in useLiveNotes() */
+    waiting: { type: Object, default: null },
     /** What somebody else has removed last, see useLiveNotes() */
     lost: { type: Object, default: null },
+    /** What may no longer hold, see changedLater.js: { of: (note) => change or null, correct: (note, typed) => Promise<boolean>, leave: (note) => Promise } */
+    later: { type: Object, default: () => ({ of: () => null }) },
 })
 /**
  * post: with a list of notes, or without for all that are not in the chat yet.
@@ -127,8 +145,8 @@ const emit = defineEmits(['post', 'edit', 'review', 'writing', 'update:unsaved']
 const plain = { escape: false, sanitize: false }
 
 /**
- * { key, note, unsaved, isNew, changed }: the note as it was when its form opened, what somebody has typed
- * before that, whether it has never been saved, and what is being saved
+ * { key, note, unsaved, isNew, change, changed }: the note as it was when its form opened, what somebody has typed
+ * before that, whether it has never been saved, what was settled later if the form begins with that, and what is being saved
  */
 const editing = shallowRef(null)
 /** The row of what somebody was still typing. It keeps this key when it is saved. */
@@ -146,6 +164,8 @@ const removedText = computed(() => removed.value?.isFromOthers
     ? t('scribe', 'Has just been removed: {note}', { note: lineOf(removed.value.note) }, undefined, plain)
     : removed.value && t('scribe', 'Removed: {note}', { note: lineOf(removed.value.note) }, undefined, plain))
 const announcement = ref('')
+/** { key, height }: an entry that is right as it stands there, until something else is done */
+const checked = shallowRef(null)
 watch(() => props.notes, (notes) => {
     const before = rows.value
     const now = keepRows(before, notes, newKey)
@@ -173,7 +193,7 @@ const typed = shallowRef(null)
 function follow(note, about) {
     typed.value = note
     emit('writing', about)
-    if (editing.value?.unsaved) emit('update:unsaved', note && { note, original })
+    if (editing.value?.unsaved) emit('update:unsaved', note && { note, original, ...(editing.value.change && { change: editing.value.change }) })
 }
 /** Somebody else may have written it down already */
 const twin = computed(() => editing.value?.isNew && typed.value?.text ? findTwin(typed.value, props.notes) : null)
@@ -185,9 +205,9 @@ watch(() => editing.value?.key, () => {
 }, { flush: 'sync' })
 onBeforeUnmount(() => emit('writing', null))
 if (props.unsaved) {
-    const { note } = props.unsaved
+    const { note, change = null } = props.unsaved
     const row = original && rows.value.find(row => similarity(row.note, original) === 2)
-    editing.value = { key: row?.key ?? UNSAVED, note: row?.note ?? note, unsaved: note, isNew: !row }
+    editing.value = { key: row?.key ?? UNSAVED, note: row?.note ?? note, unsaved: note, isNew: !row, change: row ? change : null }
     const stop = watch(editing, () => {
         if (editing.value) return
         stop()
@@ -233,9 +253,9 @@ const messageText = computed(() => {
 const isSaving = ref(false)
 const hasAmendFailed = ref(false)
 
-function edit(key, note) {
-    removed.value = null
-    editing.value = { key, note }
+function edit(key, note, change = null) {
+    removed.value = checked.value = null
+    editing.value = { key, note, change }
     hasAmendFailed.value = false
     emit('edit')
 }
@@ -266,15 +286,44 @@ function cancel() {
 /** The form stays until it has worked, so that nothing typed gets lost. @param {object|null} changed null: remove it */
 async function save(changed) {
     if (isSaving.value) return
-    const { key, note } = editing.value
+    const { key, note, change } = editing.value
     editing.value = { ...editing.value, changed }
     isSaving.value = true
-    hasAmendFailed.value = !await props.amend(note, changed)
+    hasAmendFailed.value = !await (change && changed ? props.later.correct(note, changed) : props.amend(note, changed))
     isSaving.value = false
     if (hasAmendFailed.value) return
     removed.value = changed ? null : { key, note }
     if (changed) announcement.value = t('scribe', 'Written down: {note}', { note: lineOf(changed) }, undefined, plain)
     closeForm()
+}
+
+/** Two people have this name, see accountFor() in useLiveNotes() */
+const accounts = inject('scribeAccounts', null)
+const choicesFor = (note) => accounts?.accountFor?.(note).choices ?? []
+function choose(key, note, userId) {
+    if (userId === null) return accounts.chooseAccount(note, null)
+    // The document is opened for that. The form says so, and stays if it does not work.
+    edit(key, note)
+    return save({ ...note, userId })
+}
+
+/** They have dropped it later. The document is opened for that, so it takes a moment. The hint is there again if somebody brings it back. */
+async function removeDropped(key, note) {
+    checked.value = null
+    isSaving.value = true
+    hasAmendFailed.value = !await props.amend(note, null)
+    isSaving.value = false
+    if (hasAmendFailed.value) return
+    removed.value = { key, note }
+    announcement.value = removedText.value
+}
+async function leaveAsIs(key, note, height) {
+    removed.value = null
+    checked.value = { key, height }
+    announcement.value = t('scribe', 'Checked by you')
+    props.later.leave(note)
+    await nextTick()
+    focusOn(root.value.querySelector(`li[data-key="${key}"]`))
 }
 
 async function bringBack() {
@@ -304,6 +353,19 @@ watch([rows, missing, editing, removed], async () => {
     const next = now.find(row => row.dataset.key === key) ?? (place >= 0 ? now[place] ?? now.at(-1) : null)
     focusOn(next ?? allPosted.value ?? message.value)
 })
+
+const HINT_AT = 0.15 // the heading above it stays in sight
+let shownHint = null
+/** Something else was said later about an entry, and nobody sees that from below: one after the other. @param {MouseEvent} event */
+function showHint(event) {
+    const hints = [...root.value.querySelectorAll('.changed')]
+    shownHint = hints[hints.indexOf(shownHint) + 1] ?? hints[0]
+    if (!shownHint) return
+    const isWithoutMouse = event?.detail === 0
+    bringUp(shownHint.closest('li'), HINT_AT, { isAtOnce: isWithoutMouse })
+    if (isWithoutMouse) focusOn(shownHint.querySelector('button'))
+}
+defineExpose({ showHint, isEditing: computed(() => editing.value !== null) })
 </script>
 
 <style scoped>
@@ -326,6 +388,10 @@ watch([rows, missing, editing, removed], async () => {
     outline: 2px solid var(--color-main-text);
     outline-offset: 2px;
     border-radius: var(--border-radius-element, 8px);
+}
+.notes-list__avatar {
+    margin-inline-end: 4px;
+    vertical-align: -4px;
 }
 .notes-list__jump button {
     min-height: 24px;
@@ -359,6 +425,7 @@ watch([rows, missing, editing, removed], async () => {
 /* As high with the button as without it */
 .notes-list li {
     display: flex;
+    flex-wrap: wrap; /* a hint stands below it */
     align-items: center;
     gap: 8px;
     min-height: var(--default-clickable-area, 34px);
@@ -374,6 +441,10 @@ watch([rows, missing, editing, removed], async () => {
 }
 .notes-list__form {
     margin-block: 4px;
+}
+.notes-list p.notes-list__checked {
+    flex-basis: 100%;
+    margin: 4px 0 0;
 }
 .notes-list__hint {
     color: var(--color-text-maxcontrast);

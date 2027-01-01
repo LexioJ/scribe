@@ -1,8 +1,9 @@
 import { takeDeadline } from './deadline.js'
-import { ANSWER_SECONDS, findAsked, listNamed } from './notes.js'
+import { ANSWER_SECONDS, findAsked, findTaker, listNamed } from './notes.js'
 import { withDigits } from './phrase.js'
 import { splitSentences } from './sections.js'
-import { asQuestion, COURTESY, isAgreement, isDecision, isGoodbye, isPromise, isRequest, isSearch, isUnsettled, soundsSettled, withoutAsking, withoutGoodbye } from './spoken.js'
+import { asQuestion, COURTESY, isAgreement, isDecision, isGoodbye, isPromise, isRefusal, isRequest, isSearch, isUnsettled, soundsSettled, withoutAsking, withoutGoodbye } from './spoken.js'
+import { findSpokenTo } from './spokenTo.js'
 
 /**
  * What the buttons to write something down propose. People press them some seconds after the sentence they mean, and
@@ -59,7 +60,9 @@ function findQuestion(passages, i) {
     return question && !isSettledBy(passages, i) ? from(passages[i], question) : null
 }
 
-const hasDeadline = (sentence) => takeDeadline(sentence, new Date()).due !== ''
+/** It only goes into a form, and there stands what it may mean as well */
+const LOOKED_AT = { takesGuesses: true }
+const hasDeadline = (sentence) => takeDeadline(sentence, new Date(), LOOKED_AT).due !== ''
 
 /** "Das geht sich bis Freitag aus", "bis Mittwoch hast du das", but not "die Anmeldungen laufen noch bis Freitag" */
 const IS_ABOUT_IT = /(?<!\p{L})(?:ich|wir|du|ihr|sie|i|we|you)(?!\p{L})/iu
@@ -67,7 +70,7 @@ const IS_ABOUT_IT = /(?<!\p{L})(?:ich|wir|du|ihr|sie|i|we|you)(?!\p{L})/iu
 function answeredDue(passages, i, today) {
     const [asked, answer] = [passages[i], passages[i + 1]]
     if (!answer || answer.name === asked.name || answer.start - asked.end > ANSWER_SECONDS) return {}
-    const deadlines = splitSentences(answer.text).map(sentence => takeDeadline(sentence, today))
+    const deadlines = splitSentences(answer.text).map(sentence => takeDeadline(sentence, today, LOOKED_AT))
     const { due } = deadlines.find(({ due, text }) => due && (IS_ABOUT_IT.test(text) || countTopics(text) === 0)) ?? {}
     return due ? { due } : {}
 }
@@ -75,11 +78,21 @@ function answeredDue(passages, i, today) {
 /** "Ja, das mache ich", "ich kümmere mich darum": it does not say what */
 const ONLY_YES = /^(?:(?:ja|gut|okay|ok|klar|gerne?|natürlich|yes|sure)[,.!]? )*(?:(?:das|es) \p{L}+ ich|ich \p{L}+ (?:das|es|mich darum)|mach[e]? ich|i(?:['’]ll| will| can) do (?:it|that|this))(?: (?:gerne?|dann|schon|gleich|noch|heute|morgen))*[.!]?$/iu
 
+/** Whoever is asked, or has taken it on instead, see findTaker() */
+function whoIsAsked(request, passages, i, people) {
+    const { name } = passages[i]
+    const [spokenTo, ...others] = new Set(findSpokenTo(request, name, [...new Set([...people, name])]).map(({ person }) => person))
+    const asked = (others.length ? null : spokenTo) ?? findAsked(request, people) ?? ''
+    const taker = asked && findTaker(asked, passages[i], passages, request)
+    return taker === undefined ? '' : taker ?? asked
+}
+
 /** The person who has promised it, or somebody who was named. Nobody is better than whoever only talks about it. */
 function findTask(passages, i, people, today) {
     const passage = passages[i]
     const sentences = splitSentences(passage.text)
-    const promise = sentences.findLast(isPromise)
+    // "Das schaffe ich nicht" sounds like one
+    const promise = isRefusal(passage.text) ? undefined : sentences.findLast(isPromise)
     const before = passages[i - 1]
     const isAnswer = before && before.name !== passage.name && passage.start - before.end <= ANSWER_SECONDS
     const asked = isAnswer && (splitSentences(before.text).findLast(sentence => isRequest(sentence) || isSearch(sentence))
@@ -91,10 +104,10 @@ function findTask(passages, i, people, today) {
         if (countWords(promise) > 3) return from(passage, promise)
     }
     const request = sentences.findLast(isRequest)
-    if (request) return { ...from(passage, request), person: findAsked(request, people) ?? '', ...answeredDue(passages, i, today) }
+    if (request) return { ...from(passage, request), person: whoIsAsked(request, passages, i, people), ...answeredDue(passages, i, today) }
     const dated = listLong(passage.text).findLast(hasDeadline)
     // "Gerne. Das geht sich bis Freitag aus."
-    if (dated && asked && countTopics(takeDeadline(dated, today).text) === 0) return accepted()
+    if (dated && asked && countTopics(takeDeadline(dated, today, LOOKED_AT).text) === 0) return accepted()
     return dated && !isGoodbye(dated, people) ? { ...from(passage, dated), person: listNamed(dated, people)[0] ?? '' } : null
 }
 

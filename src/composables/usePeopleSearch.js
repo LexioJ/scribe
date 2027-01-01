@@ -52,6 +52,7 @@ export function usePeopleSearch({ people, search, without = () => [] }) {
     const stop = () => clearTimeout(timer)
     function searchFor(words) {
         query.value = words.trim()
+        hasFailed.value = false // that was about other words
         stop()
         timer = setTimeout(find, SEARCH_MS)
     }

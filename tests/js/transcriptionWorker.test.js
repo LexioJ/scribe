@@ -96,6 +96,27 @@ describe('the worker', () => {
         expect(sent.filter(({ type }) => type === 'held').at(-1).data).toBe(null)
     })
 
+    it('tells the page the bare words of a window if it puts them together itself', async () => {
+        const heard = () => sent.filter(({ type }) => type === 'heard').at(-1).data
+        answers.push(FIRST)
+        await ask('hear', { audio: new Float32Array(12 * 16000) })
+        expect(heard()).toEqual({ chunks: FIRST.chunks, padding: 0 })
+        // Nothing of it is held back or written here
+        await ask('flush')
+        expect(texts()).toEqual([])
+        // A word for 12 s of speech: once more, with silence in front
+        answers.push(say(['Es', 0, 0.3]), FIRST)
+        await ask('hear', { audio: new Float32Array(12 * 16000).fill(0.1) })
+        expect(heard()).toEqual({ chunks: FIRST.chunks, padding: 0.5 })
+        // Without times it is better than nothing
+        answers.push({ text: 'Es bleiben 900' })
+        await ask('hear', { audio: new Float32Array(16000) })
+        expect(heard()).toEqual({ chunks: [{ text: ' Es bleiben 900', timestamp: [null, null] }], padding: 0 })
+        answers.push(() => { throw new Error('x') })
+        await ask('hear', { audio: new Float32Array(16000) })
+        expect(heard()).toEqual({ error: 'x' })
+    })
+
     it('writes nothing for sounds', async () => {
         answers.push(say(['[Musik]', 10, 11.9]))
         await ask('transcribe', window(0, 12, 0, true))

@@ -2,25 +2,55 @@
 :root {
     --scribe-marker: #ffe97d;
     --scribe-marker-text: #1a1a1a;
+    --scribe-found: #fff6c9;
+    --scribe-found-text: #1a1a1a;
 }
 [data-theme-dark],
 [data-theme-dark-highcontrast] {
     --scribe-marker: #6b5600;
     --scribe-marker-text: #fff;
+    --scribe-found: #3a3110;
+    --scribe-found-text: #fff;
 }
 @media (prefers-color-scheme: dark) {
     [data-theme-default] {
         --scribe-marker: #6b5600;
         --scribe-marker-text: #fff;
+        --scribe-found: #3a3110;
+        --scribe-found-text: #fff;
     }
 }
 ::highlight(scribe-marker) {
     background-color: var(--scribe-marker);
     color: var(--scribe-marker-text);
 }
+/* Everything a search has found, and the hit somebody is at */
+::highlight(scribe-found) {
+    background-color: var(--scribe-found);
+    color: var(--scribe-found-text);
+}
+::highlight(scribe-found-now) {
+    background-color: var(--scribe-marker);
+    color: var(--scribe-marker-text);
+    text-decoration: underline;
+}
+/* The sentence of an entry, inside the block of its section */
+::highlight(scribe-said) {
+    background-color: color-mix(in srgb, var(--color-primary-element) 32%, var(--color-main-background));
+    color: var(--color-main-text);
+}
+/* The section that is heard right now: its ground is the block behind it (App.vue). The grey times would be hard to read there. */
+::highlight(scribe-now) {
+    color: var(--color-main-text);
+}
 @media (forced-colors: active) {
-    ::highlight(scribe-marker) {
+    ::highlight(scribe-marker),
+    ::highlight(scribe-found) {
         background-color: Mark;
         color: MarkText;
+    }
+    ::highlight(scribe-found-now) {
+        background-color: Highlight;
+        color: HighlightText;
     }
 }

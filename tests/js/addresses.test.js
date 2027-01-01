@@ -69,6 +69,21 @@ describe.each([
         engine.disconnect()
     })
 
+    it('so are both workers of the better recognition', async () => {
+        const started = []
+        vi.stubGlobal('Worker', class {
+            constructor(address) { started.push(new URL(address, location.origin).pathname) }
+            postMessage() {}
+            terminate() {}
+        })
+        const { createBetterRecognizer, createWhisperRecognizer } = await import('../../src/utils/recognizers.js')
+        for (const own of [createBetterRecognizer('de', {}), createWhisperRecognizer('de')]) {
+            own.load().catch(() => {})
+            own.dispose()
+        }
+        expect(started).toEqual(['better', 'transcription'].map(name => `${apps}/scribe/js/scribe-${name}.worker.mjs`))
+    })
+
     it('the transcripts are looked for in its files', async () => {
         const { useTranscriptFiles } = await import('../../src/composables/useTranscriptFiles.js')
         axios.mockClear()

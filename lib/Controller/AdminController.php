@@ -38,9 +38,11 @@ class AdminController extends Controller {
      * @param string|null $serverUrl WhisperLiveKit address, empty to remove the server
      * @param string|null $platformName What users call this Nextcloud, empty for the name from the theming
      * @param bool|null $showOverview Whether users see how long each person spoke
+     * @param bool|null $keepsUnsent Whether browsers keep a recording until it is stored
+     * @param bool|null $startsOffline Whether Scribe can be opened without a connection
      * @param list<array{word: string, heard: list<string>}>|null $words Spellings for all users
      */
-    public function update(?string $provider = null, ?string $serverUrl = null, ?bool $requireConsent = null, ?string $platformName = null, ?bool $showOverview = null, #[\SensitiveParameter] ?array $words = null): JSONResponse {
+    public function update(?string $provider = null, ?string $serverUrl = null, ?bool $requireConsent = null, ?string $platformName = null, ?bool $showOverview = null, ?bool $keepsUnsent = null, ?bool $startsOffline = null, #[\SensitiveParameter] ?array $words = null): JSONResponse {
         try {
             if ($serverUrl !== null) {
                 $this->configService->setWsUrl($serverUrl);
@@ -60,6 +62,12 @@ class AdminController extends Controller {
         if ($showOverview !== null) {
             $this->configService->setShowOverview($showOverview);
         }
+        if ($keepsUnsent !== null) {
+            $this->configService->setKeepsUnsent($keepsUnsent);
+        }
+        if ($startsOffline !== null) {
+            $this->configService->setStartsOffline($startsOffline);
+        }
         if ($words !== null) {
             $this->configService->setWords($words);
         }
@@ -70,6 +78,8 @@ class AdminController extends Controller {
             'requireConsent' => $this->configService->getRequireConsent(),
             'platformName' => $this->configService->getPlatformName(),
             'showOverview' => $this->configService->getShowOverview(),
+            'keepsUnsent' => $this->configService->getKeepsUnsent(),
+            'startsOffline' => $this->configService->getStartsOffline(),
         ]);
     }
 

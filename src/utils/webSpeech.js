@@ -38,6 +38,41 @@ export function mapToBcp47(lang) {
     return LANG_MAP[lang] || 'en-US'
 }
 
+let knowsTracks = null
+/**
+ * Whether the recognizer listens to a sound it is given. One that does not would open the microphone instead, without a word, and a
+ * recording of a tab would write down the room. Chrome can do it since 135, but Google can switch it off from afar, and then
+ * nothing else tells it. So this is a try that opens nothing: a track that has ended is refused at once by whoever knows
+ * tracks. All others fail because of the language, before they listen.
+ */
+export function hearsTracks() {
+    const Ctor = getSpeechRecognitionCtor()
+    if (typeof Ctor?.available !== 'function') return false
+    return knowsTracks ??= tryTrack(Ctor)
+}
+function tryTrack(Ctor) {
+    let context
+    try {
+        context = new AudioContext()
+        const [track] = context.createMediaStreamDestination().stream.getAudioTracks()
+        track.stop()
+        const recognition = new Ctor()
+        recognition.processLocally = true
+        recognition.lang = 'zxx' // “no language”
+        try {
+            recognition.start(track)
+        } catch (err) {
+            return err?.name === 'InvalidStateError'
+        }
+        recognition.abort()
+        return false
+    } catch {
+        return false
+    } finally {
+        context?.close?.()?.catch?.(() => {})
+    }
+}
+
 /** It could load a language, if somebody allows it. Asks nobody, unlike the look below. */
 export const canLoadLanguages = () => typeof getSpeechRecognitionCtor()?.install === 'function'
 

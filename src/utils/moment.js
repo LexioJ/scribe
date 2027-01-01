@@ -7,6 +7,11 @@ const language = () => document.documentElement.lang || undefined
 
 export const momentOf = (date) => date.toLocaleString(language())
 export const dayOf = (date) => date.toLocaleDateString(language())
+/** In a sentence: "31. Dezember um 09:12" */
+export const shortMomentOf = (date) => date.toLocaleString(language(), { day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' })
+export const shortDayOf = (date) => date.toLocaleDateString(language(), { day: 'numeric', month: 'long' })
+/** Without seconds: "about 14:30" */
+export const clockOf = (date) => date.toLocaleTimeString(language(), { hour: 'numeric', minute: '2-digit' })
 export const timeOf = (date) => date.toLocaleTimeString(language())
 
 /** Whether this line names the day, also in the format of the browser: older transcripts have that one */

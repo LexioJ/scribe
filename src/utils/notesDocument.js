@@ -6,9 +6,11 @@
  * touches nothing else.
  */
 import { isTranscriptTitle, LISTS } from './lateOverview.js'
+import { findSigns } from './othersWriting.js'
+import { changeShared } from './sharedText.js'
 import { headingFor, isAgendaHeading, isHeadingOf, KINDS, kindOfHeading } from './noteKinds.js'
 import { nameInLine } from './notes.js'
-import { dispatch, findTranscript, formatTimestamp, isTopic, listBlocks, listLateParts, listLines, listOwnBlocks, listSpoken, listWithOverviewAbove, markMaker, parseHeading, readPositions, readText } from './transcriptDocument.js'
+import { dispatch, findTranscript, formatTimestamp, isDivider, isTopic, listBlocks, listLateParts, listLines, listOwnBlocks, listSpoken, listWithOverviewAbove, markMaker, parseHeading, readPositions, readSpoken, readText, withoutUndo } from './transcriptDocument.js'
 
 const TIME = /\s*\((\d\d):(\d\d):(\d\d)\)\s*$/
 const PERSON = /^([^:.!?]{1,60}):\s+/
@@ -16,15 +18,26 @@ const PERSON = /^([^:.!?]{1,60}):\s+/
 const typeOf = ({ node }) => node.type.name
 const endOf = ({ node, pos }) => pos + node.nodeSize
 
+/** Whose task it is, if that is an account: the mention at the beginning of the line. Its name may have a full stop, as "Dr. Berger". */
+function leadingAccount(line) {
+    const parts = []
+    line.forEach(part => parts.push(part))
+    const [first, second] = parts
+    return first?.type.name === 'mention' && second?.isText && second.text.startsWith(':') ? first : null
+}
+
 /** One line of a list as a note */
-function parseItem(text, kind) {
+function parseItem(line, kind) {
+    const text = readText(line)
     const time = text.match(TIME)
     const rest = text.replace(TIME, '').trim()
-    const person = (kind === 'task' && rest.match(PERSON)?.[1]) || ''
+    const account = kind === 'task' ? leadingAccount(line) : null
+    const person = account?.attrs.label ?? ((kind === 'task' && rest.match(PERSON)?.[1]) || '').replace(/^@/, '')
     return {
         kind,
-        text: person ? rest.replace(PERSON, '') : rest,
-        person: person.replace(/^@/, ''),
+        text: account ? rest.slice(person.length + 2).trim() : person ? rest.replace(PERSON, '') : rest,
+        person,
+        ...(account ? { userId: account.attrs.id } : {}),
         at: time ? Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]) : null,
     }
 }
@@ -41,7 +54,7 @@ function readGroups(blocks) {
         const kind = kindOfHeading(title?.text ?? '') ?? (typeOf(block) === 'taskList' ? 'task' : null)
         if (kind) {
             const items = []
-            block.node.forEach((node, offset) => items.push({ node, pos: block.pos + 1 + offset, note: parseItem(readText(node.firstChild), kind) }))
+            block.node.forEach((node, offset) => items.push({ node, pos: block.pos + 1 + offset, note: parseItem(node.firstChild, kind) }))
             groups.push({ kind, title: title && isHeadingOf(kind, title.text) ? title : null, list: block, items })
         }
         title = null
@@ -109,6 +122,12 @@ function findItem(doc, note) {
     return null
 }
 
+/** @returns {object|null} what there is of others in the line of a note, see findSigns(); null if the note is not there */
+export function findSignsIn(editor, note) {
+    const found = findItem(editor.state.doc, note)
+    return found && findSigns(editor, found.item.pos + 1)
+}
+
 /** People somebody has mentioned in a line with "@": nodes of their own, not text */
 function listMentions(node) {
     const mentions = []
@@ -116,12 +135,19 @@ function listMentions(node) {
     return mentions
 }
 
+/** Text shows the picture for it, and notifies nobody. Without an account, or with letters nobody could read any more, it is a name. */
+const mentionOf = (schema, { person, userId }) => person && userId && schema.nodes.mention && !/[[\]\\]/.test(person)
+    ? schema.nodes.mention.create({ id: userId, label: person })
+    : null
+
 /** @param {Array} mentions of the line before. Whoever is still named in it stays a mention. */
-function inlineOf(schema, { text, person, at }, mentions = []) {
+function inlineOf(schema, { text, person, userId, at }, mentions = []) {
     const { em } = markMaker(schema)
-    const isMentioned = mentions.some(({ attrs }) => attrs.label === person)
-    let pieces = [`${isMentioned ? '@' : ''}${person && `${person}: `}${text}${at === null ? '' : ' '}`]
+    const before = mentions.find(({ attrs }) => attrs.label === person)
+    const lead = mentionOf(schema, { person, userId: userId ?? before?.attrs.id })
+    let pieces = [...(lead ? [lead] : []), `${person && `${lead ? '' : person}: `}${text}${at === null ? '' : ' '}`]
     for (const mention of mentions) {
+        if (lead && mention === before) continue
         const name = `@${mention.attrs.label}`
         const place = pieces.findIndex(piece => typeof piece === 'string' && piece.includes(name))
         if (place < 0) continue
@@ -183,7 +209,8 @@ export function listSaid(doc) {
     const { heading, transcript, groups } = findNotes(doc)
     const spoken = listSpoken(doc).filter(({ pos }) => pos !== transcript?.pos && !late.some(([from, to]) => pos >= from && pos < to))
     const first = listBlocks(doc).find(({ text }) => parseHeading(text))
-    if (first) return spoken.filter(({ pos }) => pos > first.pos)
+    const dividers = listBlocks(doc).filter(isDivider).map(({ pos }) => pos)
+    if (first) return spoken.filter(({ pos }) => pos > first.pos && !dividers.includes(pos))
     const last = groups.at(-1)
     return last ? spoken.filter(({ pos }) => pos < heading.pos || pos >= endOf(last.list)) : spoken
 }
@@ -239,6 +266,41 @@ export function addNote(editor, note) {
     dispatch(editor, tr)
 }
 
+/**
+ * Who has the task, at the beginning of a line; everything behind it stays as it is.
+ *
+ * Where a mention comes or goes, the editor of Text writes the whole line anew, and with it goes what somebody else is typing. So that
+ * happens in the shared document, see sharedText.js. One mention in the place of another does no harm.
+ *
+ * @param {number} pos of the paragraph
+ * @param {string} name that stands there, '' if there is none
+ * @param {{person: string, userId?: string}} next
+ * @param {(tr: object) => void} send
+ * @param {boolean} hasUndo whether the user can take it back
+ */
+function changeLead(editor, pos, name, next, send, hasUndo = false) {
+    const start = pos + 1
+    const line = editor.state.doc.nodeAt(pos)
+    const [had, has] = [leadingAccount(line), mentionOf(editor.state.schema, next)]
+    if (had && has) {
+        if (had.attrs.id !== has.attrs.id || had.attrs.label !== has.attrs.label) send(editor.state.tr.replaceWith(start, start + 1, has))
+        return
+    }
+    if (!had && !has) return
+    // During a recording, people with an account have an "@" in front of their name
+    const written = had || !name ? 0 : readPositions(line).startsWith('@') ? name.length + 1 : name.length
+    const { text } = readSpoken(line)
+    const lead = { from: 0, to: had ? had.attrs.label?.length ?? 0 : written, ...(has ? { mention: has } : { word: next.person }) }
+    let isDone = false
+    const change = () => { isDone = changeShared(editor, [{ pos, text, changes: [lead] }]) }
+    hasUndo ? change() : withoutUndo(editor, change)
+    if (isDone) return
+    // Without a shared document
+    if (had || written) send(editor.state.tr.delete(start, start + (had ? 1 : written)))
+    if (has) send(editor.state.tr.insert(start, has))
+    else if (next.person) send(editor.state.tr.insertText(next.person, start))
+}
+
 /** @returns {boolean} false if the note is not there any more as given */
 export function changeNote(editor, note, changed) {
     const { doc, schema, tr } = editor.state
@@ -248,7 +310,13 @@ export function changeNote(editor, note, changed) {
     if (changed.kind === note.kind) {
         // Only its first line: people may have added something below
         const line = start + 2
-        tr.replaceWith(line, line + node.firstChild.content.size, inlineOf(schema, changed, listMentions(node.firstChild)))
+        const content = inlineOf(schema, changed, listMentions(node.firstChild))
+        // A task without anybody may begin with somebody who is only mentioned in it
+        const isAccount = changed.person !== '' && content[0].type.name === 'mention'
+        const lead = { person: changed.person, userId: isAccount ? content[0].attrs.id : undefined }
+        changeLead(editor, start + 1, found.item.note.person, lead, change => dispatch(editor, change))
+        const { size } = editor.state.doc.nodeAt(start + 1).content
+        dispatch(editor, editor.state.tr.replaceWith(line, line + size, content))
     } else {
         const below = []
         node.forEach((child, offset, i) => { if (i > 0) below.push(child) })
@@ -259,9 +327,7 @@ export function changeNote(editor, note, changed) {
         dispatch(editor, tr.insert(pos, nodes))
         const moved = pos <= from ? [nodes].flat().reduce((sum, { nodeSize }) => sum + nodeSize, 0) : 0
         dispatch(editor, editor.state.tr.delete(from + moved, to + moved))
-        return true
     }
-    dispatch(editor, tr)
     return true
 }
 
@@ -279,11 +345,38 @@ export function renameInNotes(tr, schema, from, to) {
     }
 }
 
-/** … or on its own, during the recording */
-export function renamePerson(editor, from, to) {
+/**
+ * … and the tasks follow the account. Afterwards and line by line, see changeLead().
+ *
+ * @param {{name: string, userId: string|null}|null} before who had them until now. null: only the name counts
+ * @param {{name: string, userId: string|null}} person who has them now
+ * @param {boolean} options.takesName whether whoever only stands there by this name is meant as well: not if two people have it
+ * @param {(tr: object) => void} options.send
+ */
+export function passTasks(editor, before, person, { takesName = true, send = null } = {}) {
+    const isTheirs = ({ kind, person: name, userId = null }) => kind === 'task' && (userId === null
+        ? takesName && person.userId !== null && name === person.name
+        : userId === (before?.userId ?? undefined) && (userId !== person.userId || name !== person.name))
+    const hasUndo = send === null
+    send ??= tr => editor.view.dispatch(tr)
+    // Their number stays the same, their places do not
+    const list = () => allGroups(findNotes(editor.state.doc)).flatMap(group => group.items)
+    list().forEach(({ note }, i) => {
+        if (isTheirs(note)) changeLead(editor, list()[i].pos + 1, note.person, { person: person.name, userId: person.userId }, send, hasUndo)
+    })
+}
+
+/**
+ * … or on its own, during the recording
+ *
+ * @param {{before?: string|null, userId?: string|null}} accounts of the old and of the new name. null: it has none, or two people
+ *   have this name and only their account tells whose task it is
+ */
+export function renamePerson(editor, from, to, { before = null, userId = null } = {}) {
     const { tr, schema } = editor.state
     renameInNotes(tr, schema, from, to)
     if (tr.docChanged) dispatch(editor, tr)
+    if (before !== null || userId !== null) passTasks(editor, { userId: before }, { name: to, userId }, { send: change => dispatch(editor, change) })
 }
 
 /** @returns {boolean} false if the note is not there any more as given */

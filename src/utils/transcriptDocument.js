@@ -10,9 +10,12 @@ import { findLateParts, isTranscriptTitle } from './lateOverview.js'
 import { splitRemark } from './moment.js'
 import { isHeadingOf, KINDS } from './noteKinds.js'
 import { areTooLong, endsSentence, joinText } from './sections.js'
+import { findOthers, isAlone } from './othersWriting.js'
+import { changeShared } from './sharedText.js'
+import { findSpokenTo, listMentioned } from './spokenTo.js'
 import { findWord, wordAt } from './words.js'
 
-const TIME_RANGE = /\(\d\d:\d\d:\d\d - \d\d:\d\d:\d\d\)/
+export const TIME_RANGE = /\(\d\d:\d\d:\d\d - \d\d:\d\d:\d\d\)/
 const TAIL_LENGTH = 20
 
 export function formatTimestamp(seconds) {
@@ -66,7 +69,7 @@ export function findSectionEnd(blocks, { range, writtenText }) {
     return body < 0 ? null : { heading, body }
 }
 
-/** ProseMirror leaves mentions of accounts out of textContent */
+/** ProseMirror leaves mentions of accounts out of textContent. In what was said they are only the name, see readSpoken(). */
 export function readText(node) {
     if (!node.isTextblock) return node.textContent
     let text = ''
@@ -77,10 +80,42 @@ export function readText(node) {
     return text
 }
 
+/**
+ * What was said in a paragraph. Whoever is mentioned there was called by this name, and nobody has said "@": wherever texts are
+ * compared, searched or passed on, it is the bare name.
+ *
+ * @returns {{text: string, places: number[]}} places: where each letter stands in the node, and where the node ends. All letters
+ *   of a mention stand in the same place.
+ */
+export function readSpoken(node) {
+    let text = ''
+    const places = []
+    node.descendants((child, at) => {
+        const own = child.isText ? child.text : child.type?.name === 'mention' ? child.attrs.label ?? '' : ''
+        for (let i = 0; i < own.length; i++) places.push(child.isText ? at + i : at)
+        text += own
+    })
+    return { text, places: [...places, node.content.size] }
+}
+
+const isMention = (node) => node.type?.name === 'mention'
+/** A heading keeps the "@" of an account */
+const isHeading = (node) => parseHeading(readText(node)) !== null
+
 export function listBlocks(doc) {
     const blocks = []
-    doc.forEach((node, pos) => blocks.push({ node, pos, text: readText(node), isTextblock: node.isTextblock }))
+    doc.forEach((node, pos) => {
+        const text = readText(node)
+        blocks.push({ node, pos, text: node.isTextblock && !parseHeading(text) ? readSpoken(node).text : text, isTextblock: node.isTextblock })
+    })
     return blocks
+}
+
+/** For TipTap's getText(), which writes "@Anna" everywhere. In headings and in the overview that stays. */
+export function mentionSerializer(doc) {
+    const spoken = new Set()
+    doc.forEach((node) => { if (node.isTextblock && !isHeading(node)) spoken.add(node) })
+    return ({ node, parent }) => `${spoken.has(parent) ? '' : '@'}${node.attrs.label}`
 }
 
 const findLate = (blocks) => findLateParts(blocks, text => parseHeading(text) !== null)
@@ -93,6 +128,9 @@ export function listLateParts(doc) {
 
 /** A heading somebody has put into the transcript, for example to divide it by the items of an agenda. H1 and H2 have their own meaning. */
 export const isTopic = ({ node }) => node.type.name === 'heading' && node.attrs.level > 2
+
+/** Between the sections it is no edit, and finds its place in the more accurate text, see TranscriptTopics.php. One with a time is taken for a section. */
+export const isDivider = (block) => isTopic(block) && !TIME_RANGE.test(block.text)
 
 /** Where the transcript begins: at the first section, or above it at the headings somebody has put there to divide it. -1 without a section. */
 export function findTranscript(blocks) {
@@ -110,16 +148,16 @@ export function listOwnBlocks(doc) {
 }
 
 /** What the user reads in a block, a line for each paragraph, as TipTap's getText() writes it */
-export function listLines(node) {
+export function listLines(node, isSpoken = node.isTextblock && !isHeading(node)) {
     if (!node.isTextblock) {
         const lines = []
-        node.forEach(child => lines.push(...listLines(child)))
+        node.forEach(child => lines.push(...listLines(child, false)))
         return lines
     }
     let line = ''
     node.descendants((child) => {
         if (child.isText) line += child.text
-        else if (child.type.name === 'mention') line += `@${child.attrs.label}`
+        else if (child.type.name === 'mention') line += `${isSpoken ? '' : '@'}${child.attrs.label}`
         else if (child.type.name === 'hardBreak') line += '\n'
     })
     return [line]
@@ -225,8 +263,30 @@ export const hasSection = (editor, section, hasHeading) => findSectionEnd(listOw
     writtenText: section.text,
 }) !== null
 
-/** @param {string|{name: string, userId: string|null}|null} heading name shown above the section, or a person, null for text only */
-export function appendSection(editor, section, heading) {
+/**
+ * Headings below the last section: nobody has said anything there yet.
+ *
+ * @param {object|undefined} section the last one as written, undefined if there is none so far
+ */
+export function listOpenTopics({ state: { doc } }, section) {
+    const blocks = listBlocks(doc)
+    // A transcript that goes on has sections nobody here has heard
+    let end = blocks.findLast(({ text }) => parseHeading(text)) ?? blocks.findLast(isTranscriptTitle)
+    if (section) {
+        const own = listOwnBlocks(doc)
+        end = own[findSectionEnd(own, { range: timeRange(section), writtenText: section.text })?.body]
+        if (!end) return []
+    }
+    // Their headings are the names of kinds
+    const late = listLateParts(doc).flat().map(({ pos }) => pos)
+    return blocks.filter(block => block.pos > (end?.pos ?? -1) && isDivider(block) && !late.includes(block.pos))
+}
+
+/**
+ * @param {string|{name: string, userId: string|null}|null} heading name shown above the section, or a person, null for text only
+ * @param {number|null} at position of the topic it has to stand above, null for the end
+ */
+export function appendSection(editor, section, heading, at = null) {
     const { schema, tr, doc } = editor.state
     const { strong, em } = markMaker(schema)
     const nodes = [schema.nodes.paragraph.create(null, schema.text(section.text))]
@@ -237,10 +297,34 @@ export function appendSection(editor, section, heading) {
             schema.text(timeRange(section), em()),
         ]))
     }
-    // Text keeps an empty line at the end of the document
+    dispatch(editor, tr.insert(at ?? endOf(doc), nodes))
+}
+
+/** Text keeps an empty line at the end of the document */
+function endOf(doc) {
     const last = doc.lastChild
-    const hasEmptyEnd = last?.type.name === 'paragraph' && last.content.size === 0
-    dispatch(editor, tr.insert(doc.content.size - (hasEmptyEnd ? last.nodeSize : 0), nodes))
+    return doc.content.size - (last?.type.name === 'paragraph' && last.content.size === 0 ? last.nodeSize : 0)
+}
+
+/**
+ * A topic begins. What is above and below stays as it is.
+ *
+ * @param {Array<object>} after what was said since then, as written: the heading comes above the first one that still stands there
+ */
+export function writeTopic(editor, title, after) {
+    const { schema, tr, doc } = editor.state
+    const own = listOwnBlocks(doc)
+    const next = after.map(section => own.find(({ isTextblock, text }) => isTextblock && text.includes(timeRange(section)))).find(Boolean)
+    dispatch(editor, tr.insert(next?.pos ?? endOf(doc), [schema.nodes.heading.create({ level: 4 }, schema.text(title))]))
+}
+
+export const hasTopic = (editor, title) => listBlocks(editor.state.doc).some(block => isDivider(block) && block.text === title)
+
+/** @returns {boolean} false if somebody has changed or removed it. The sections stay divided. */
+export function takeTopicBack(editor, title) {
+    const heading = listBlocks(editor.state.doc).findLast(block => isDivider(block) && block.text === title)
+    if (heading) dispatch(editor, editor.state.tr.delete(heading.pos, heading.pos + heading.node.nodeSize))
+    return heading !== undefined
 }
 
 /**
@@ -263,7 +347,7 @@ export function continueSection(editor, written, section, addition, hasHeading) 
 
     const { node, pos } = blocks[found.body]
     const end = pos + 1 + node.content.size
-    const text = node.textContent
+    const { text } = readSpoken(node)
     const added = joinText(text, addition).slice(text.length)
     if (added) tr.insert(end, schema.text(added))
     if (selection.empty && selection.head === end) {
@@ -349,12 +433,17 @@ function replaceName(tr, schema, { node, pos }, person) {
     return true
 }
 
-/** Sections of the same person become one where one directly follows the other, but none that is too long to read, see cutLong() */
-function joinSections(tr, wanted, borders) {
-    const isDivided = (from, to) => listBlocks(tr.doc).some(block => block.pos > from && block.pos < to && isTopic(block))
-    for (let i = 1, all = listHeadings(tr.doc); i < all.length;) {
+/**
+ * Sections of the same person become one where one directly follows the other, but none that is too long to read, see cutLong().
+ * One heading after the other, each in a step of its own: together with other changes, Text 8 writes the paragraph before it anew, and
+ * what somebody else is typing there would be lost.
+ */
+function joinSections(editor, wanted, borders) {
+    const listAll = () => listHeadings(editor.state.doc)
+    const isDivided = (from, to) => listBlocks(editor.state.doc).some(block => block.pos > from && block.pos < to && isTopic(block))
+    for (let i = 1, all = listAll(); i < all.length;) {
         const [previous, next] = [all[i - 1], all[i]]
-        const textOf = (heading, behind) => listOwnBlocks(tr.doc).slice(heading.index + 1, behind?.index).map(({ text }) => text.trim()).filter(Boolean).join(' ')
+        const textOf = (heading, behind) => listOwnBlocks(editor.state.doc).slice(heading.index + 1, behind?.index).map(({ text }) => text.trim()).filter(Boolean).join(' ')
         const belongsTogether = previous.key === wanted && next.key === wanted
             && next.start - previous.end < SECTION_GAP_SECONDS
             && !borders.includes(next.start)
@@ -364,10 +453,14 @@ function joinSections(tr, wanted, borders) {
             i++
             continue
         }
-        tr.delete(next.block.pos, next.block.pos + next.block.node.nodeSize)
+        editor.view.dispatch(editor.state.tr.delete(next.block.pos, next.block.pos + next.block.node.nodeSize))
         const range = (end) => timeRange({ startTime: previous.start, endTime: end })
-        replaceInBlock(tr, previous.block, range(previous.end), range(Math.max(previous.end, next.end)))
-        all = listHeadings(tr.doc)
+        if (next.end > previous.end) {
+            const { tr } = editor.state
+            replaceInBlock(tr, previous.block, range(previous.end), range(next.end))
+            editor.view.dispatch(tr)
+        }
+        all = listAll()
     }
 }
 
@@ -381,9 +474,12 @@ function joinSections(tr, wanted, borders) {
  * @param {{name: string, userId: string|null}} person
  * @param {{start: number, end: number}|null} only this section of theirs, everything else they have said stays with them
  * @param {(tr: object, schema: object, from: string, to: string) => void} follow what else has their name, see renameInNotes()
+ * @param {(editor: object, before: object, person: object, options: object) => void} pass … and their account, see passTasks()
  * @param {number[]} borders where a section was ended because of its length, in seconds. They stay: one of them may still be growing.
+ * @param {boolean} isOver nothing more is being written, see mentionNamed()
+ * @param {boolean} isShared somebody else who takes part has the same name, maybe without having said anything
  */
-export function assignPerson(editor, key, person, only = null, follow = () => {}, borders = []) {
+export function assignPerson(editor, key, person, only = null, follow = () => {}, borders = [], isOver = false, pass = () => {}, isShared = false) {
     const { tr, schema } = editor.state
     const headings = listHeadings(tr.doc)
     const theirs = headings.filter(heading => heading.key === key)
@@ -393,12 +489,21 @@ export function assignPerson(editor, key, person, only = null, follow = () => {}
     }
     if (!tr.docChanged) return
     if (!only) {
-        joinSections(tr, personKey(person), borders)
         const [{ name }] = theirs
         // Two people may have the same name, then nobody knows whose it is
         if (name !== person.name && !headings.some(heading => heading.name === name && heading.key !== key)) follow(tr, schema, name, person.name)
     }
-    editor.view.dispatch(tr)
+    changeAlone(editor, () => {
+        const isBusy = findOthers(editor)
+        editor.view.dispatch(tr)
+        if (!only) {
+            joinSections(editor, personKey(person), borders)
+            // Two people may have the same name. Then nobody knows whose tasks they are, unless they have the account.
+            const isTheOnlyOne = !isShared && !headings.some(heading => heading.name === person.name && ![key, personKey(person)].includes(heading.key))
+            pass(editor, theirs[0], person, { takesName: isTheOnlyOne })
+        }
+        if (isOver) mentionNamed(editor, headings, person, isBusy)
+    })
 }
 
 /** Where a new sentence begins in a text, except for the first one */
@@ -422,12 +527,11 @@ function findCuts(editor, section) {
     let before = 0
     return spoken.flatMap((block, i) => {
         const { text, pos, node } = block
-        // With a mention in it, places in the text are others than in the document
-        const isPlain = text.length === node.content.size
-        const starts = [0, ...(isPlain ? listSentenceStarts(text) : [])]
-        const cursor = from - pos - 1
+        const { places } = readSpoken(node)
+        const starts = [0, ...listSentenceStarts(text)]
+        const cursor = from <= pos ? -1 : places.findIndex(place => place >= from - pos - 1)
         let atCursor = -1
-        if (isPlain && cursor >= 0 && cursor <= text.length) {
+        if (cursor >= 0) {
             // Nobody has to hit the first letter. Not everything has full stops, then the word counts.
             const word = text.slice(0, cursor).search(/\S*$/)
             const sentence = starts.findLast(at => at <= cursor)
@@ -438,6 +542,7 @@ function findCuts(editor, section) {
             heading,
             block,
             at,
+            places,
             share: (before + at) / total,
             rest: [text.slice(at), ...spoken.slice(i + 1).map(({ text }) => text)].join(' ').trim(),
             isAtCursor: at === atCursor,
@@ -451,9 +556,9 @@ function findCuts(editor, section) {
  * From which places on somebody else can have said the rest of a section.
  *
  * @param {{start: number, end: number}} section
- * @returns {Array<{rest: string, isAtCursor: boolean}>}
+ * @returns {Array<{rest: string, isAtCursor: boolean, from: number}>} from: when that was said, only a guess, as in splitSection()
  */
-export const listCuts = (editor, section) => findCuts(editor, section).map(({ rest, isAtCursor }) => ({ rest, isAtCursor }))
+export const listCuts = (editor, section) => findCuts(editor, section).map(({ rest, isAtCursor, share, heading: { start, end } }) => ({ rest, isAtCursor, from: Math.round(start + (end - start) * share) }))
 
 /**
  * The end of a section was said by somebody else: two voices were taken for one. The user can undo it.
@@ -465,7 +570,7 @@ export function splitSection(editor, person, part) {
     const cuts = findCuts(editor, part)
     const cut = cuts.find(({ rest }) => rest === part.rest) ?? cuts.find(({ rest }) => rest.startsWith(part.rest))
     if (!cut) return
-    const { heading, block, at, share } = cut
+    const { heading, block, at, places, share } = cut
     const { start, end } = heading
     const { tr, schema } = editor.state
     // Nobody knows the exact moment
@@ -474,8 +579,8 @@ export function splitSection(editor, person, part) {
     if (at) {
         const kept = block.text.slice(0, at).trimEnd().length
         const behind = block.pos + block.node.nodeSize
-        tr.insert(behind, [own, block.node.cut(at)])
-        tr.delete(block.pos + 1 + kept, behind - 1)
+        tr.insert(behind, [own, block.node.cut(places[at])])
+        tr.delete(block.pos + 1 + places[kept], behind - 1)
     } else tr.insert(block.pos, own)
     replaceInBlock(tr, heading.block, timeRange({ startTime: start, endTime: end }), timeRange({ startTime: start, endTime: middle }))
     editor.view.dispatch(tr)
@@ -485,27 +590,261 @@ export function splitSection(editor, person, part) {
  * Turn "@Name", as written during a recording, into mentions with an avatar.
  *
  * @param {Array<{name: string, userId: string}>} accounts
+ * @param {(section: object) => string|null} whose which account has said it. Only asked if two have the same name.
  */
-export function linkAccounts(editor, accounts) {
+export function linkAccounts(editor, accounts, whose = () => null) {
     const { tr, schema } = editor.state
+    const sections = listSections(editor)
     listHeadings(tr.doc).forEach(({ block, name, userId }, i) => {
-        const account = userId === null && block.text.startsWith('@') && accounts.find(person => person.name === name)
+        const wanted = userId === null && block.text.startsWith('@') ? [...new Map(accounts.filter(person => person.name === name).map(person => [person.userId, person])).values()] : []
+        // Two people have this name, and a wrong picture is a wrong person
+        const own = wanted.length > 1 ? whose(sections[i]) : null
+        const account = wanted.length > 1 ? wanted.find(person => person.userId === own) : wanted[0]
         if (account) replaceName(tr, schema, listHeadings(tr.doc)[i].block, account)
     })
     if (tr.docChanged) dispatch(editor, tr)
 }
 
+/** Whether somebody with an account stands above this section. During the recording that is only an "@" in front of the name. */
+export const isAccount = (editor, { pos }) => listHeadings(editor.state.doc).some(({ block, userId }) => block.pos === pos && (userId !== null || block.text.startsWith('@')))
+
+/** Mentions in the middle of what was said. The overview has its own, and they are no edit. @returns {Array<{speaker: string|null, block: object, mention: object, at: number}>} */
+function listSaidMentions(doc) {
+    const headings = new Map(listHeadings(doc).map(({ index, name }) => [index, name]))
+    const found = []
+    let speaker = null
+    listOwnBlocks(doc).forEach((block, index) => {
+        if (headings.has(index)) speaker = headings.get(index)
+        // Without a section, a list may be the overview: whoever has a task there is not mentioned in what was said
+        else if (speaker !== null || (!headings.size && block.isTextblock)) found.push(...findMentions(block.node).map(({ node: mention, at }) => ({ speaker, block, mention, at })))
+    })
+    return found
+}
+
+/**
+ * Everybody with an account in the document, one after the other: above a section, in what was said, and in the overview.
+ *
+ * @returns {Array<{pos: number, userId: string, name: string, isHeading: boolean, isSaid: boolean}>} isSaid: in the middle of it
+ */
+export function listAccounts(doc) {
+    const headings = new Set(listHeadings(doc).map(({ block }) => block.pos))
+    const said = new Set(listSaidMentions(doc).map(({ block, at }) => block.pos + 1 + at))
+    const found = []
+    doc.descendants((node, pos, parent, index) => {
+        if (isMention(node)) found.push({ pos, userId: node.attrs.id, name: node.attrs.label, isHeading: headings.has(pos - 1), isSaid: said.has(pos) })
+    })
+    return found
+}
+
+/** Somebody else was meant, or nobody: only the word is left. Undo brings it back. */
+export function forgetMention(editor, pos) {
+    changeAlone(editor, () => changeSpoken(editor, ({ pos: paragraph, text, places, mentions }) => mentions.filter(({ at }) => paragraph + 1 + at === pos).map(({ at }) => {
+        const [from, to] = [places.indexOf(at), places.lastIndexOf(at) + 1]
+        return { from, to, word: text.slice(from, to) }
+    })))
+}
+
+/** @returns {number} how many there are */
+export const countMentions = (doc) => listSaidMentions(doc).length
+
+/**
+ * Whoever is spoken to by name becomes a mention, with the name as it was said: the first time in each section. Only people with
+ * an account, and nobody whose name two people have. Whatever somebody has mentioned with "@" stays as it is.
+ *
+ * @param {Array<{name: string, userId: string|null}>} people everybody who takes part, see spokenTo.js
+ * @param {{userId?: string|null, from?: number, isBusy?: Function}} only this account, only sections from this second on, and
+ *   not where others are writing, see findOthers()
+ * @returns {Array<{from: number, to: number, node: object, instead: object|null}>} the places, in their order. instead: a mention
+ *   that stands there already
+ */
+function findSpokenPlaces(doc, schema, people, { userId = null, from = 0, isBusy = () => false } = {}) {
+    if (!schema.nodes.mention) return []
+    const blocks = listOwnBlocks(doc)
+    const headings = listHeadings(doc)
+    const everybody = [...new Map(people.map(person => [personKey(person), person])).values()]
+    const names = [...new Set(everybody.map(({ name }) => name))]
+    const accountOf = (name) => {
+        const [person, ...others] = everybody.filter(other => other.name === name)
+        return others.length || (userId !== null && person.userId !== userId) ? null : person.userId ?? null
+    }
+    return headings.flatMap(({ name, start, index }, i) => {
+        if (start < from) return []
+        const paragraphs = blocks.slice(index + 1, headings[i + 1]?.index).filter(({ isTextblock }) => isTextblock).map(({ node, pos }) => ({ pos, node, ...readSpoken(node) }))
+        const known = paragraphs.flatMap(({ node }) => listMentions(node).map(({ attrs }) => attrs.id))
+        return listMentioned(paragraphs.map(({ text }) => text), name, names).flatMap((found, n) => found.flatMap(({ index, length, person }) => {
+            const { pos, node, text, places } = paragraphs[n]
+            const instead = findMentions(node).find(({ at }) => at >= places[index] && at <= places[index + length - 1])?.node ?? null
+            const [id, label] = [accountOf(person), text.slice(index, index + length)]
+            // Nobody can read a mention with such letters any more
+            if (id === null || known.includes(id) || isBusy(node) || /[[\]\\]/.test(label)) return []
+            return [{ paragraph: pos, text, at: index, length, from: pos + 1 + places[index], to: pos + 2 + places[index + length - 1], node: schema.nodes.mention.create({ id, label }), instead }]
+        }))
+    })
+}
+
+/** Letters of a mention only go together. @returns {Array<{from: number, to: number, word: string}>} what takes the place of what */
+function widen({ text, places, mentions }, changes) {
+    const spans = mentions.map(({ at }) => [places.indexOf(at), places.lastIndexOf(at) + 1])
+    const wide = []
+    for (const { from, to, word } of changes) {
+        const touched = spans.filter(([start, end]) => start < to && end > from)
+        const [start, end] = [Math.min(from, ...touched.map(([start]) => start)), Math.max(to, ...touched.map(([, end]) => end))]
+        const last = wide.at(-1)
+        if (last?.to > start) {
+            // Twice in the same mention
+            last.word = `${last.word.slice(0, last.word.length - (last.to - from))}${word}${text.slice(to, end)}`
+            last.to = Math.max(last.to, end)
+        } else wide.push({ from: start, to: end, word: `${text.slice(start, from)}${word}${text.slice(to, end)}` })
+    }
+    return wide
+}
+
+/**
+ * Change what was said. A mention that is touched becomes plain text: whoever is called something else is somebody else.
+ *
+ * @param {(paragraph: object) => Array<{from: number, to: number, word: string}>} listChanges for one of listSpoken()
+ */
+function changeSpoken(editor, listChanges) {
+    const jobs = listSpoken(editor.state.doc).map((paragraph, i) => ({ i, paragraph, changes: widen(paragraph, listChanges(paragraph)) })).filter(({ changes }) => changes.length)
+    const write = (list) => {
+        const { tr } = editor.state
+        // From the end, so that the other positions stay right
+        for (const { paragraph: { pos, places }, changes } of list.toReversed()) {
+            for (const { from, to, word } of changes.toReversed()) tr.insertText(word, pos + 1 + places[from], pos + 2 + places[to - 1])
+        }
+        if (list.length) editor.view.dispatch(tr)
+    }
+    // Where a mention goes, the editor loses what somebody else types beside it, see sharedText.js
+    const isRisky = ({ paragraph: { places, mentions }, changes }) => !isAlone(editor) && mentions.some(({ at }) => changes.some(({ from, to }) => at >= places[from] && at <= places[to - 1]))
+    write(jobs.filter(job => !isRisky(job)))
+    for (const { i, changes } of jobs.filter(isRisky)) {
+        const paragraph = listSpoken(editor.state.doc)[i]
+        if (!changeShared(editor, [{ ...paragraph, changes }])) write([{ paragraph, changes }])
+    }
+}
+
+/** What somebody can take back with a single step, and nothing else with it. Text puts changes of the same moment together. */
+export function changeAlone(editor, change) {
+    const undo = editor.state.plugins?.find(plugin => plugin.key.startsWith('y-undo'))?.getState(editor.state)?.undoManager
+    undo?.stopCapturing?.()
+    // It joins what is less than half a second apart, and a slow computer needs longer to draw all the avatars
+    const timeout = undo?.captureTimeout
+    if (undo) undo.captureTimeout = Infinity
+    try {
+        change()
+    } finally {
+        if (undo) undo.captureTimeout = timeout
+        undo?.stopCapturing?.()
+    }
+}
+
+/** In the shared document, so that nothing is lost of what others are typing there, see sharedText.js */
+function writeMentions(editor, wanted) {
+    const lines = [...new Set(wanted.map(({ paragraph }) => paragraph))].map((pos) => {
+        const own = wanted.filter(({ paragraph }) => paragraph === pos)
+        return { pos, text: own[0].text, changes: own.map(({ at, length, node }) => ({ from: at, to: at + length, mention: node })) }
+    })
+    if (changeShared(editor, lines)) return
+    // Without one: first the names go, then the mentions come, from the end of each paragraph
+    const { tr } = editor.state
+    for (const { from, to } of wanted.toReversed()) tr.delete(from, to)
+    editor.view.dispatch(tr)
+    let gone = 0
+    const left = wanted.map(({ paragraph, from, to, node }) => {
+        const place = { paragraph, at: from - gone, node }
+        gone += to - from
+        return place
+    })
+    while (left.length) {
+        const lasts = left.filter(({ paragraph }, i) => left[i + 1]?.paragraph !== paragraph)
+        const { tr } = editor.state
+        for (const { at, node } of lasts.toReversed()) tr.insert(at, node)
+        editor.view.dispatch(tr)
+        for (const last of lasts) left.splice(left.indexOf(last), 1)
+        // What stands behind them has moved
+        for (const place of left) place.at += lasts.filter(({ at }) => at < place.at).length
+    }
+}
+
+/**
+ * Once, when nothing more is being written. So whoever takes a mention away does not get it again.
+ *
+ * @param {Array<{name: string, userId: string|null}>} people see findSpokenPlaces()
+ * @param {number} from only sections from this second on: a call may go on in a document that has its mentions already
+ * @returns {number} how many there are now that nobody has typed
+ */
+export function mentionPeople(editor, people, from = 0) {
+    const { schema, doc } = editor.state
+    const wanted = findSpokenPlaces(doc, schema, people, { from, isBusy: findOthers(editor) }).filter(({ instead }) => !instead)
+    if (!wanted.length) return 0
+    changeAlone(editor, () => writeMentions(editor, wanted))
+    return countMentions(editor.state.doc) - countMentions(doc)
+}
+
+/**
+ * A voice has got its name after the end, as a part of the same change. Whoever is new in the transcript is mentioned where they
+ * are spoken to. Whoever is not in it any more was a mistake, and so were the mentions: theirs have the name as it was said,
+ * those people have made themselves the whole one.
+ *
+ * @param {Array} before the headings until then
+ */
+function mentionNamed(editor, before, person, isBusy) {
+    const { userId } = person
+    const { tr, schema } = editor.state
+    const now = listHeadings(tr.doc)
+    const isIn = (headings, id) => headings.some(heading => heading.userId === id)
+    const gone = before.filter(heading => heading.userId !== null && !isIn(now, heading.userId))
+    // They may have said nothing, and are not in the headings
+    const silent = listSaidMentions(tr.doc).filter(({ mention: { attrs } }) => !isIn([...now, ...before], attrs.id)).map(({ mention: { attrs } }) => ({ name: attrs.label, userId: attrs.id }))
+    const people = [...now, ...silent]
+    const isKnown = isIn(before, userId) || listSaidMentions(tr.doc).some(({ mention }) => mention.attrs.id === userId)
+    const wanted = userId === null || !isIn(now, userId) || isKnown ? [] : findSpokenPlaces(tr.doc, schema, people, { userId, isBusy })
+    const isWrong = ({ mention: { attrs }, block, at, speaker }) => gone.some(other => other.userId === attrs.id && other.name !== attrs.label)
+        || !isStillMeant({ attrs, block, at, speaker }, person, now)
+    const listWrong = (doc) => new Set(listSaidMentions(doc).filter(isWrong).map(({ mention }) => mention))
+    const wrong = listWrong(tr.doc)
+    // One mention for another: the text beside it stays the same one
+    for (const { from, to, node, instead } of wanted) if (instead && wrong.has(instead)) tr.replaceWith(from, to, node)
+    if (tr.docChanged) editor.view.dispatch(tr)
+    const left = wanted.length ? findSpokenPlaces(editor.state.doc, schema, people, { userId, isBusy }).filter(({ instead }) => !instead) : []
+    if (left.length) writeMentions(editor, left)
+    const rest = listWrong(editor.state.doc)
+    if (rest.size) changeSpoken(editor, ({ text, places, mentions }) => mentions.filter(({ node }) => rest.has(node)).map(({ at }) => {
+        const [from, to] = [places.indexOf(at), places.lastIndexOf(at) + 1]
+        return { from, to, word: text.slice(from, to) }
+    }))
+}
+
+/**
+ * Somebody with the same first name may have got theirs, or whoever says "Danke, Anna" turns out to be Anna: then the mention of
+ * before was a guess that nobody would make now. Only where the new name can be meant, everything else stays as it is.
+ */
+function isStillMeant({ attrs: { id, label }, block, at, speaker }, person, headings) {
+    const known = headings.find(({ userId }) => userId === id)?.name
+    // People mention others with the whole name
+    if (label === known) return true
+    const own = known ?? label
+    const [called, name] = [label, person.name].map(text => text.toLowerCase())
+    if (called !== name && !name.match(/[\p{L}\p{N}'’-]+/gu)?.includes(called)) return true
+    const { text, places } = readSpoken(block.node)
+    const others = headings.filter(({ userId }) => userId !== id)
+    if (others.some(({ name }) => name === own)) return false
+    return findSpokenTo(text, speaker, [...new Set([own, ...others.map(({ name }) => name)])]).some(found => places[found.index] === at && found.person === own)
+}
+
 /**
  * Show a new name above sections. Headings the user reworded stay as they are.
  *
- * @param {Array<{section: Object, from: string, to: string}>} changes
+ * @param {Array<{section: Object, from: string, to: string, isTheirs?: Function}>} changes isTheirs: if somebody else has the
+ *   same name, and may have spoken in the same second
  */
 export function renameSections(editor, changes) {
     const { tr } = editor.state
-    for (const { section: { startTime, endTime }, from, to } of changes) {
+    for (const { section: { startTime, endTime }, from, to, isTheirs = null } of changes) {
         // Somebody may have given the end of it to another person: then it is shorter now
         const isPart = ({ start, end, block }) => start >= Math.floor(startTime) && end <= Math.floor(endTime) && block.text.startsWith(`${from} (`)
-        for (const i of listHeadings(tr.doc).flatMap((heading, i) => isPart(heading) ? [i] : [])) {
+        const sections = isTheirs && listSections({ state: { doc: tr.doc } })
+        for (const i of listHeadings(tr.doc).flatMap((heading, i) => isPart(heading) && (!isTheirs || isTheirs(sections[i])) ? [i] : [])) {
             // Read the changed document: earlier replacements move the following blocks
             replaceInBlock(tr, listHeadings(tr.doc)[i].block, from, to)
         }
@@ -520,13 +859,25 @@ export function readPositions(node) {
     return text
 }
 
-/** Paragraphs with spoken text and notes, without title, date and names */
+/** @returns {Array<{at: number, node: object}>} with their places in the node */
+function findMentions(node) {
+    const mentions = []
+    node.descendants((child, at) => { if (isMention(child)) mentions.push({ at, node: child }) })
+    return mentions
+}
+const listMentions = (node) => findMentions(node).map(({ node }) => node)
+
+/**
+ * Paragraphs with spoken text and notes, without title, date and names
+ *
+ * @returns {Array<{pos: number, text: string, places: number[], mentions: Array}>} see readSpoken() and findMentions()
+ */
 export function listSpoken(doc) {
     const spoken = []
     doc.descendants((node, pos) => {
         if (!node.isTextblock) return true
         const text = readText(node)
-        if (pos > 0 && !text.startsWith('Scribe - ') && !parseHeading(text)) spoken.push({ pos, text: readPositions(node) })
+        if (pos > 0 && !text.startsWith('Scribe - ') && !parseHeading(text)) spoken.push({ pos, ...readSpoken(node), mentions: findMentions(node) })
         return false
     })
     return spoken
@@ -535,11 +886,11 @@ export function listSpoken(doc) {
 /** What is selected in the spoken text, or the word at the cursor */
 export function selectedWord(editor) {
     const { doc, selection: { from, to } } = editor.state
-    const block = listSpoken(doc).find(({ pos, text }) => from > pos && to <= pos + 1 + text.length)
+    const block = listSpoken(doc).find(({ pos, places }) => from > pos && to <= pos + 1 + places.at(-1))
     if (!block) return ''
-    const start = from - block.pos - 1
-    const text = from === to ? wordAt(block.text, start) : block.text.slice(start, to - block.pos - 1)
-    return text.includes('\ufffc') ? '' : text.trim().replace(/^[.,;:!?„“"»«()]+|[.,;:!?„“"»«()]+$/g, '')
+    const [start, end] = [from, to].map(place => block.places.findIndex(at => at >= place - block.pos - 1))
+    const text = from === to ? wordAt(block.text, start) : block.text.slice(start, end)
+    return text.trim().replace(/^[.,;:!?„“"»«()]+|[.,;:!?„“"»«()]+$/g, '')
 }
 
 /** The headings of Scribe itself. A dictation may have the same ones, and there somebody has said them. */
@@ -549,15 +900,13 @@ function listTitles(doc) {
     return blocks.filter(({ node, text }) => node.type.name === 'heading' && ['overview', 'transcript', ...KINDS].some(id => isHeadingOf(id, text))).map(({ pos }) => pos)
 }
 
-const findInSpoken = (doc, wrong, right, titles = listTitles(doc)) => listSpoken(doc).filter(({ pos }) => !titles.includes(pos)).flatMap(({ pos, text }) => findWord(text, wrong, right)
-    .map(({ from, to }) => ({ from: pos + 1 + from, to: pos + 1 + to })))
+const findInSpoken = (doc, wrong, right, titles = listTitles(doc)) => listSpoken(doc).filter(({ pos }) => !titles.includes(pos)).flatMap(({ pos, text, places }) => findWord(text, wrong, right)
+    .map(({ from, to }) => ({ from: pos + 1 + places[from], to: pos + 2 + places[to - 1] })))
 
 export const countWord = (editor, wrong, right) => findInSpoken(editor.state.doc, wrong, right).length
 
 /** Replace a word everywhere in the spoken text. The user can undo it in one step. */
 export function replaceWord(editor, wrong, right) {
-    const { tr } = editor.state
-    // From the end, so that the other positions stay right
-    for (const { from, to } of findInSpoken(tr.doc, wrong, right).reverse()) tr.insertText(right, from, to)
-    if (tr.docChanged) editor.view.dispatch(tr)
+    const titles = listTitles(editor.state.doc)
+    changeAlone(editor, () => changeSpoken(editor, ({ pos, text }) => titles.includes(pos) ? [] : findWord(text, wrong, right).map(place => ({ ...place, word: right }))))
 }

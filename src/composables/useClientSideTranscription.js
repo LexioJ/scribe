@@ -19,7 +19,8 @@ import { loadState } from '@nextcloud/initial-state'
 import { generateFilePath, generateUrl } from '@nextcloud/router'
 import { debug, warn, error } from '../utils/logger.js'
 import { dropRepeatedStart } from '../utils/sections.js'
-import { WHISPER_MODEL } from '../utils/whisperModel.js'
+import { isKeptPage, partAddress } from '../utils/offlineStart.js'
+import { WHISPER_MODEL } from '../utils/browserModels.js'
 import { tellError } from '../utils/tell.js'
 
 // Connection states (matching WhisperLiveKitAdapter)
@@ -142,7 +143,8 @@ export function useClientSideTranscription() {
             // Note: Vite outputs to js/scribe-transcription.worker.mjs
             // Add cache-busting using build timestamp to force browser to reload
             const buildTime = '__BUILD_TIME__' // Will be replaced by Vite
-            const workerUrl = `${generateFilePath('scribe', 'js', 'scribe-transcription.worker.mjs')}?v=${Date.now()}`
+            const script = 'scribe-transcription.worker.mjs'
+            const workerUrl = isKeptPage() ? partAddress(script) : `${generateFilePath('scribe', 'js', script)}?v=${Date.now()}`
 
             debug('[Scribe] ClientSide: Worker URL:', workerUrl)
             debug('[Scribe] ClientSide: Worker type:', 'module')

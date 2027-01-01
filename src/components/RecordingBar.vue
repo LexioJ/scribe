@@ -29,6 +29,8 @@
             <NcButton variant="tertiary" @click="$emit('cancel')">{{ t('scribe', 'Cancel') }}</NcButton>
         </div>
         <div v-if="state === 'recording' || state === 'paused'" class="bar__actions">
+            <!-- In front, so that "Pause" and "Finish" stay where they are -->
+            <NcButton v-if="isSignedOut" variant="secondary" :href="generateUrl('/login')" target="_blank">{{ t('scribe', 'Sign in') }}<span class="hidden-visually"> {{ t('scribe', '(new tab)') }}</span></NcButton>
             <AiSign v-if="hasAiOn" @off="$emit('ai-off')" />
             <NcButton v-if="state === 'recording' && !isDeaf" variant="secondary" @click="$emit('pause')">
                 <template #icon><PauseIcon :size="20" /></template>
@@ -49,6 +51,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
+import { generateUrl } from '@nextcloud/router'
 import { NcButton, NcLoadingIcon } from '@nextcloud/vue'
 import AlertIcon from 'vue-material-design-icons/AlertOutline.vue'
 import CheckIcon from 'vue-material-design-icons/Check.vue'
@@ -59,7 +62,9 @@ import AiSign from './AiSign.vue'
 import MicMeter from './MicMeter.vue'
 import { Provider } from '../utils/engineChoice.js'
 import { packQuestion } from '../utils/engineProblem.js'
+import { whySignedOut } from '../utils/savedText.js'
 import { focusOn, isNowhere } from '../utils/focus.js'
+import { platformName } from '../utils/platform.js'
 
 const props = defineProps({
     state: { type: String, required: true },
@@ -73,6 +78,16 @@ const props = defineProps({
     /** 'soon' | 'quiet' | null, see useHearing() */
     hearing: { type: String, default: null },
     isServerAway: { type: Boolean, default: false },
+    /** See useSignedOut(). The name is that of whoever records. */
+    isSignedOut: { type: Boolean, default: false },
+    isSomebodyElse: { type: Boolean, default: false },
+    userName: { type: String, default: '' },
+    /** Nothing can be sent at the moment, see useConnection() */
+    isOffline: { type: Boolean, default: false },
+    /** … because the server is away, and not the connection */
+    isGateway: { type: Boolean, default: false },
+    /** Whatever was said is kept in the browser until it is stored */
+    isKept: { type: Boolean, default: false },
     /** The computer is too slow for the recognition in the browser at the moment */
     isOverloaded: { type: Boolean, default: false },
     /** Nothing recognizes speech any more, and what there will be all the same: 'text' | 'sound' | null */
@@ -82,6 +97,8 @@ const props = defineProps({
     lacksCall: { type: Boolean, default: false },
     /** The microphone went away: null | { isForbidden: it was taken away in the browser, hearsCall: the video call is still recorded } */
     lostMicrophone: { type: Object, default: null },
+    /** Sharing has ended: null | { hearsMicrophone: the microphone is still recorded } */
+    lostShare: { type: Object, default: null },
     /** Nothing arrives at the moment, although the microphone is there */
     hasNoSound: { type: Boolean, default: false },
     /** A dictation, so more can be dictated after the end */
@@ -96,6 +113,9 @@ defineEmits(['ai-off', 'cancel', 'pause', 'resume', 'start-now', 'stop', 'use-ot
 const hearingText = computed(() => props.state === 'recording' && props.hearing
     ? { quiet: t('scribe', 'It is quiet right now'), soon: t('scribe', 'The text is coming …') }[props.hearing]
     : '')
+const whyOffline = () => props.isGateway
+    ? t('scribe', '{platform} cannot be reached at the moment.', { platform: platformName() }, undefined, { escape: false, sanitize: false })
+    : t('scribe', 'There is no connection at the moment.')
 /**
  * The first part is what stands out, and all that many people read. So it says what happens to their words, and the reason comes
  * behind it: with "The server does not answer" in front, somebody did not dare to finish. Only where they have to do something
@@ -103,7 +123,14 @@ const hearingText = computed(() => props.state === 'recording' && props.hearing
  */
 const warning = computed(() => {
     // Waiting for the last words can take half a minute then
+    if (props.state === 'finishing' && props.isSignedOut) return [t('scribe', 'Leave this page open until everything is stored.'), whySignedOut(props)]
+    if (props.state === 'finishing' && props.isOffline) return [t('scribe', 'Leave this page open until everything is stored.'), whyOffline()]
     if (props.state === 'finishing') return props.isServerAway ? [t('scribe', 'Scribe waits a little longer for the last words.'), t('scribe', 'The server does not answer at the moment.')] : null
+    if (props.lostShare && (!props.lostShare.hearsMicrophone || !props.lostMicrophone)) {
+        return props.lostShare.hearsMicrophone
+            ? [t('scribe', 'Only your microphone is still recorded.'), t('scribe', 'Sharing has ended.'), t('scribe', 'To hear the others again, finish and start a new recording.')]
+            : [t('scribe', 'Scribe hears nothing more.'), t('scribe', 'Sharing has ended.'), t('scribe', 'Finish the recording. To go on, start a new one and share again.')]
+    }
     if (props.lostMicrophone) {
         const { isForbidden, hearsCall } = props.lostMicrophone
         return [
@@ -119,6 +146,15 @@ const warning = computed(() => {
             text: [t('scribe', 'The recording goes on, the text comes after the end.'), t('scribe', 'Speech recognition has stopped.')],
             sound: [t('scribe', 'The recording goes on, but only with sound.'), t('scribe', 'Speech recognition has stopped.'), t('scribe', 'The text so far is kept.')],
         }[props.goesOnWith] ?? [t('scribe', 'Nothing is written down any more.'), t('scribe', 'Finish the recording, the text so far is kept.'), t('scribe', 'Speech recognition has stopped.')]
+    }
+    const goesOn = props.isKept ? t('scribe', 'The recording goes on, everything is kept on this device.') : t('scribe', 'The recording goes on, leave this page open.')
+    if (props.isSignedOut) return [goesOn, whySignedOut(props), t('scribe', 'Then everything is stored.')]
+    if (props.isOffline) {
+        return [
+            goesOn,
+            whyOffline(),
+            props.isGateway ? t('scribe', 'Everything is stored as soon as that works again.') : t('scribe', 'Everything is stored as soon as it is back.'),
+        ]
     }
     if (props.isServerAway) return [t('scribe', 'The recording goes on, the text may come later.'), t('scribe', 'The server does not answer at the moment.'), t('scribe', 'If it comes back, it catches up. If something else takes over, this part is missing in the live text.')]
     if (props.isTooQuiet) {
@@ -141,7 +177,7 @@ watch(isConfirming, (is) => {
     if (button && isNowhere(button)) focusOn(button)
 }, { flush: 'post' })
 /** Nothing is heard any more */
-const isDeaf = computed(() => props.lostMicrophone?.hearsCall === false)
+const isDeaf = computed(() => props.lostMicrophone?.hearsCall === false || props.lostShare?.hearsMicrophone === false)
 const isWaiting = computed(() => props.state === 'connecting' || props.state === 'finishing')
 
 const statusText = computed(() => {

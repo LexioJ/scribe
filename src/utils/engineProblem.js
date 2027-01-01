@@ -16,18 +16,20 @@ export class Cancelled extends Error {}
 /**
  * The one reason that helps people on, of all those that were found.
  *
- * @param {Object<string, string>} reasons by engine: 'no-recognizer' | 'no-language' | 'no-pack' | 'pack-late' | 'no-model' | 'no-server' | 'offline' | 'failed'
- * @param {{transcriptionMode: string, source: string}} options
+ * @param {Object<string, string>} reasons by engine: 'no-recognizer' | 'no-tracks' | 'no-language' | 'no-pack' | 'pack-late' | 'no-model' | 'no-server' | 'offline' | 'failed'
+ * @param {{transcriptionMode: string, isKept: boolean}} options isKept: the page was opened without a connection, see offlineStart.js
  */
-export function whyNoEngine({ webspeech, transformers, whisperlivekit }, { transcriptionMode = 'auto', source = 'microphone' } = {}) {
+export function whyNoEngine({ webspeech, transformers, whisperlivekit }, { transcriptionMode = 'auto', isKept = false } = {}) {
     if (transcriptionMode === 'server') return whisperlivekit === 'no-server' ? 'no-server' : 'server-away'
+    if (isKept) return 'not-yet'
     if (transformers === 'offline') return 'offline'
     if (webspeech === 'pack-late') return 'pack-late'
     // It works otherwise, so nobody has to load anything
     if (whisperlivekit === 'failed') return 'server-failed'
     // It is there, and something else is wrong
     if (transformers !== 'no-model') return 'engine'
-    if (source !== 'microphone') return 'no-model'
+    // It could write down the microphone, but not a tab
+    if (webspeech === 'no-tracks') return 'no-model'
     return !webspeech || webspeech === 'failed' ? 'engine' : webspeech
 }
 
@@ -55,12 +57,13 @@ export function packQuestion() {
 /** @returns {{name: string, description: string, needsWhisper: boolean}|undefined} what is wrong, and what helps */
 export function engineProblemText(problem) {
     const texts = {
-        'no-model': [t('scribe', 'The sound of a tab or the computer needs Whisper, which is not loaded yet'), whisperHelp()],
+        'no-model': [t('scribe', 'In this browser, the sound of a tab or the computer needs Whisper, which is not loaded yet'), whisperHelp()],
         'no-recognizer': [t('scribe', 'This browser cannot recognize speech yet'), `${whisperHelp()} ${chromeHelp()}`],
         'no-language': [t('scribe', 'This browser does not recognize the chosen language'), whisperHelp()],
         'no-pack': [t('scribe', 'The language pack of the browser could not be loaded'), `${packHelp()} ${whisperHelp()}`],
         'pack-late': [t('scribe', 'The language pack of the browser is not there yet'), t('scribe', 'The browser may still be loading it. Try again in a few minutes.')],
         offline: [t('scribe', 'There is no connection'), t('scribe', 'Check your connection and try again.')],
+        'not-yet': [t('scribe', 'In this browser, speech recognition does not work without a connection yet'), t('scribe', 'Record something once with a connection and open Scribe again. After that it works without one as well.')],
         'server-away': [t('scribe', 'The server for speech recognition does not answer'), t('scribe', 'Try again later, or allow recognition on this device in your settings of Scribe.')],
         'server-failed': [t('scribe', 'The server for speech recognition does not answer'), t('scribe', 'Please try again. If it keeps happening, ask your administration to check the Scribe settings.')],
         'no-server': [t('scribe', 'There is no server for speech recognition'), t('scribe', 'Allow recognition on this device in your settings of Scribe.')],

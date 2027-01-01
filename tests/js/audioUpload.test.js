@@ -41,6 +41,50 @@ describe('audio upload', () => {
         expect(axios.post).toHaveBeenLastCalledWith('/apps/scribe/api/recordings/3/finish', { ...details, chunks: 3, duration: expect.any(Number) })
     })
 
+    it('nothing leaves the page before it is known that it may', async () => {
+        let answer
+        const upload = startAudioUpload({}, () => {}, () => new Promise(resolve => { answer = resolve }))
+        recorder.say('one')
+        recorder.say('two')
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(axios.post).not.toHaveBeenCalled()
+        answer(true)
+        const done = upload.finish(details)
+        await vi.runAllTimersAsync()
+        expect([await done, sent()]).toEqual([true, [[0, 'one'], [1, 'two'], [2, 'rest']]])
+    })
+    it('and never if it may not', async () => {
+        const upload = startAudioUpload({}, () => {}, async () => false)
+        recorder.say('one')
+        await vi.advanceTimersByTimeAsync(10)
+        recorder.say('two')
+        const done = upload.finish(details)
+        await vi.runAllTimersAsync()
+        expect([await done, axios.post.mock.calls, axios.put.mock.calls, axios.delete.mock.calls]).toEqual([false, [], [], []])
+    })
+    it('as long as nobody knows, it asks again with the next piece', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const mayLeave = vi.fn(async () => true).mockRejectedValueOnce(new Error('away'))
+        const upload = startAudioUpload({}, () => {}, mayLeave)
+        recorder.say('one')
+        await vi.advanceTimersByTimeAsync(10)
+        expect(axios.post).not.toHaveBeenCalled()
+        recorder.say('two')
+        await vi.advanceTimersByTimeAsync(10)
+        expect([mayLeave.mock.calls.length, sent()]).toEqual([2, [[0, 'one'], [1, 'two']]])
+        upload.cancel()
+    })
+
+    it('the recorder fails when it is stopped: the recording ends all the same', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const upload = startAudioUpload({})
+        recorder.stop = () => { throw new Error('broken') }
+        expect(() => upload.stop()).not.toThrow()
+        const done = upload.finish(details)
+        await vi.runAllTimersAsync()
+        expect(await done).toBe(false)
+    })
+
     it('says how long the sound is, without pauses: the server drops text behind its end', async () => {
         const upload = startAudioUpload({})
         recorder.pause = () => { recorder.state = 'paused' }
@@ -158,5 +202,59 @@ describe('audio upload', () => {
         expect(await done).toBe(true)
         expect(sent()).toEqual([[0, 'one'], [1, 'rest']])
         expect(axios.delete).not.toHaveBeenCalled()
+    })
+})
+
+describe('the server has begun, but its answer about that got lost', () => {
+    const lost = () => Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' })
+    const gone = () => Object.assign(new Error('404'), { response: { status: 404 } })
+    beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}) })
+    async function finish(...answers) {
+        axios.post.mockImplementation(async (url) => {
+            if (url.endsWith('/recordings')) return { data: { id: 3 } }
+            const answer = answers.length > 1 ? answers.shift() : answers[0]
+            if (answer) throw answer()
+            return {}
+        })
+        const done = startAudioUpload({}).finish(details)
+        await vi.runAllTimersAsync()
+        return done
+    }
+
+    it('asked again it does not know this recording any more: then it works on it, and nothing is deleted', async () => {
+        expect(await finish(lost, gone)).toBe(true)
+        expect(axios.delete).not.toHaveBeenCalled()
+    })
+    it('no answer at all: the sound stays there, because the server may work on it', async () => {
+        expect(await finish(lost)).toBe(false)
+        expect(axios.delete).not.toHaveBeenCalled()
+    })
+    it('nor does its beginning take another place: every try has the same key, and every recording its own', async () => {
+        const keys = []
+        axios.post.mockImplementation(async (url, body) => { if (url.endsWith('/recordings')) keys.push(body.key); throw lost() })
+        for (let i = 0; i < 2; i++) {
+            const done = startAudioUpload({}).finish(details)
+            await vi.runAllTimersAsync()
+            await done
+        }
+        expect(keys.length).toBeGreaterThan(3)
+        expect(new Set(keys).size).toBe(2)
+        keys.forEach(key => expect(key).toMatch(/^[a-z0-9-]{16,64}$/))
+    })
+    it.each([524, 500])('an error that does not say whether it was done (%i)', async (status) => {
+        expect(await finish(() => Object.assign(new Error(status), { response: { status } }))).toBe(false)
+        expect(axios.delete).not.toHaveBeenCalled()
+    })
+    it('it takes longer than anybody waits: the sound it is joining right now is not deleted', async () => {
+        axios.post.mockImplementation(url => url.endsWith('/recordings') ? Promise.resolve({ data: { id: 3 } }) : new Promise(() => {}))
+        const upload = startAudioUpload({})
+        const done = upload.finish(details)
+        await vi.advanceTimersByTimeAsync(40_000)
+        expect([await done, upload.isUnclear()]).toEqual([false, true])
+        expect(axios.delete).not.toHaveBeenCalled()
+    })
+    it('it never knew it: that is a refusal, as before', async () => {
+        expect(await finish(gone)).toBe(false)
+        expect(axios.delete).toHaveBeenCalledOnce()
     })
 })

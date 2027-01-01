@@ -2,7 +2,7 @@ import { onScopeDispose, reactive } from 'vue'
 import { runTextTask } from './useAiTask.js'
 import { forgetNotes, loadNotes, saveNotes } from '../utils/keptNotes.js'
 import { error } from '../utils/logger.js'
-import { buildLastPrompt, buildPartPrompts } from '../utils/lookThrough.js'
+import { buildCheckPrompts, buildLastPrompt, buildPartPrompts } from '../utils/lookThrough.js'
 
 /** The server takes 20 tasks of a person in two minutes, see AiTaskController, and mostly works on one after the other */
 const AT_ONCE = 8
@@ -49,7 +49,7 @@ export function minutesLeft({ done, known, total, startedAt, answeredAt }, now =
  * @param {(fileId: number) => void} options.onEnd it is ready, or it has failed
  */
 export function useLookThrough({ onEnd, runTask = runTextTask }) {
-    /** By the ID of the file: { title, state, done, known, total, missing, startedAt, answeredAt, count, isOff } */
+    /** By the ID of the file: { title, state, done, known, total, missing, startedAt, answeredAt, count, hints, isOff } */
     const runs = reactive(new Map())
     /** … what nobody has to see: { controller, answers: { mark: answer }, last, renames, replaced }. replaced: see addFound() in useLiveNotes */
     const inside = new Map()
@@ -70,16 +70,16 @@ export function useLookThrough({ onEnd, runTask = runTextTask }) {
 
     function remember(fileId) {
         const { state, title, done, total, missing } = runs.get(fileId)
-        const { answers, last, renames, replaced } = inside.get(fileId)
-        saveNotes(keyOf(fileId), { state, title, done, total, missing, answers, last, renames, replaced })
+        const { answers, last, renames, replaced, entries, checked } = inside.get(fileId)
+        saveNotes(keyOf(fileId), { state, title, done, total, missing, answers, last, renames, replaced, entries, checked })
     }
 
     /** @returns {object|null} null: nobody has asked for it */
     function find(fileId) {
         if (runs.has(fileId)) return runs.get(fileId)
-        const { answers = {}, last = null, renames = [], replaced = [], userId, openedAt, ...run } = loadNotes(keyOf(fileId)) ?? {}
+        const { answers = {}, last = null, renames = [], replaced = [], entries = [], checked = [], userId, openedAt, ...run } = loadNotes(keyOf(fileId)) ?? {}
         if (!run.state) return null
-        inside.set(fileId, { answers, last, renames, replaced })
+        inside.set(fileId, { answers, last, renames, replaced, entries, checked })
         runs.set(fileId, { ...run, state: run.state === 'reading' ? 'interrupted' : run.state })
         return runs.get(fileId)
     }
@@ -90,19 +90,23 @@ export function useLookThrough({ onEnd, runTask = runTextTask }) {
      * @param {string} transcript.title
      * @param {Array} transcript.passages as cutPassages() gives them
      * @param {'German'|'English'|null} transcript.language of the conversation
+     * @param {Array} transcript.entries what people have written down
      */
-    async function start(fileId, { title, passages, language }) {
+    async function start(fileId, { title, passages, language, entries: now = [] }) {
         const before = find(fileId)
         if (before?.state === 'reading' || !passages.length) return
-        const prompts = buildPartPrompts(passages, language)
         // After a complete try everything is asked anew, otherwise only the rest
         const known = before?.state === 'done' && !before.missing ? NONE : inside.get(fileId)?.answers ?? NONE
+        // Then about the same entries as before: an entry somebody has added meanwhile must not make all answers worthless
+        const entries = known === NONE ? now : inside.get(fileId).entries
+        const parts = buildPartPrompts(passages, language)
+        const prompts = [...parts, ...buildCheckPrompts(passages, language, entries)]
         const marks = prompts.map(markOf)
         const controller = new AbortController()
-        const own = { controller, answers: Object.fromEntries(marks.filter(mark => mark in known).map(mark => [mark, known[mark]])), last: null, renames: [], replaced: before && known !== NONE ? inside.get(fileId).replaced : [] }
+        const own = { controller, entries, checked: marks.slice(parts.length), answers: Object.fromEntries(marks.filter(mark => mark in known).map(mark => [mark, known[mark]])), last: null, renames: [], replaced: before && known !== NONE ? inside.get(fileId).replaced : [] }
         inside.set(fileId, own)
         const done = () => marks.filter(mark => mark in own.answers).length
-        runs.set(fileId, { title, state: 'reading', done: done(), known: done(), total: prompts.length + (prompts.length > 1 ? 1 : 0), missing: 0, startedAt: Date.now(), answeredAt: Date.now(), count: null })
+        runs.set(fileId, { title, state: 'reading', done: done(), known: done(), total: prompts.length + (parts.length > 1 ? 1 : 0), missing: 0, startedAt: Date.now(), answeredAt: Date.now(), count: null })
         const run = runs.get(fileId)
         remember(fileId)
         const { signal } = controller
@@ -128,8 +132,8 @@ export function useLookThrough({ onEnd, runTask = runTextTask }) {
         // Whatever got no answer is asked once more: a long time gives many occasions for that
         for (let attempt = 0; attempt < 2 && !isOff && !signal.aborted; attempt++) await Promise.all(prompts.map((_, i) => i).filter(i => !(marks[i] in own.answers)).map(read))
         if (signal.aborted) return
-        const answers = marks.map(mark => own.answers[mark]).filter(answer => answer !== undefined)
-        run.missing = prompts.length - answers.length
+        const answers = marks.slice(0, parts.length).map(mark => own.answers[mark]).filter(answer => answer !== undefined)
+        run.missing = prompts.length - done()
         // What has just been found is shown all the same. Whoever presses again gets to know why there is no more.
         run.isOff = isOff
         if (!answers.length || (isOff && run.done === doneBefore)) {
@@ -162,17 +166,18 @@ export function useLookThrough({ onEnd, runTask = runTextTask }) {
         }
     }
 
-    /** @returns {{answers: string[], last: string|null, renames: Array, replaced: string[]}|null} what readFound() needs, null if nothing waits */
+    /** @returns {{answers: string[], checks: string[], entries: Array, last: string|null, renames: Array, replaced: string[]}|null} what readFound() and readFoundChanges() need, null if nothing waits */
     function take(fileId) {
         if (find(fileId)?.state !== 'ready') return null
-        const { answers, last, renames, replaced } = inside.get(fileId)
-        return { answers: Object.values(answers), last, renames: [...renames], replaced }
+        const { answers, last, renames, replaced, entries, checked } = inside.get(fileId)
+        const listed = isCheck => Object.entries(answers).filter(([mark]) => checked.includes(mark) === isCheck).map(([, answer]) => answer)
+        return { answers: listed(false), checks: listed(true), last, renames: [...renames], replaced, entries }
     }
 
-    /** Its suggestions are there. @param {{count: number, ids: string[]}} found how many of them are new, and the IDs of all */
-    function finish(fileId, { count, ids }) {
+    /** Its suggestions are there. @param {{count: number, ids: string[], hints: number}} found see addFound() in useLiveNotes */
+    function finish(fileId, { count, ids, hints = 0 }) {
         const run = runs.get(fileId)
-        Object.assign(run, { state: 'done', count })
+        Object.assign(run, { state: 'done', count, hints })
         // Only what is needed to ask for the rest
         Object.assign(inside.get(fileId), { last: null, renames: [], replaced: run.missing ? ids : [], ...(!run.missing && { answers: {} }) })
         remember(fileId)

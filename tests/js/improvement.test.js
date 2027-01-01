@@ -54,6 +54,15 @@ describe('improvement', () => {
         expect(state.value).toBe(null)
         expect(axios.delete).toHaveBeenCalledWith('/apps/scribe/api/recordings/3')
     })
+    it('knows if nobody could be heard, and forgets it with the next transcript', async () => {
+        axios.get.mockResolvedValueOnce({ data: { id: 3, status: 'failed', hasNoVoice: true } }).mockResolvedValue(answer('failed'))
+        const { fileId, state, hasNoVoice } = follow()
+        await vi.advanceTimersByTimeAsync(0)
+        expect([state.value, hasNoVoice.value]).toEqual(['failed', true])
+        fileId.value = 8
+        await vi.advanceTimersByTimeAsync(0)
+        expect([state.value, hasNoVoice.value]).toEqual(['failed', false])
+    })
     it('stops when another transcript is opened', async () => {
         axios.get.mockResolvedValueOnce(answer('waiting')).mockResolvedValue(answer(null))
         const { fileId, state } = follow()

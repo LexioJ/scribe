@@ -2,7 +2,7 @@
     <div class="person-field">
         <label :for="`${id}-input`" class="person-field__label">{{ label }}</label>
         <div class="person-field__row">
-            <PersonAvatar v-if="modelValue && text === modelValue" class="person-field__avatar" :name="modelValue" :user-id="userId" :size="24" />
+            <PersonAvatar v-if="modelValue && text === modelValue" class="person-field__avatar" :name="modelValue" :user-id="account ?? onlyAccount" :size="24" />
             <input
                 :id="`${id}-input`"
                 ref="input"
@@ -61,6 +61,7 @@ import DownIcon from 'vue-material-design-icons/ChevronDown.vue'
 import CloseIcon from 'vue-material-design-icons/Close.vue'
 import PersonAvatar from './PersonAvatar.vue'
 import { usePeopleSearch } from '../composables/usePeopleSearch.js'
+import { findAccount } from '../utils/accounts.js'
 import { findContacts } from '../utils/contacts.js'
 import { isComposing } from '../utils/keys.js'
 import { placeList } from '../utils/placeList.js'
@@ -76,12 +77,14 @@ import { personKey } from '../utils/transcriptDocument.js'
 const props = defineProps({
     label: { type: String, required: true },
     modelValue: { type: String, required: true },
+    /** The account of whoever stands there, null: only a name, or nobody knows which of two */
+    account: { type: String, default: null },
     /** Everybody in the call, see listPeople() in talkCall.js */
     people: { type: Array, default: () => [] },
     isReadonly: { type: Boolean, default: false },
 })
 /** typing: the name as it stands in the field, before anybody has taken it; null: nobody is typing */
-const emit = defineEmits(['update:modelValue', 'typing'])
+const emit = defineEmits(['update:modelValue', 'update:account', 'typing'])
 defineExpose({
     focus: options => input.value.focus(options),
     /** Somebody was typing here when the form had to be made anew */
@@ -108,11 +111,17 @@ const isTyped = ref(false)
 const activeId = ref(null)
 
 /** Each person once, whatever number of devices they use */
-const choices = computed(() => [...new Map(props.people.map(({ name, user }) => {
-    const person = { name, userId: user?.id ?? null }
-    return [personKey(person), { key: personKey(person), ...person }]
-})).values()])
-const userId = computed(() => choices.value.find(({ name }) => name === props.modelValue)?.userId ?? null)
+const choices = computed(() => {
+    const all = [...new Map(props.people.map(({ name, user }) => {
+        const person = { name, userId: user?.id ?? null }
+        return [personKey(person), { key: personKey(person), ...person }]
+    })).values()]
+    // Two people with the very same name: only this tells them apart
+    return all.map(person => all.some(other => other.name === person.name && other.key !== person.key)
+        ? { ...person, isNamesake: true, detail: person.userId ?? t('scribe', 'without an account') }
+        : person)
+})
+const onlyAccount = computed(() => findAccount(props.modelValue, props.people).userId)
 
 const { query, me, matches, present, found, contacts, find, searchFor } = usePeopleSearch({ people: () => choices.value, search: findContacts })
 // The keys of contacts without an account are only numbers, and the next answer gives them to somebody else
@@ -143,7 +152,8 @@ const idOf = (option) => `${id}-option-${options.value.indexOf(option)}`
 function findMeant(words) {
     const typed = words.trim().toLowerCase()
     if (!typed) return null
-    const people = options.value.filter(option => option !== asTyped.value)
+    // Which of two with the same name is meant, only people can say
+    const people = options.value.filter(option => option !== asTyped.value && !option.isNamesake)
     return people.find(({ name }) => name.toLowerCase() === typed) ?? people.find(({ name }) => ` ${name.toLowerCase()}`.includes(` ${typed}`))
 }
 
@@ -195,10 +205,12 @@ function follow() {
     activeId.value = (findMeant(text.value) ?? asTyped.value)?.id ?? null
 }
 
-function choose({ name }) {
+function choose({ name, userId = null }) {
     close()
     isTyped.value = isChosen.value = false
     text.value = name
+    // Whoever goes through the form and changes nothing keeps the account
+    if (name !== props.modelValue || userId !== null) emit('update:account', userId)
     if (name !== props.modelValue) emit('update:modelValue', name)
 }
 /** Whoever is highlighted. With a closed list it is what stands there. @param {number} at when the key was pressed */

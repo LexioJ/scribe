@@ -18,12 +18,14 @@ vi.mock('../../src/components/TranscriptList.vue', () => ({ default: { emits: ['
 vi.mock('../../src/components/StartView.vue', () => ({ default: { emits: ['start'], setup: (props, { emit }) => { fake.start = options => emit('start', options); return () => null } } }))
 vi.mock('../../src/components/MinutesDialog.vue', stub('MinutesDialog'))
 vi.mock('../../src/components/TranscriptOverview.vue', stub('TranscriptOverview'))
+vi.mock('../../src/components/ConsentModal.vue', stub('ConsentModal'))
 vi.mock('../../src/components/SectionPerson.vue', () => ({ default: { setup(props, { expose }) { expose({ isInUse: () => false, open() {}, openUnnamed() {} }); return () => null } } }))
+vi.mock('../../src/components/PersonCard.vue', () => ({ default: { setup(props, { expose }) { expose({ isInUse: () => false, open() {}, openUnnamed() {} }); return () => null } } }))
 vi.mock('../../src/components/CorrectionDialog.vue', stub('CorrectionDialog'))
 const fake = vi.hoisted(() => ({}))
 vi.mock('../../src/composables/useSession.js', () => ({ useSession: (options) => Object.assign(fake.session, { options }) }))
-vi.mock('../../src/composables/useTranscriptFiles.js', () => ({ useTranscriptFiles: () => ({ files: fake.files = ref([]), isLoading: { value: false }, load: async () => { fake.files.value = fake.stored ?? [] } }) }))
-vi.mock('../../src/composables/useImprovement.js', () => ({ useImprovement: (id, onReady, isWaiting) => { fake.onReady = onReady; fake.isWaiting = isWaiting; fake.improvementState = ref(null); return { state: fake.improvementState, isImport: ref(false), seconds: ref(null), dismiss() {} } } }))
+vi.mock('../../src/composables/useTranscriptFiles.js', () => ({ useTranscriptFiles: () => ({ lookForSounds: async () => ({ sounds: [], hasNone: true }), files: fake.files = ref([]), isLoading: { value: false }, load: async () => { fake.files.value = fake.stored ?? [] } }) }))
+vi.mock('../../src/composables/useImprovement.js', () => ({ useImprovement: (id, onReady, isWaiting) => { fake.onReady = onReady; fake.isWaiting = isWaiting; fake.improvementState = ref(null); return { state: fake.improvementState, isImport: ref(false), seconds: ref(null), hasNoVoice: ref(false), isOff: ref(false), isSentAnyway: ref(false), dismiss() {} } } }))
 
 import { showError, showInfo, showSuccess, showUndo } from '@nextcloud/dialogs'
 import App from '../../src/App.vue'
@@ -59,9 +61,9 @@ beforeEach(async () => {
     session = fake.session = {
         state: ref('recording'), problem: ref(null), purpose: ref('meeting'), title: ref('Sommerfest'), file: shallowRef({ fileId: 7, title: 'Sommerfest', path: '/x.md' }),
         audioFile: ref(null), audioFailed: ref(false), isBusy: ref(true), isTooQuiet: ref(false), hearing: ref(null), level: ref(0), isServerAway: ref(false), hasStopped: ref(false), goesOnWith: ref(null), lacksCall: ref(false), other: ref(null), isTextIncomplete: ref(false), isTextUnsaved: ref(false), hasOnlyText: ref(false), collectedText: ref(''), isTextAway: ref(false), isTitleComing: ref(false), isTextComing: ref(false), isWaitingForUser: ref(false), isDictation: ref(false),
-        step: ref('idle'), time: ref('00:10'), speakers: ref([{ id: 'A', name: 'Anna', color: 'red', assignedUser: null }]), selectedSpeakerId: ref('A'), detectsSpeakers: ref(false), hasLostVoices: ref(false), liveText: ref(''), liveSpeaker: ref(null), spokenSegments: ref([]), saidBy: ref({}),
+        step: ref('idle'), time: ref('00:10'), speakers: ref([{ id: 'A', name: 'Anna', color: 'red', assignedUser: null }]), selectedSpeakerId: ref('A'), detectsSpeakers: ref(false), hasLostVoices: ref(false), liveText: ref(''), calmText: ref(''), isNewSentence: ref(false), liveSpeaker: ref(null), spokenSegments: ref([]), saidBy: ref({}),
         soundsUnderWay: ref(0), notesOf: computed(() => fake.session.file.value.fileId), notes: live, hasNotes: ref(true), expectsNotes: ref(false), isReadonly: ref(false), listPeople: () => [{ key: 'name:Anna', name: 'Anna', user: null }], readRest: vi.fn(), look: { runs: new Map(), find: () => null, cancel: vi.fn() }, lookThrough: vi.fn(),
-        getText: () => editor.getText(), isEditorReady: ref(true), getSections: () => listSections(editor), getSectionElement: ({ start }) => root.querySelector(`[data-start="${start}"]`), getCurrentSection: () => -1, getCuts: () => [],
+        getText: () => editor.getText(), isEditorReady: ref(true), getSections: () => listSections(editor), getTitle: () => undefined, keepOutOfTitle: () => false, getSectionElement: ({ start }) => root.querySelector(`[data-start="${start}"]`), getCurrentSection: () => -1, getCuts: () => [],
         getSelectedWord: () => '', countWord: () => 0, namePerson() {}, renameSpeaker() {}, addSpeaker: () => ({}), selectSpeaker() {}, replaceText: vi.fn(async change => change()), pause() {}, resume() {}, stop: async () => {}, close: async () => {}, open: async () => {},
     }
     root = document.body.appendChild(document.createElement('div'))
@@ -198,6 +200,79 @@ it('"Skip to the text" shows the text first where the overview takes its place, 
     root.querySelector('.workspace__skip').click()
     await vi.waitFor(() => expect(session.focusText).toHaveBeenCalledWith({ fromBeginning: true }))
     expect(seen).toEqual([true])
+})
+
+describe('where sound may go, chosen elsewhere since the page was opened', () => {
+    const said = (improvesTranscripts, transcriptionMode) => { axios.get.mockResolvedValue({ data: { improvesTranscripts, transcriptionMode } }) }
+    const tick = () => new Promise(resolve => setTimeout(resolve))
+    const start = async () => { fake.start({ purpose: 'meeting', source: 'microphone', keep: 'text', language: 'de' }); await tick() }
+    async function open(config) {
+        app.unmount()
+        state.config = { language: 'de', ...config }
+        session.start = vi.fn(() => { session.promised = session.options.improves() })
+        session.isBusy.value = false
+        session.state.value = 'idle'
+        app = createApp(App)
+        app.mount(root)
+        await tick()
+    }
+    afterEach(() => { state.config = { language: 'de' }; axios.get.mockReset() })
+    it('only on this device: the start asks, and the sound stays', async () => {
+        await open({ improvesTranscripts: true, transcriptionMode: 'auto' })
+        said(true, 'offline')
+        await start()
+        expect(await session.options.mayImprove()).toBe(false)
+        expect(session.options.improves()).toBe(false)
+    })
+    it('it took minutes until the recording began: asked once more', async () => {
+        await open({ improvesTranscripts: true, transcriptionMode: 'auto' })
+        said(true, 'auto')
+        await start()
+        said(true, 'offline')
+        const now = Date.now()
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 5 * 60_000)
+        expect(await session.options.mayImprove()).toBe(false)
+        clock.mockRestore()
+    })
+    it('the service was switched off', async () => {
+        await open({ improvesTranscripts: true, transcriptionMode: 'auto' })
+        said(false, 'auto')
+        await start()
+        expect(await session.options.mayImprove()).toBe(false)
+    })
+    it('the other way round: what the page had said counts for this recording, the next one goes to the service', async () => {
+        await open({ improvesTranscripts: true, transcriptionMode: 'offline' })
+        said(true, 'auto')
+        await start()
+        expect(session.promised).toBe(false)
+        await start()
+        expect(session.promised).toBe(true)
+    })
+    it('whoever comes back from the settings reads the right thing before the start', async () => {
+        await open({ improvesTranscripts: true, transcriptionMode: 'auto' })
+        said(true, 'offline')
+        document.dispatchEvent(new Event('visibilitychange'))
+        await tick()
+        expect(session.options.improves()).toBe(false)
+    })
+    it('nothing is added to the question for consent while somebody reads it, but it may get less', async () => {
+        await open({ improvesTranscripts: true, transcriptionMode: 'offline', requireConsent: true })
+        said(true, 'auto')
+        await start()
+        expect([session.start.mock.calls.length, session.options.improves()]).toEqual([0, false])
+        await open({ improvesTranscripts: true, transcriptionMode: 'auto', requireConsent: true })
+        said(true, 'offline')
+        await start()
+        expect(session.options.improves()).toBe(false)
+    })
+    it('no answer: nobody knows, so the sound waits, and it is asked again', async () => {
+        await open({ improvesTranscripts: true, transcriptionMode: 'auto' })
+        axios.get.mockRejectedValue(new Error('away'))
+        await start()
+        await expect(session.options.mayImprove()).rejects.toThrow()
+        said(true, 'auto')
+        expect(await session.options.mayImprove()).toBe(true)
+    })
 })
 
 describe('own words that were entered elsewhere since the page was opened', () => {
@@ -384,6 +459,48 @@ it.each([['another transcript', () => fake.list('open', { fileId: 9, title: 'Neu
         await new Promise(resolve => setTimeout(resolve))
     }
     expect(session.open.mock.calls.map(([{ fileId }]) => fileId)).toEqual(opened)
+})
+
+describe('whoever chooses a transcript in the list', () => {
+    const places = () => ['.workspace', '.workspace__body', '.workspace__document'].map(selector => root.querySelector(selector).scrollTop)
+    /** What was said stands 700 px below the top of the document, behind title, day and overview */
+    const layOut = () => {
+        root.querySelector('.workspace__document').style.overflowY = 'auto'
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () { return { top: this.dataset?.start === '60' ? 700 - root.querySelector('.workspace__document').scrollTop : 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 } })
+    }
+    afterEach(() => vi.restoreAllMocks())
+    const open = async (title, meanwhile = async () => {}) => {
+        session.close = async () => true
+        session.isBusy.value = false
+        session.open = async (file) => { session.file.value = file; session.state.value = 'done'; await meanwhile() }
+        fake.list('open', { fileId: 8, title, path: '/y.md' })
+        await vi.waitFor(() => expect(root.querySelector('[role=status]').textContent).toContain(`“${title}” is open`))
+    }
+    it('stands at its very beginning, also with the overview beside it and after another one that was scrolled down', async () => {
+        await setRoom(1300)
+        layOut()
+        for (const selector of ['.workspace', '.workspace__body', '.workspace__document']) root.querySelector(selector).scrollTop = 900
+        await open('Budget')
+        expect(isSeen('.notes-panel')).toBe(true)
+        expect(places()).toEqual([0, 0, 0])
+    })
+    it('… but whoever scrolls while the rest still loads stays there', async () => {
+        await setRoom(1300)
+        layOut()
+        await open('Umzug', async () => {
+            await nextTick()
+            root.querySelector('.workspace__document').scrollTop = 250
+            await nextTick()
+        })
+        expect(places()).toEqual([0, 0, 250])
+    })
+    it('… and whoever has just finished a recording still begins with what was said', async () => {
+        await setRoom(1300)
+        layOut()
+        session.stop = async () => { session.isBusy.value = false; session.state.value = 'done' }
+        await click('Finish')
+        await vi.waitFor(() => expect(places()).toEqual([0, 0, 640]))
+    })
 })
 
 it('whoever goes to another transcript while typing finds it again', async () => {

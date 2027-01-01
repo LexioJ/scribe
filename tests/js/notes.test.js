@@ -1,5 +1,6 @@
+import { findMeant } from '../../src/utils/proposal.js'
 import { describe, it, expect } from 'vitest'
-import { cutPassages, findPassage, findSaid, findTimeOf, findTwin, isSameNote, pairUp, quoteFor, readSuggestions, similarity, updateSuggestions, windowFrom } from '../../src/utils/notes.js'
+import { cutPassages, findPassage, findOtherMeaning, findSaid, findTimeOf, findTwin, isSameNote, pairUp, quoteFor, readSuggestions, similarity, updateSuggestions, windowFrom } from '../../src/utils/notes.js'
 
 const passage = (name, start, text) => ({ name, start, end: start + 9, text })
 const PASSAGES = [
@@ -539,5 +540,109 @@ describe('where a note comes from', () => {
     it('without a time nobody knows', () => {
         expect(findPassage({ text: 'Fest im Stadtpark', at: null }, passages)).toBe(-1)
         expect(findPassage({ text: 'Fest', at: 3 }, [])).toBe(-1)
+    })
+})
+
+describe('whoever is asked by name has the task', () => {
+    const ALL = ['Ben Wolf', 'Anna Berger', 'Clara Huber']
+    const talk = (...lines) => lines.map(([name, text], i) => ({ ...passage(name, 10 + 8 * i, text), end: 15 + 8 * i }))
+    const personOf = (lines, person = '', people = ALL, task = 'Tische bestellen') => readSuggestions(`### 2 Tasks\n${person && `${person}: `}${task} [00:00:10]`, talk(...lines), people, MONDAY)[0].person
+    const ASKED = ['Ben Wolf', 'Anna, kannst du die Tische bestellen?']
+
+    it.each([
+        ['and promises it', [ASKED, ['Anna Berger', 'Ja, mache ich.']]],
+        ['and nobody objects', [ASKED, ['Clara Huber', 'Nächster Punkt.']]],
+        ['… also in a sentence beside it', [['Ben Wolf', 'Wir brauchen noch jemanden, der die Tische bestellt. Anna, könntest du?']]],
+        ['… and formally', [['Ben Wolf', 'Frau Berger, bestellen Sie bitte die Tische.']]],
+        ['… and says no at first', [ASKED, ['Anna Berger', 'Heute kann ich nicht, aber morgen mache ich das.']]],
+    ])('%s', (_, lines) => {
+        expect(personOf(lines)).toBe('Anna Berger')
+        expect(personOf(lines, 'Ben Wolf')).toBe('Anna Berger')
+        expect(personOf(lines, 'Anna Berger')).toBe('Anna Berger')
+    })
+
+    it.each([
+        ['somebody only talks about her', [['Ben Wolf', 'Anna bestellt sonst immer die Tische.']]],
+        ['somebody else shall ask her', [['Ben Wolf', 'Kannst du Anna fragen, ob sie die Tische bestellt?']]],
+        ['we', [['Ben Wolf', 'Wir müssen noch die Tische bestellen.']]],
+        ['she says no', [ASKED, ['Anna Berger', 'Nein, das schaffe ich leider nicht.']]],
+        ['… shortly', [ASKED, ['Anna Berger', 'Leider nein.'], ['Ben Wolf', 'Gut.']]],
+        ['two are asked', [['Ben Wolf', 'Anna, könntest du die Tische bestellen, oder du, Clara?']]],
+        ['she is only thanked beside it', [['Ben Wolf', 'Danke, Anna. Könnte jemand bitte die Tische bestellen?']]],
+    ])('nobody if %s', (_, lines) => expect(personOf(lines)).toBe(''))
+
+    it('nobody if she says no, whomever the AI has named', () => {
+        expect(personOf([ASKED, ['Anna Berger', 'Nein, das schaffe ich nicht.']], 'Anna Berger')).toBe('')
+    })
+
+    it.each([
+        ['Das mache ich, Anna hat schon so viel.', 'Clara Huber'], ['Ich kann die Tische bestellen.', 'Clara Huber'], ['Lass nur, ich übernehme das.', 'Clara Huber'], ["I'll do it, Anna is swamped.", 'Clara Huber'],
+        // In case of doubt nobody
+        ['Nein, Anna ist nächste Woche auf Urlaub.', ''], ['Anna ist heute gar nicht da.', ''], ['Wie viele brauchen wir denn?', ''], ['Ich schreibe das gleich auf.', ''], ['Sie hat schon genug zu tun.', ''],
+    ])('whoever takes it on, not whoever was asked: %s', (text, expected) => {
+        for (const ai of ['', 'Ben Wolf']) expect(personOf([ASKED, ['Clara Huber', text]], ai)).toBe(expected)
+    })
+
+    it('… also if she says no, or thanks for it', () => {
+        expect(personOf([ASKED, ['Clara Huber', 'Das mache ich.'], ['Anna Berger', 'Super.']], 'Anna Berger')).toBe('Clara Huber')
+        expect(personOf([ASKED, ['Anna Berger', 'Da bin ich auf Urlaub.'], ['Clara Huber', 'Dann mache ich es.']], 'Anna Berger')).toBe('Clara Huber')
+        expect(personOf([ASKED, ['Anna Berger', 'Nein, tut mir leid.'], ['Ben Wolf', 'Gut, dann mache ich es selbst.']])).toBe('Ben Wolf')
+        // Both want to: nobody knows
+        expect(personOf([ASKED, ['Clara Huber', 'Das mache ich.'], ['Anna Berger', 'Nein, nein, das mache ich.']])).toBe('')
+    })
+
+    it.each([
+        'Nein, tut mir leid.', 'Nein, da bin ich auf Urlaub.', 'Leider nein, da habe ich Dienst.', 'Lieber nicht.', 'Eher nicht.', 'Da kann ich nicht.', 'Das schaffe ich nicht.', 'Das schaffe ich leider nicht.', 'Da muss ich passen.', 'Puh, das geht sich nicht aus.', 'Tut mir leid, ich bin krank.', 'Nein, ich fahre da weg.',
+        "No, I'm on holiday.", "I'm afraid not.", "Sorry, I can't.", "I can't, sorry.", "I'd rather not.", 'Not me, please.',
+    ])('nobody after a no: %s', (text) => {
+        for (const ai of ['', 'Ben Wolf', 'Anna Berger']) expect(personOf([ASKED, ['Anna Berger', text]], ai)).toBe('')
+        const [asked, answer] = talk(ASKED, ['Anna Berger', text])
+        expect(findMeant('task', [asked, answer], ALL, MONDAY)?.person ?? '').toBe('')
+    })
+
+    it.each(['Ja, gern.', 'Nein, kein Problem, das mache ich.', 'Klar, bis Freitag.', 'Mach ich.', 'Heute nicht, aber morgen mache ich das.', "Sure, I'll do it.", 'Ja, das schaffe ich.'])('she has it after a yes: %s', (text) => {
+        for (const ai of ['', 'Ben Wolf', 'Anna Berger']) expect(personOf([ASKED, ['Anna Berger', text]], ai)).toBe('Anna Berger')
+        expect(findMeant('task', talk(ASKED, ['Anna Berger', text]), ALL, MONDAY)?.person).toBe('Anna Berger')
+    })
+
+    it('nobody if there are two Annas, but the one with this surname', () => {
+        const people = [...ALL, 'Anna Kern']
+        expect(personOf([ASKED], '', people)).toBe('')
+        expect(personOf([['Ben Wolf', 'Frau Kern, können Sie die Tische bestellen?']], '', people)).toBe('Anna Kern')
+    })
+
+    it('not whoever gets it, or is told about it', () => {
+        expect(personOf([['Clara Huber', 'Ich warte auf die Liste der Tische, die schaue ich dann durch.']], 'Ben Wolf', ALL, 'Liste der Tische an Clara schicken')).toBe('Ben Wolf')
+        expect(personOf([['Ben Wolf', 'Anna, kannst du die Tische sehen?']], '', ALL, 'Tische für Anna bestellen')).toBe('')
+        expect(personOf([['Ben Wolf', 'Anna, ich bestelle die Tische.']], 'Ben Wolf')).toBe('Ben Wolf')
+        expect(personOf([ASKED], 'Clara Huber')).toBe('Clara Huber')
+    })
+})
+
+describe('a task "bis nächsten Freitag"', () => {
+    const WEDNESDAY = new Date(2026, 11, 30)
+    const talk = (said) => [{ ...passage('Anna Berger', 10, said), end: 15 }]
+    const read = (said, task) => readSuggestions(`### 2 Tasks\nAnna Berger: ${task} [00:00:10]`, talk(said), [], WEDNESDAY)[0].text
+
+    it('comes with the date, and what else it may mean is known', () => {
+        const said = 'Das Protokoll schicke ich bis nächsten Freitag.'
+        expect(read(said, 'Protokoll bis nächsten Freitag schicken')).toBe('Protokoll schicken (by Fri, Jan 8, 2027)')
+        const both = { said: 'nächsten Freitag', due: '2027-01-08', other: '2027-01-01' }
+        expect(findOtherMeaning('2027-01-08', 10, talk(said), WEDNESDAY)).toEqual(both)
+        expect(findOtherMeaning('2027-01-01', 10, talk(said), WEDNESDAY)).toEqual(both)
+        expect(findOtherMeaning('2027-01-09', 10, talk(said), WEDNESDAY)).toBeNull()
+        expect(findOtherMeaning('2027-01-08', 100, talk(said), WEDNESDAY)).toBeNull()
+    })
+
+    it('… also if only the answer says so, after a long speech', () => {
+        const long = [
+            { ...passage('Ben Wolf', 10, 'Anna, kannst du das Protokoll schicken? Und dann noch zu den Bänken.'), end: 70 },
+            { ...passage('Anna Berger', 72, 'Ja, das mache ich bis nächsten Freitag.'), end: 76 },
+        ]
+        expect(readSuggestions('### 2 Tasks\nBen Wolf: Protokoll bis nächsten Freitag schicken [00:00:10]', long, [], WEDNESDAY)[0]).toMatchObject({ text: 'Protokoll schicken (by Fri, Jan 8, 2027)', person: 'Anna Berger' })
+    })
+
+    it('keeps its words if nobody has said it like this: then nobody could tell why', () => {
+        expect(read('Das Protokoll schicke ich in den nächsten Tagen.', 'Protokoll bis nächsten Freitag schicken')).toBe('Protokoll bis nächsten Freitag schicken')
     })
 })

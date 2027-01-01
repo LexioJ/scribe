@@ -91,7 +91,7 @@ export function createFakeTextApp(version, files, { requestMs = 100 } = {}) {
         const lookAgain = () => { if (!isOld) mark((pushesFirst && pending > 0) || savedVersion < changed) }
         function autosave() {
             clearTimeout(autosaveTimer)
-            autosaveTimer = setTimeout(() => save(), isOld ? 30_000 : Math.max(AUTOSAVE_AFTER_MS, lastAttempt + AUTOSAVE_EVERY_MS - Date.now()))
+            autosaveTimer = setTimeout(() => save().catch(() => {}), isOld ? 30_000 : Math.max(AUTOSAVE_AFTER_MS, lastAttempt + AUTOSAVE_EVERY_MS - Date.now()))
         }
         let isInitial = false
         async function push() {

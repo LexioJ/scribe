@@ -6,7 +6,7 @@ vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showInfo: vi.fn() }))
 vi.mock('@nextcloud/axios', () => ({ default: {} }))
 vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: path => path, generateOcsUrl: path => path }))
 vi.mock('../../src/composables/useAudioUpload.js', () => ({
-    startAudioUpload: () => ({ stop() {}, finish: async () => true, cancel() {}, hasEndedEarly: () => false, pause() {}, resume() {} }),
+    startAudioUpload: () => ({ stop() {}, finish: async () => true, cancel() {}, hasEndedEarly: () => false, duration: () => 60, pause() {}, resume() {} }),
 }))
 const fake = vi.hoisted(() => ({}))
 vi.mock('../../src/composables/useTranscriptionEngine.js', async original => ({ ...await original(), useTranscriptionEngine: () => fake.engine }))
@@ -26,7 +26,8 @@ let app, session, text, contents, segments, handlers
 
 function mount() {
     const files = {
-        create: async (title, content = '') => {
+        create: async (titles, content = '') => {
+            const [title] = [titles].flat() // the first one that is free, as in useTranscriptFiles()
             const fileId = 7 + contents.size
             contents.set(fileId, content)
             return answer({ fileId, title, path: `Scribe/${title}.md` })

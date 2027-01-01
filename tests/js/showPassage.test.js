@@ -48,6 +48,18 @@ describe('what is marked', () => {
         expect(findRange('  ', paragraphs)).toBeNull()
     })
 
+    it('with a sound, the sentence is not yellow: it stands in the block in a stronger blue, or not at all', () => {
+        const section = { start: 60, end: 70, text: 'Guten Morgen. Wir beschließen, das Fest findet im Stadtpark statt. Und zwar im Juli.' }
+        const names = () => ['scribe-marker', 'scribe-said'].map(name => [...highlights.get(name)?.ranges ?? []].map(String).join().replace(/\s/g, ''))
+        const say = look => highlightPassage(heading('a'), { text: 'Das Fest ist im Stadtpark', at: 60 }, section, { look })
+        const quote = say('said')
+        expect(names()).toEqual(['', quote.replace(/\s/g, '')])
+        expect(say('none')).toBe(quote)
+        expect(names()).toEqual(['', ''])
+        say('said')
+        window.dispatchEvent(new MouseEvent('click', { detail: 1 }))
+        expect(names()).toEqual(['', ''])
+    })
     it('for an entry it is what was said about it, otherwise the whole section', () => {
         const section = { start: 60, end: 70, text: 'Guten Morgen. Wir beschließen, das Fest findet im Stadtpark statt. Und zwar im Juli.' }
         const quote = highlightPassage(heading('a'), { text: 'Das Fest ist im Stadtpark', at: 60 }, section)

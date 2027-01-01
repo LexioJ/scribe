@@ -178,6 +178,18 @@ class ModelController extends Controller {
 		}
 	}
 
+	/** Admin only, CSRF-protected (Nextcloud defaults) */
+	public function remove(): DataResponse {
+		try {
+			$this->modelService->removeModel((string)$this->request->getParam('id'));
+			return new DataResponse(['status' => 'success']);
+		} catch (\InvalidArgumentException $e) {
+			return new DataResponse(['status' => 'error', 'message' => $e->getMessage()], 400);
+		} catch (ModelProblem $e) {
+			return new DataResponse(['status' => 'error', 'reason' => $e->reason], 409);
+		}
+	}
+
 	/**
 	 * Serve a model file for worker requests (query parameter version)
 	 *

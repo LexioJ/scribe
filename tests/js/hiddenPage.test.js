@@ -163,7 +163,7 @@ describe('timers that tick only once a minute', () => {
         await pass(553)
         expect(capture.elapsedSeconds.value).toBe(600)
         expect(capture.formattedTime.value).toBe('10:00')
-    })
+    }, 30_000) // ten minutes, on a busy computer
 
     it('a pause does not count, however long it is', async () => {
         await begin()

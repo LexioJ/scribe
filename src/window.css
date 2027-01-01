@@ -1,0 +1,18 @@
+/*
+ * Scribe in a window of its own, and only there: PageController adds this for the address in our manifest (?window=own). In a tab
+ * with that address the bar of Nextcloud stays, because of the media query. It also stays if somebody has installed all of Nextcloud
+ * and opens Scribe in that window. In the head of the page, so that the bar does not flash up first.
+ */
+/* "fullscreen": the same window with F11 */
+@media (display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen) {
+    #header {
+        display: none !important;
+    }
+    :root,
+    body {
+        --header-height: 0px !important;
+        --body-container-margin: 0px !important;
+        --body-container-radius: 0px !important;
+        --body-height: 100% !important;
+    }
+}

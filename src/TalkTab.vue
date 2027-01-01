@@ -29,7 +29,7 @@
         :share="share"
         @more="loadMore">
         <template #default="{ transcript }">
-            <KeptNotes v-if="kept.has(transcript.id)" :token="token" :transcript="transcript" :kept="kept.get(transcript.id)" @busy="waitFor" />
+            <KeptNotes v-if="kept.has(transcript.id)" :token="token" :transcript="transcript" :kept="kept.get(transcript.id)" :has-ai="hasAi" @busy="waitFor" />
         </template>
     </CallTranscripts>
 </template>
@@ -41,9 +41,11 @@ import { NcNoteCard } from '@nextcloud/vue'
 import CallTranscript from './components/CallTranscript.vue'
 import CallTranscripts from './components/CallTranscripts.vue'
 import MinutesButton from './components/MinutesButton.vue'
+import { useCallInfo } from './composables/useCallInfo.js'
 import { useCallTranscripts } from './composables/useCallTranscripts.js'
 import { keepPlace } from './talk/keepPlace.js'
 import { findKeptNotes } from './talk/keptNotes.js'
+import { offerChanges } from './utils/changesElsewhere.js'
 import { announcement } from './utils/announce.js'
 import { loadWithOwnMessage } from './utils/updates.js'
 
@@ -134,10 +136,11 @@ function describe({ file: { fileId: id, title, path }, startedAt, seconds, isOwn
 
 /** The overview of one's own transcripts, as far as this browser tab still knows it. Once shown it stays: somebody may want to undo what has emptied it. */
 const shown = new Set()
-const kept = computed(() => new Map(listed.value
-    .filter(({ by }) => by === null)
-    .map(({ id }) => [id, findKeptNotes(id, shown.has(id))])
-    .filter(([, notes]) => notes)))
+const own = computed(() => listed.value.filter(({ by }) => by === null).map(({ id }) => [id, findKeptNotes(id, true)]).filter(([, notes]) => notes))
+/** With an AI also if nothing was written down: it can look through the transcript afterwards */
+const { hasAi, ask } = useCallInfo(props.token)
+watch(() => own.value.length > 0, (is) => { if (is) ask() }, { immediate: true })
+const kept = computed(() => new Map(own.value.filter(([id, { notes, suggestions, hasRest }]) => hasAi.value || shown.has(id) || notes.length || suggestions.length || hasRest)))
 watch(kept, () => [...kept.value.keys()].forEach(id => shown.add(id)), { immediate: true })
 
 const LOOK_EVERY_S = 300
@@ -162,6 +165,8 @@ onMounted(() => {
     timer = setInterval(look, 1000)
     document.addEventListener('visibilitychange', comeBack)
 })
+// The minutes of a call open in a new tab, and need to know what was settled later
+onBeforeUnmount(offerChanges())
 onBeforeUnmount(() => {
     letGo()
     clearInterval(timer)

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createApp } from 'vue'
 
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn() }))
@@ -31,8 +31,18 @@ beforeEach(async () => {
     await editor.initEditor({ fileId: 1, container: document.createElement('div'), title: 'Budgetrunde' })
 })
 afterEach(() => app.unmount())
-// The editor gives up the focus a moment after it has opened. Without this the page of the test is gone by then.
-afterAll(() => new Promise(resolve => setTimeout(resolve, 60)))
+
+describe('the editor gives up the focus a moment after it has opened, so that single keys work', () => {
+    it.each([['and only then', false], ['not after it was closed: whoever types somewhere else by then goes on', true]])('%s', async (_, isClosed) => {
+        const giveUp = vi.spyOn(document.body, 'focus')
+        await editor.initEditor({ fileId: 2, container: document.createElement('div'), title: 'Budgetrunde' })
+        if (isClosed) editor.destroyEditor()
+        giveUp.mockClear()
+        await new Promise(resolve => setTimeout(resolve, 80))
+        expect(giveUp).toHaveBeenCalledTimes(isClosed ? 0 : 1)
+        giveUp.mockRestore()
+    })
+})
 
 const say = (person, text, startTime, endTime) => editor.insertFinalizedSegment({ speaker: person.id, text, startTime, endTime }, person)
 /** Text of the sections without title, date and headings */
@@ -105,6 +115,8 @@ it('shows a new name above everything the person has said so far', () => {
 it('a new title takes the place of the old one, but never that of a heading in the text: a tidied dictation has no title', () => {
     editor.setTitle('Budget 2027')
     expect(tiptap.getText()).toContain('Budget 2027')
+    // ⌘Z in the text does not take it back: the field and the file would keep it, and the old one is out of sight
+    expect(tiptap.transactions.at(-1).meta.addToHistory).toBe(false)
     tiptap.commands.setContent('<h2>Offene Punkte</h2><p>Die Fliesen sind verlegt.</p>')
     editor.setTitle('Brief an Frau Huber')
     expect(tiptap.getText().split('\n\n').slice(0, 2)).toEqual(['Offene Punkte', 'Die Fliesen sind verlegt.'])
@@ -174,4 +186,39 @@ describe('the way into the text', () => {
         expect(tiptap.state.selection.head).toBe(5)
         expect(tiptap.commands.scrollIntoView).not.toHaveBeenCalled()
     })
+})
+
+describe('the document is given up in the middle, because the session has ended', () => {
+    it('what people have corrected stays, and what comes later stands below it, once', () => {
+        say(anna, 'Wir brauchen einen Saal.', 0, 4)
+        say(ben, 'Der kostet 450 Euro.', 4, 8)
+        editor.correctWord('Saal', 'Raum')
+        editor.letGo()
+        say(anna, 'Danke.', 20, 22)
+        const text = editor.getMarkdown()
+        expect(text.match(/Raum|Saal|450|Danke/g)).toEqual(['Raum', '450', 'Danke'])
+        expect(text.match(/\(00:/g)).toHaveLength(3)
+        expect(text.startsWith('# Budgetrunde\n\n*Scribe - ')).toBe(true)
+        // For the more accurate text: somebody has changed something
+        expect([editor.isEdited(), editor.isUntouched(), editor.hasFailed.value]).toEqual([true, false, true])
+        expect(editor.collectedText.value).toMatch(/Raum[^*]*450[^*]*Danke/s)
+    })
+    it('nothing corrected is no edit', () => {
+        say(anna, 'Wir brauchen einen Saal.', 0, 4)
+        editor.letGo()
+        expect(editor.isEdited()).toBe(false)
+    })
+})
+
+it('a topic stays when the document is given up, and a new one can begin', () => {
+    say(anna, 'Fangen wir an.', 0, 4)
+    editor.divideAt(5)
+    editor.insertTopic(5, 'Budget')
+    say(ben, 'Es sind 450 Euro.', 6, 9)
+    editor.letGo()
+    expect(editor.getLatestTopic()).toBe('Budget')
+    editor.insertTopic(20, 'Sommerfest')
+    say(anna, 'Im Juli.', 21, 24)
+    expect(editor.getMarkdown().match(/#### .*|450|Juli/g)).toEqual(['#### Budget', '450', '#### Sommerfest', 'Juli'])
+    expect(editor.getLatestTopic()).toBe('Sommerfest')
 })

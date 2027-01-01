@@ -19,13 +19,19 @@
 - **Meeting**: Several people speak, and the transcript shows who said what
 - **Dictation**: Only you speak, and the text writes itself. Continue a finished one whenever you like, or let the AI tidy it up
 - **Read along**: Large text for lectures and for people who are hard of hearing. Nothing is saved until you choose "Keep text"
-- Record the microphone, a browser tab or a video call
+- Record the microphone, a browser tab or a video call. In Chrome, the text of a tab appears while people speak
+- **Already have a transcript?** Open subtitles (SRT, VTT) from Buzz, Teams or Zoom and go on with them in Scribe
 - **Already have a recording?** Turn audio and video files into transcripts, with a speech service
+- **Like a program of its own**: installed from Chrome or Edge, with its own window and icon
+- **Nothing gets lost** without a connection: recordings are kept on your device, encrypted, until they are stored. Scribe even opens without one
 
 #### 📝 Transcripts You Can Work With
 - **Live text** in Nextcloud Text, editable while you record
 - **People from your contacts**, "That's me" with one click, and a timeline of who spoke when
-- **Own words**: Correct a name once, and Scribe spells it right from then on
+- **Listen** to the recording you have kept while the text follows, also with two keys while you write
+- **Topics** with one key during the meeting, also in calls in Talk, and a click leads back to them
+- **Search** for a word: who said it, and when
+- **Own words**: Correct a name once, let Scribe remember it, and it is spelled right from then on
 - **Share** them with colleagues without leaving Scribe
 
 #### ✅ Decisions, Tasks, Questions and Notes
@@ -37,7 +43,7 @@
 #### 📞 Calls in Nextcloud Talk
 - **A tab next to the chat** writes along, with the right name above every sentence
 - **Decisions, tasks, open questions and notes**: Collect them together and post them in the chat
-- **The agenda of the call** stands at the top of the transcript, if the Agenda Bot is switched on in the conversation
+- **The agenda of the call** stands at the top of the transcript, if the Agenda Bot is switched on in the conversation. Every item becomes a topic, and moderators go on to the next one with one click
 - **All transcripts and minutes** of a conversation in one place
 
 #### 📄 Minutes from Your Word Template
@@ -56,11 +62,12 @@
 
 ### 🛠️ Requirements
 - **Nextcloud** 34 or 35 with the **Text** app, and HTTPS
-- **Chrome** on a computer for text while you speak. **Firefox** can do that from version 160 on, after a download of about 785 MB it asks for (English 140 MB). Until then, and in the long-term version (ESR), it works with Whisper, a few seconds later. It cannot record the sound of a tab. **Brave** writes text while you speak for English, after a download of up to 700 MB it asks for, and works with Whisper in other languages. Safari is not supported
+- **Chrome** on a computer for text while you speak, also from a tab or a video call. **Firefox** can do that from version 160 on, after a download of about 785 MB it asks for (English 140 MB). Until then, and in the long-term version (ESR), it works with Whisper, a few seconds later. It cannot record the sound of a tab. **Brave** writes text while you speak for English, after a download of up to 700 MB it asks for, and works with Whisper in other languages. Safari is not supported
+- **A strong computer** can recognize German and English in Chrome, Edge or Brave with fewer mistakes, if you choose that and your administrator has loaded it (376 MB)
 - **Calls in Talk** need Nextcloud 35 with Talk 25
 - **Optional**: an AI for minutes and dictations (a provider for Nextcloud or an own server), a speech server for recognizing speakers
 
-After installing, recordings with the microphone work right away in Chrome on a computer. For the sound of a tab, for Brave and other browsers except Safari, and so that nobody in Firefox has to wait for its download, open **Administration settings → Scribe** and load the Whisper model (80 MB).
+After installing, recordings work right away in Chrome on a computer, also of a tab or a video call. For Brave and other browsers except Safari, and so that nobody in Firefox has to wait for its download, open **Administration settings → Scribe** and load the Whisper model (80 MB).
 
 *Scribe was developed and tested with the help of AI, but not by AI alone.*]]></description>
     <description lang="de"><![CDATA[### 🎙️ Sprechen, mitlesen, das Protokoll teilen
@@ -73,13 +80,19 @@ After installing, recordings with the microphone work right away in Chrome on a 
 - **Besprechung**: Mehrere sprechen, und die Mitschrift zeigt, wer was gesagt hat
 - **Diktat**: Nur du sprichst, und der Text schreibt sich von selbst. Setze ein fertiges fort, wann du willst, oder lass es von der KI aufbereiten
 - **Mitlesen**: Große Schrift für Vorträge und für alle, die schlecht hören. Gespeichert wird nur Text, den du behältst
-- Über das Mikrofon, aus einem Browser-Tab oder einem Videoanruf
+- Über das Mikrofon, aus einem Browser-Tab oder einem Videoanruf. In Chrome erscheint der Text eines Tabs, während gesprochen wird
+- **Schon eine Mitschrift?** Öffne Untertitel (SRT, VTT) aus Buzz, Teams oder Zoom und arbeite in Scribe damit weiter
 - **Schon eine Aufnahme?** Mit einem Sprachdienst wird aus Audio- und Videodateien eine Mitschrift
+- **Wie ein eigenes Programm**: aus Chrome oder Edge installiert, mit eigenem Fenster und Symbol
+- **Nichts geht verloren**, auch ohne Verbindung: Aufnahmen bleiben verschlüsselt auf deinem Gerät, bis sie gespeichert sind. Scribe öffnet sich sogar ohne Verbindung
 
 #### 📝 Mitschriften, mit denen man arbeiten kann
 - **Live-Text** in Nextcloud Text, schon während der Aufnahme änderbar
 - **Personen aus deinen Kontakten**, „Das bin ich“ mit einem Klick, und eine Zeitleiste, wer wann gesprochen hat
-- **Eigene Wörter**: Einmal einen Namen korrigieren, und Scribe schreibt ihn ab dann richtig
+- **Anhören**, was du aufgenommen hast, und der Text läuft mit, auch mit zwei Tasten beim Schreiben
+- **Themen** mit einer Taste während der Besprechung, auch in Anrufen in Talk, und ein Klick führt wieder hin
+- **Suchen**, wer ein Wort gesagt hat, und wann
+- **Eigene Wörter**: Einmal einen Namen korrigieren und merken lassen, und Scribe schreibt ihn ab dann richtig
 - **Teilen** mit Kolleginnen und Kollegen, ohne Scribe zu verlassen
 
 #### ✅ Beschlüsse, Aufgaben, Fragen und Notizen
@@ -91,7 +104,7 @@ After installing, recordings with the microphone work right away in Chrome on a 
 #### 📞 Anrufe in Nextcloud Talk
 - **Ein Tab neben dem Chat** schreibt mit, mit dem Namen über jedem Satz
 - **Beschlüsse, Aufgaben, offene Fragen und Notizen**: gemeinsam sammeln und in den Chat stellen
-- **Die Tagesordnung des Anrufs** steht oben in der Mitschrift, wenn der Agenda Bot in der Unterhaltung eingeschaltet ist
+- **Die Tagesordnung des Anrufs** steht oben in der Mitschrift, wenn der Agenda Bot in der Unterhaltung eingeschaltet ist. Jeder Punkt wird ein Thema, und wer moderiert, geht mit einem Klick zum nächsten
 - **Alle Mitschriften und Protokolle** einer Unterhaltung an einem Ort
 
 #### 📄 Protokolle aus eurer Word-Vorlage
@@ -110,15 +123,16 @@ After installing, recordings with the microphone work right away in Chrome on a 
 
 ### 🛠️ Voraussetzungen
 - **Nextcloud** 34 oder 35 mit der App **Text**, und HTTPS
-- **Chrome** auf einem Computer für Text, während du sprichst. **Firefox** kann das ab Version 160, nach einem Download von etwa 785 MB, vor dem es fragt (Englisch 140 MB). Bis dahin, und in der Langzeitversion (ESR), arbeitet es mit Whisper, ein paar Sekunden später. Den Ton eines Tabs kann es nicht aufnehmen. Auch in **Brave** erscheint der Text während des Sprechens, aber nur für Englisch und nach einem Download von bis zu 700 MB, vor dem es fragt. Andere Sprachen erkennt es mit Whisper. Safari wird nicht unterstützt
+- **Chrome** auf einem Computer für Text, während du sprichst, auch aus einem Tab oder Videoanruf. **Firefox** kann das ab Version 160, nach einem Download von etwa 785 MB, vor dem es fragt (Englisch 140 MB). Bis dahin, und in der Langzeitversion (ESR), arbeitet es mit Whisper, ein paar Sekunden später. Den Ton eines Tabs kann es nicht aufnehmen. Auch in **Brave** erscheint der Text während des Sprechens, aber nur für Englisch und nach einem Download von bis zu 700 MB, vor dem es fragt. Andere Sprachen erkennt es mit Whisper. Safari wird nicht unterstützt
+- **Ein starker Computer** erkennt Deutsch und Englisch in Chrome, Edge oder Brave mit weniger Fehlern, wenn du das wählst und deine Administration es geladen hat (376 MB)
 - **Anrufe in Talk** brauchen Nextcloud 35 mit Talk 25
 - **Auf Wunsch**: eine KI für Protokolle und Diktate (ein Anbieter für Nextcloud oder ein eigener Server), ein Sprachserver, der Stimmen unterscheidet
 
-Nach dem Installieren gehen Aufnahmen mit dem Mikrofon in Chrome auf einem Computer sofort. Für den Ton eines Tabs, für Brave und andere Browser außer Safari und damit in Firefox niemand auf den Download warten muss, unter **Verwaltungseinstellungen → Scribe** das Whisper-Modell laden (80 MB).
+Nach dem Installieren gehen Aufnahmen in Chrome auf einem Computer sofort, auch die eines Tabs oder Videoanrufs. Für Brave und andere Browser außer Safari und damit in Firefox niemand auf den Download warten muss, unter **Verwaltungseinstellungen → Scribe** das Whisper-Modell laden (80 MB).
 
 *Scribe wurde mit Hilfe von KI entwickelt und getestet, aber nicht von KI allein.*]]></description>
 
-    <version>1.4.4</version>
+    <version>1.5.0</version>
     <licence>agpl</licence>
 
     <author>Scribe Team</author>
@@ -137,16 +151,16 @@ Nach dem Installieren gehen Aufnahmen mit dem Mikrofon in Chrome auf einem Compu
     <bugs>https://github.com/LexioJ/scribe/issues</bugs>
     <repository>https://github.com/LexioJ/scribe.git</repository>
 
-    <screenshot small-thumbnail="https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/overview.png">https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/scribe-in-action.gif</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/look-through.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/recording.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/minutes.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/tidy.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/talk.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/names.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/start.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/captions.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.4.4/docs/images/admin-ai.png</screenshot>
+    <screenshot small-thumbnail="https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/overview.png">https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/scribe-in-action.gif</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/listen.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/look-through.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/recording.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/minutes.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/tidy.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/talk.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/names.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/captions.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/LexioJ/scribe/v1.5.0/docs/images/admin-ai.png</screenshot>
 
     <dependencies>
         <php min-version="8.1"/>

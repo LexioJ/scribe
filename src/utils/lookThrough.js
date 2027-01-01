@@ -4,8 +4,9 @@
  * Measured on 2026-12-30 with seven models. The transcript is read in parts, and one more request merges
  * what was found. Without that, an hour gives 78 to 167 suggestions, and of what was changed later both versions.
  */
+import { listChangeable, partSince, readChanged, renameChange } from './changedLater.js'
 import { nameDays } from './days.js'
-import { buildMergePrompt, buildPrompt, noteSections, parseAnswer } from './minutes.js'
+import { buildChangedPrompt, buildMergePrompt, buildPrompt, noteSections, parseAnswer } from './minutes.js'
 import { kindTitle } from './noteKinds.js'
 import { nameInLine, readSuggestions, updateSuggestions } from './notes.js'
 import { timeRange } from './transcriptDocument.js'
@@ -76,6 +77,33 @@ export function buildPartPrompts(passages, language) {
 }
 /** @param {string[]} answers for the parts */
 export const buildLastPrompt = (answers, language) => buildMergePrompt(sectionsFor(language, true), answers, {}, language)
+
+/**
+ * Whether what people have written down still holds, see changedLater.js. Requests of their own: those for the parts stay as they were measured.
+ *
+ * @param {Array} entries
+ * @returns {string[]} none without entries
+ */
+export function buildCheckPrompts(passages, language, entries) {
+    const all = listChangeable(entries, passages)
+    const prompts = []
+    // Nothing changes before it is settled
+    for (let part, until = (all[0]?.at ?? Infinity) - 1; (part = partSince(passages, until)); until = part.until) prompts.push(buildChangedPrompt(part.text, language, all))
+    return prompts
+}
+/**
+ * @param {object} read
+ * @param {string[]} read.checks answers to these
+ * @param {Array} read.entries as they were when the AI was asked
+ * @param {Array} read.renames see readFound()
+ * @returns {Array} see readChanged(). Of several about the same entry the last word counts.
+ */
+export function readFoundChanges({ checks = [], entries = [], renames = [] }, passages, names) {
+    const all = listChangeable(entries, passages)
+    const found = checks.flatMap(answer => readChanged(answer, passages, all, { people: names }))
+    const last = found.filter(({ note, at }, i) => !found.some((other, j) => other.note === note && (other.at > at || (other.at === at && j > i))))
+    return renames.reduce((changes, { from, to }) => changes.map(change => renameChange(change, from, to)), last)
+}
 
 /** A voice has got its name since the AI was asked */
 const rename = (answer, renames) => renames.reduce((text, { from, to }) => text.split('\n').map(line => line.replace(/^\s*[-*•]\s+/, '').replace(nameInLine(from), () => to)).join('\n'), answer)

@@ -50,7 +50,9 @@ async function show(more = {}) {
                 onPost: (...args) => events.push(args),
                 onEdit: () => events.push('edit'),
                 others: others ?? null,
+                waiting: known.waiting ?? null,
                 onWriting: (about) => { writing = about },
+                ...(known.later && { later: known.later }),
             })
         },
     })
@@ -688,4 +690,83 @@ it('leads to what the AI has suggested, which may be far below', async () => {
     expect(flat(link)).toBe('Suggestions of the AI (5)')
     link.click()
     expect(events).toEqual(['review'])
+})
+
+describe('an entry that may no longer hold', () => {
+    let later
+    const showLater = async (now) => {
+        const change = { note: START, now, at: 90, quote: now === null ? { name: 'Jonas', at: 90, text: 'Dann lassen wir das.' } : { name: 'Jonas', at: 90, text: '', around: [{ name: 'Jonas', text: 'Im April bin ich auf Urlaub.', isIt: true }] } }
+        later = { of: note => note === START ? change : null, leave: vi.fn(async () => {}), correct: vi.fn(async (note, typed) => { known.notes = [typed, OFFERS, BUDGET]; return true }) }
+        app.unmount()
+        root.remove()
+        await show({ later })
+    }
+    it('opens its form with the new version, what stands there until now and what was said', async () => {
+        await showLater('Start im April')
+        expect(lines()[2]).toContain('they may have said: Start im April')
+        expect(root.textContent).not.toContain('auf Urlaub')
+        await press('Change …')
+        const field = root.querySelector('form textarea')
+        expect(field.value).toBe('Start im April')
+        expect(root.textContent).toContain('Until now: Start im März')
+        expect(root.textContent).toContain('“Im April bin ich auf Urlaub.”')
+        expect(later.correct).not.toHaveBeenCalled()
+        root.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+        await settle()
+        expect(later.correct).toHaveBeenCalledWith(START, expect.objectContaining({ text: 'Start im April', at: 90 }))
+        expect(amend).not.toHaveBeenCalled()
+        expect(root.querySelector('form')).toBeNull()
+    })
+    it('goes with one step if it was dropped, with the quote and a way back', async () => {
+        await showLater(null)
+        expect(lines()[2]).toContain('Jonas, 01:30: “Dann lassen wir das.”')
+        await press('Remove')
+        known.notes = [OFFERS, BUDGET]
+        await settle()
+        expect(amend).toHaveBeenCalledWith(START, null)
+        expect(root.textContent).toContain('Removed: Start im März')
+        await press('Undo')
+        expect(amend).toHaveBeenCalledWith(null, START)
+    })
+    it('says so if it did not work, and nothing has changed', async () => {
+        await showLater(null)
+        amend.mockImplementation(async () => false)
+        await press('Remove')
+        await settle()
+        expect(root.textContent).toContain('This did not work just now')
+        expect(root.textContent).toContain('this was probably dropped')
+    })
+    it('stays as it is if it is right', async () => {
+        await showLater('Start im April')
+        await press('Leave as it is')
+        expect(later.leave).toHaveBeenCalledWith(START)
+        expect(document.activeElement.localName).toBe('li')
+    })
+})
+
+describe('an entry waits until nobody else is writing in it', () => {
+    const waiting = { note: START, kind: 'question' }
+    const MOVES = '“Start im März” moves to “Open questions” as soon as nobody else is writing in it.'
+
+    it('and says so, in the form as well', async () => {
+        await show({ waiting })
+        expect(root.querySelector('.others').textContent).toContain(MOVES)
+        app.unmount()
+        root.remove()
+        let done
+        await show()
+        amend = vi.fn(() => new Promise((resolve) => { done = resolve }))
+        await press('Change: Start im März')
+        root.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+        known.waiting = waiting
+        await nextTick()
+        expect(root.querySelector('form').textContent).toContain(MOVES)
+        expect(root.querySelector('.others')).toBe(null)
+        done(true)
+    })
+
+    it('or why it stays where it is', async () => {
+        await show({ waiting: { ...waiting, hasStayed: true } })
+        expect(root.querySelector('.others').textContent).toContain('stays where it is')
+    })
 })

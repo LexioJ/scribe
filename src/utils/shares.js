@@ -5,12 +5,16 @@ import { translate as t } from '@nextcloud/l10n'
 import { generateOcsUrl } from '@nextcloud/router'
 import { PERMISSION_READ, PERMISSION_UPDATE } from './shareWithConversation.js'
 import { personKey } from './transcriptDocument.js'
+import { isUnclear } from './unclear.js'
 
 // As defined by Nextcloud
 const PERSON = 0
 const GROUP = 1
 const LINK = 3
 const MAX_FOUND = 20
+
+/** Those nobody knows about: the answer got lost */
+const unclear = new Set()
 
 const url = (path) => generateOcsUrl(`/apps/files_sharing/api/v1/${path}`)
 const keyOf = (type, id) => type === PERSON ? personKey({ userId: id }) : `share:${type}:${id}`
@@ -50,15 +54,28 @@ export async function findReaders(search) {
 /** Whether this user may create links for people without an account. If Nextcloud does not say, no. */
 export const mayShareLinks = () => loadState('core', 'capabilities', null)?.files_sharing?.public?.enabled === true
 
-/** They get to know it by a notification of Nextcloud */
+/**
+ * They get to know it by a notification of Nextcloud. For a share that is there already it sends one more, so after a lost answer
+ * Scribe looks first.
+ */
 export async function shareForReading(path, { userId, groupId }) {
-    const { data } = await axios.post(url('shares'), {
-        path: `/${path}`,
-        shareType: userId === null ? GROUP : PERSON,
-        shareWith: userId ?? groupId,
-        permissions: PERMISSION_READ,
-    })
-    return read(data.ocs.data)
+    const [shareType, shareWith] = userId === null ? [GROUP, groupId] : [PERSON, userId]
+    const id = JSON.stringify([path, shareType, shareWith])
+    const find = async () => (await listShares(path)).find(({ key }) => key === keyOf(shareType, shareWith))
+    const before = unclear.has(id) ? await find() : null
+    unclear.delete(id)
+    if (before) return before
+    try {
+        const { data } = await axios.post(url('shares'), { path: `/${path}`, shareType, shareWith, permissions: PERMISSION_READ })
+        return read(data.ocs.data)
+    } catch (err) {
+        if (!isUnclear(err)) throw err
+        const own = await find().catch(() => null)
+        if (own) return own
+        unclear.add(id)
+        throw err
+    }
 }
 
-export const removeShare = ({ id }) => axios.delete(url(`shares/${id}`))
+/** Not there any more: that is what somebody wanted */
+export const removeShare = ({ id }) => axios.delete(url(`shares/${id}`)).catch((err) => { if (err.response?.status !== 404) throw err })

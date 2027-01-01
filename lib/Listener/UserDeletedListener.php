@@ -5,7 +5,9 @@ namespace OCA\Scribe\Listener;
 use OCA\Scribe\Service\CallDocumentsService;
 use OCA\Scribe\Service\CallNotesService;
 use OCA\Scribe\Service\Failure;
+use OCA\Scribe\Service\JournalKeys;
 use OCA\Scribe\Service\ReworkService;
+use OCA\Scribe\Service\SoundsService;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
 use OCP\User\Events\UserDeletedEvent;
@@ -17,6 +19,8 @@ class UserDeletedListener implements IEventListener {
         private ReworkService $rework,
         private CallNotesService $callNotes,
         private CallDocumentsService $documents,
+        private SoundsService $sounds,
+        private JournalKeys $journalKeys,
         private LoggerInterface $logger,
     ) {}
 
@@ -24,7 +28,7 @@ class UserDeletedListener implements IEventListener {
         if (!$event instanceof UserDeletedEvent) {
             return;
         }
-        foreach ([$this->rework, $this->callNotes, $this->documents] as $service) {
+        foreach ([$this->rework, $this->callNotes, $this->documents, $this->sounds, $this->journalKeys] as $service) {
             try {
                 $service->deleteAllOf($event->getUser()->getUID());
             } catch (\Throwable $e) {

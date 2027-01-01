@@ -250,4 +250,36 @@ describe('notes several people work on', () => {
         expect(server.calls.length).toBeLessThan(4)
         vi.restoreAllMocks()
     })
+
+    it('whoever writes the call looks more often: the others wait for their topics', async () => {
+        server.open(1)
+        open({ isOwner: true })
+        await pass(100)
+        server.calls.length = 0
+        vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+        await pass(30_000)
+        expect(server.calls.length).toBeGreaterThanOrEqual(3)
+        vi.restoreAllMocks()
+    })
+})
+
+it('a proxy gives up waiting, Scribe asks again, and then the server does both: it counts once', async () => {
+    server.open(1, { state: withSuggestions('eins', 'zwei') })
+    const anna = open({ isOwner: true })
+    await pass(10)
+    const { put } = http
+    let late = null
+    http.put = async (...request) => {
+        // The first one is on its way all the time …
+        if (!late) { late = request; throw new Error('Network Error') }
+        // … and arrives right before the second one
+        const [again, before] = [request, late]
+        if (before !== 'done') { late = 'done'; await put(...before) }
+        return put(...again)
+    }
+    const add = state => ({ ...state, suggestions: [...state.suggestions, note('neu')] })
+    const change = anna.notes.change(add)
+    await pass(60_000)
+    await change
+    expect(stored().suggestions.map(({ text }) => text)).toEqual(['eins', 'zwei', 'neu'])
 })

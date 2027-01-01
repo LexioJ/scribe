@@ -2,6 +2,7 @@ import { getRequestToken } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
 import { generateOcsUrl, generateUrl } from '@nextcloud/router'
 import { waitForAnswer } from './useReachable.js'
+import { isHeld } from '../utils/session.js'
 import { warn } from '../utils/logger.js'
 import { isUpdating } from '../utils/updates.js'
 
@@ -76,6 +77,8 @@ async function patiently(ask, signal, mayAskAgain = isUpdating) {
  * A single request with `keepalive`: the browser delivers it even if the page is closed right after that.
  */
 async function remove({ id }, triesLeft = DELETE_TRIES) {
+    // Not in the name of somebody else, see session.js. CleanUpAiTasks finds it.
+    if (isHeld.value) return
     try {
         const { ok, status } = await fetch(url(`task/${id}`), {
             method: 'DELETE',

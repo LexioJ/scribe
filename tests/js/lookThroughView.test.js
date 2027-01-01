@@ -21,7 +21,7 @@ async function show(more = {}) {
     known = shallowReactive({ run: null, hasTitle: true, isTextComing: false, ...more })
     events = []
     root = document.body.appendChild(document.createElement('div'))
-    app = createApp({ render: () => h(LookThrough, { ...known, onStart: () => { events.push('start'); known.run = reading() }, onCancel: () => { events.push('cancel'); known.run = null }, onShown: () => events.push('shown') }) })
+    app = createApp({ render: () => h(LookThrough, { ...known, onStart: () => { events.push('start'); known.run = reading() }, onCancel: () => { events.push('cancel'); known.run = null }, onShown: () => events.push('shown'), onShowHint: () => events.push('hint') }) })
     app.mount(root)
     await nextTick()
 }
@@ -124,4 +124,23 @@ it.each([
     expect(text()).toContain(words)
     button(name).click()
     expect(events).toEqual(['start'])
+})
+describe('something else was said later about what stands above', () => {
+    const NOTHING = 'has found nothing new'
+    it.each([[1, 'about one entry in the overview', 'Show the entry'], [3, 'about 3 entries in the overview', 'Show the next one']])('%i: it says so, and leads there', async (hintCount, words, name) => {
+        await show({ run: reading({ state: 'done', count: 0, hints: hintCount }), hintCount })
+        expect([text().includes(words), text().includes(NOTHING)]).toEqual([true, false])
+        button(name).click()
+        expect(events).toEqual(['hint'])
+    })
+    it('goes as soon as everything is decided, and does not claim afterwards that nothing was found', async () => {
+        await show({ run: reading({ state: 'done', count: 0, hints: 1 }), hintCount: 1 })
+        known.hintCount = 0
+        await nextTick()
+        expect([button('Show the entry'), text().includes('said later'), text().includes(NOTHING)]).toEqual([undefined, false, false])
+    })
+    it('not before the AI has looked through the text', async () => {
+        await show({ run: null, hintCount: 1 })
+        expect(text()).not.toContain('said later')
+    })
 })

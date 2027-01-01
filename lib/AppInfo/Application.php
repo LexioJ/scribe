@@ -18,9 +18,13 @@ class Application extends App implements IBootstrap {
 
     public function register(IRegistrationContext $context): void {
         $context->registerMiddleware(\OCA\Scribe\Middleware\FailureMiddleware::class);
+        $context->registerMiddleware(\OCA\Scribe\Middleware\ManifestMiddleware::class);
         $context->registerNotifierService(\OCA\Scribe\Notification\Notifier::class);
         $context->registerEventListener(\OCP\User\Events\UserDeletedEvent::class, \OCA\Scribe\Listener\UserDeletedListener::class);
         $context->registerEventListener(\OCP\AppFramework\Http\Events\BeforeTemplateRenderedEvent::class, \OCA\Scribe\Listener\TalkPageListener::class);
+        $context->registerEventListener(\OCP\AppFramework\Http\Events\BeforeTemplateRenderedEvent::class, \OCA\Scribe\Listener\NoWorkerListener::class);
+        $context->registerEventListener(\OCP\AppFramework\Http\Events\BeforeTemplateRenderedEvent::class, \OCA\Scribe\Listener\KeyListener::class);
+        $context->registerEventListener(\OCP\AppFramework\Http\Events\BeforeLoginTemplateRenderedEvent::class, \OCA\Scribe\Listener\KeyListener::class);
         $context->registerEventListener(\OCP\Files\Cache\CacheEntriesRemovedEvent::class, \OCA\Scribe\Listener\FilesRemovedListener::class);
         // Always there, also while another AI is chosen: Nextcloud remembers the list of tasks for a while
         $context->registerTaskProcessingTaskType(\OCA\Scribe\TaskProcessing\OwnServerTaskType::class);

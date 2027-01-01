@@ -89,7 +89,7 @@ it('leaves the cursor in the form, whatever the AI answers meanwhile: otherwise 
     await fill('Decision', 'Es fehlen zwei')
     field('Decision').focus()
     const textarea = field('Decision')
-    const shown = () => [...root.querySelectorAll('.note')].map(card => card.querySelector('textarea')?.value ?? card.querySelector('.note__text').firstChild.textContent.trim())
+    const shown = () => [...root.querySelectorAll('.note')].map(card => card.querySelector('textarea')?.value ?? [...card.querySelector('.note__text').childNodes].find(({ nodeType, data }) => nodeType === 3 && data.trim()).data.trim())
     expect(shown()).toEqual(['Es fehlen zwei', 'Gute Stimmung herrscht', 'Mittwoch ist der Termin'])
     // Other words for it, and one is new
     await suggest(answers('Wir haben ein Problem mit den Angeboten', 'Die Stimmung ist gut', 'Am Mittwoch ist es so weit'))
@@ -195,7 +195,7 @@ describe('writing down by hand', () => {
         await fill('Task', 'zwei Angebote\neinholen')
         await choosePerson('Jonas Wolf')
         await submit()
-        expect(readNotes(editor)).toEqual([{ kind: 'task', text: 'zwei Angebote einholen (by Wed, Dec 16, 2026)', person: 'Jonas Wolf', at: 740 }])
+        expect(readNotes(editor)).toEqual([{ kind: 'task', text: 'zwei Angebote einholen (by Wed, Dec 16, 2026)', person: 'Jonas Wolf', userId: 'jonas', at: 740 }])
         expect(text()).toMatch(/Tasks\s*Jonas Wolf: zwei Angebote einholen/)
         expect(root.querySelector('form')).toBeNull()
         // Keyboard users do not start over at the top of the page

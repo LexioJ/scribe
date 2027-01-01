@@ -21,6 +21,14 @@ export function useImprovement(fileId, onReady, isWaiting = () => false) {
     const isImport = ref(false)
     /** About how long the recording is, null if nobody knows */
     const seconds = ref(null)
+    /** Nobody could be heard so far, or it has ended because of that */
+    const hasNoVoice = ref(false)
+    /** The administrators have switched the service off since then */
+    const isOff = ref(false)
+    /** Its sound still goes to the service, although this user has chosen “Only on this device” since then: otherwise there would be no text */
+    const isSentAnyway = ref(false)
+    /** The transcript has a text from the recording already */
+    const hasText = ref(true)
     let id = null
     let timer = null
     let run = 0
@@ -34,6 +42,10 @@ export function useImprovement(fileId, onReady, isWaiting = () => false) {
             id = data?.id ?? null
             isImport.value = data?.isImport ?? false
             seconds.value = data?.seconds ?? null
+            hasNoVoice.value = data?.hasNoVoice ?? false
+            isOff.value = data?.isOff ?? false
+            isSentAnyway.value = data?.isSentAnyway ?? false
+            hasText.value = data?.hasLiveText ?? true
             next = data && { failed: 'failed', ready: 'ready' }[data.status] || (data && 'working')
         } catch (err) {
             warn('Could not ask for the improved transcript', err)
@@ -86,11 +98,13 @@ export function useImprovement(fileId, onReady, isWaiting = () => false) {
         await axios.delete(url('/{id}', { id: dismissed })).catch(err => warn('Could not dismiss', err))
     }
 
-    watch(fileId, (value) => {
+    /** Also when the sound has arrived later than usual */
+    function look() {
         stop()
-        if (value !== null) check(run)
-    }, { immediate: true })
+        if (fileId.value !== null) check(run)
+    }
+    watch(fileId, look, { immediate: true })
     onScopeDispose(stop)
 
-    return { state, isImport, seconds, dismiss }
+    return { state, isImport, seconds, hasNoVoice, isOff, isSentAnyway, hasText, dismiss, look }
 }

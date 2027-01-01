@@ -48,6 +48,65 @@ it('takes sound that is there already instead of opening a microphone', async ()
     expect(track.stop).toHaveBeenCalled()
 })
 
+describe('the last piece, with which a last word may end', () => {
+    const stream = { getTracks: () => [{ stop() {} }] }
+    const begin = async (mode, received = []) => {
+        await capture.startCapture('stream', sound => received.push(sound), mode, 'whisperlivekit', stream)
+        recorders[0].ondataavailable({ data: new Blob(['first ']) })
+        return received
+    }
+    const end = () => { recorders[0].ondataavailable({ data: new Blob(['last']) }); recorders[0].onstop?.() }
+    const sizeOf = async (stopping) => (await stopping)?.size
+
+    it('comes after the recorder was stopped, and belongs to the file and to the recognition', async () => {
+        const received = await begin('both')
+        const stopping = capture.stopCapture()
+        end()
+        expect(await sizeOf(stopping)).toBe('first last'.length)
+        expect(received).toHaveLength(2)
+    })
+    it('the microphone has gone: the recorder has ended by itself, and tells it a moment later', async () => {
+        await begin('store-audio')
+        recorders[0].state = 'inactive'
+        const stopping = capture.stopCapture()
+        end()
+        expect(await sizeOf(stopping)).toBe('first last'.length)
+    })
+    it('the recorder fails when it is stopped: everything else ends all the same, and the sound is kept', async () => {
+        vi.useFakeTimers()
+        const track = { stop: vi.fn() }
+        await capture.startCapture('stream', null, 'both', 'whisperlivekit', { getTracks: () => [track] })
+        recorders[0].ondataavailable({ data: new Blob(['first ']) })
+        recorders[0].stop = () => { throw new DOMException('gone', 'InvalidStateError') }
+        const stopping = capture.stopCapture()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect([await sizeOf(stopping), track.stop.mock.calls.length > 0, capture.isRecording.value]).toEqual(['first '.length, true, false])
+        vi.useRealTimers()
+    })
+    it('it never comes: nobody waits for long, and the rest is kept', async () => {
+        vi.useFakeTimers()
+        await begin('both')
+        const stopping = capture.stopCapture()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(await sizeOf(stopping)).toBe('first '.length)
+        vi.useRealTimers()
+    })
+    it('belongs to its own recording, also if the next one has begun', async () => {
+        await begin('both')
+        const stopping = capture.stopCapture()
+        await capture.startCapture('stream', null, 'both', 'whisperlivekit', stream)
+        end()
+        expect(await sizeOf(stopping)).toBe('first last'.length)
+        recorders[1].onstop?.()
+    })
+    it('nothing is kept if nobody wanted that', async () => {
+        await begin('transcribe')
+        const stopping = capture.stopCapture()
+        end()
+        expect(await stopping).toBe(null)
+    })
+})
+
 describe('when another engine takes over in the middle', () => {
     const piece = (name) => recorders[0].ondataavailable({ data: { size: 3, name } })
     const samples = (value) => taps.at(-1).onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4000).fill(value) } })
@@ -103,11 +162,7 @@ describe('a tab or a screen', () => {
         share('monitor', true)
         await capture.prepareDisplay()
         expect(navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({ systemAudio: 'include', windowAudio: 'system' }))
-    })
-    it('never with one picture a second: if nothing moves in the tab, Chrome waits for one in vain and shares nothing', async () => {
-        share('browser', true)
-        await capture.prepareDisplay()
-        // With 1, Chrome 159 failed in 23 of 60 tries with a tab that stood still, with 5 in none of 364
+        // With 1, Chrome 159 failed in 23 of 60 tries, with 5 in none
         expect(navigator.mediaDevices.getDisplayMedia.mock.calls[0][0].video.frameRate).toBeGreaterThanOrEqual(5)
     })
     it.each(['monitor', 'browser', 'window'])('without sound is let go at once: %s', async (surface) => {

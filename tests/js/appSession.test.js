@@ -22,23 +22,39 @@ vi.mock('@nextcloud/vue', async () => {
     const NcAppNavigationItem = defineComponent({ props: ['name'], emits: ['click'], render() { return h('li', [h('a', { href: '#', onKeydown: catchTab, onClick: event => this.$emit('click', event) }, this.name), this.$slots.actions?.()]) } })
     const names = ['NcContent', 'NcAppContent', 'NcAppNavigation',
         'NcAppNavigationSearch', 'NcDialog', 'NcEmptyContent', 'NcLoadingIcon', 'NcNoteCard']
-    return { ...Object.fromEntries(names.map(name => [name, element('div')])), NcAppNavigationItem, NcAvatar: element('i'), NcPopover: defineComponent({ render() { return h('div', this.$slots.trigger()) } }), NcButton: element('button'), NcActionButton: element('button'), NcAppNavigationNew: element('button') }
+    return { ...Object.fromEntries(names.map(name => [name, element('div')])), NcAppNavigationItem, NcAvatar: element('i'), NcPopover: defineComponent({ render() { return h('div', this.$slots.trigger()) } }), NcButton: element('button'), NcCheckboxRadioSwitch: defineComponent({ props: ['modelValue'], emits: ['update:modelValue'], render() { return h('label', { 'data-on': String(this.modelValue), onClick: () => this.$emit('update:modelValue', !this.modelValue) }, this.$slots.default?.()) } }), NcActionButton: element('button'), NcAppNavigationNew: element('button'), NcProgressBar: element('i'), ...Object.fromEntries(['NcTextArea', 'NcTextField'].map(name => [name, defineComponent({ props: ['modelValue', 'label'], emits: ['update:modelValue'], render() { return h('textarea', { 'data-field': this.label, value: this.modelValue, onInput: event => this.$emit('update:modelValue', event.target.value) }) } })])) }
 })
 
-vi.mock('../../src/components/MinutesDialog.vue', async () => {
-    const { h } = await import('vue')
-    return { default: { render: () => h('i', { class: 'minutes-dialog' }) } }
+vi.mock('../../src/components/MinutesDialog.vue', async (original) => {
+    const { h, ref } = await import('vue')
+    const { default: real } = await original()
+    // The real one only where it matters, it asks the server for templates
+    return { default: { inheritAttrs: false, setup(props, { attrs, expose }) {
+        const inner = ref(null)
+        expose({ close: () => state.answer ? inner.value.close() : attrs.onClose() })
+        return () => state.answer ? h(real, { ...attrs, ref: inner }) : h('i', { class: 'minutes-dialog', 'data-text': attrs.text })
+    } } }
 })
+vi.mock('../../src/composables/useUnsent.js', async (original) => {
+    const { useUnsent } = await original()
+    return { useUnsent: (options) => {
+        const unsent = useUnsent(options)
+        return { ...unsent, whenSent: () => state.sending?.() ?? unsent.whenSent() }
+    } }
+})
+vi.mock('../../src/composables/useAiTask.js', async original => ({ ...await original(), runTextTask: async () => state.answer }))
 
 vi.mock('../../src/components/ShareDialog.vue', async () => {
     const { h } = await import('vue')
     return { default: { props: ['file', 'title', 'people'], render() { return h('i', { class: 'share-dialog' }, `${this.file.fileId} ${this.title}: ${this.people.map(({ name }) => name)}`) } } }
 })
 
-import { showConfirmation, showError, showSuccess } from '@nextcloud/dialogs'
+import { showConfirmation, showError, showInfo, showSuccess } from '@nextcloud/dialogs'
 import { createFakeTiptap } from './fakeTiptap.js'
 import { appendSection, listSections } from '../../src/utils/transcriptDocument.js'
 import App from '../../src/App.vue'
+import { createBrowser } from './helpers/browserStorage.js'
+import { constants, generateKeyPairSync, privateDecrypt, webcrypto } from 'node:crypto'
 
 let recognizers
 let editors
@@ -188,6 +204,97 @@ async function stop() {
     await press('Finish')
     await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy(), { timeout: 3000 })
 }
+
+/** What a browser does that has Scribe installed: it only hands over the address */
+let launch
+const installApp = () => vi.stubGlobal('launchQueue', { setConsumer: (consumer) => { launch = (hash, files = []) => consumer({ targetURL: `${window.location.origin}${window.location.pathname}${hash}`, files: files.map(file => ({ getFile: async () => file })) }) } })
+
+describe('a shortcut at the icon of the installed app', () => {
+    const chosen = () => root.querySelector('.card--chosen')?.dataset.purpose
+    /** A page that is opened with this address, by a browser that knows shortcuts */
+    async function open(hash) {
+        app.unmount()
+        document.body.append(root)
+        window.location.hash = hash
+        installApp()
+        app = createApp(App)
+        app.mount(root)
+        await vi.waitFor(() => expect(root.querySelector('.card')).toBeTruthy())
+        await nextTick()
+        await nextTick()
+    }
+    afterEach(() => { window.location.hash = ''; state.config.requireConsent = false })
+
+    it('chooses on the start page, records nothing, and is no part of the address any more', async () => {
+        await open('#start=dictation')
+        expect(chosen()).toBe('dictation')
+        expect(document.activeElement).toBe(root.querySelector('[data-purpose="dictation"]'))
+        expect(root.querySelector('.card--chosen').textContent).toContain('Press here')
+        await new Promise(resolve => setTimeout(resolve, 50))
+        expect([recognizers.length, micTracks.length, editors.length]).toEqual([0, 0, 0])
+        expect(window.location.hash).toBe('')
+    })
+
+    it('the people present are asked as always', async () => {
+        state.config.requireConsent = true
+        await open('#start=meeting')
+        expect(chosen()).toBe('meeting')
+        document.activeElement.click()
+        await nextTick()
+        expect(recognizers).toHaveLength(0)
+        expect(root.textContent).toMatch(/agree|consent/i)
+    })
+
+    it('an address with something else chooses nothing', async () => {
+        await open('#start=constructor')
+        expect(chosen()).toBeUndefined()
+        launch('')
+        await nextTick()
+        expect(chosen()).toBeUndefined()
+    })
+
+    it('the page is open already, and only this part of the address is new', async () => {
+        await open('')
+        window.location.hash = '#start=meeting'
+        await vi.waitFor(() => expect(chosen()).toBe('meeting'))
+        expect(window.location.hash).toBe('')
+    })
+
+    it('in a window that is open: from a finished transcript to the start page, and never away from a recording', async () => {
+        await open('')
+        launch('#start=meeting')
+        await vi.waitFor(() => expect(chosen()).toBe('meeting'))
+        launch('#start=dictation')
+        await vi.waitFor(() => expect(chosen()).toBe('dictation'))
+        await start('Dictation')
+        await say('Guten Morgen.')
+        launch('#start=meeting')
+        await nextTick()
+        expect(button('Finish')).toBeTruthy()
+        expect(editors[0].html).toContain('Guten Morgen.')
+        await stop()
+        launch('#start=meeting')
+        await vi.waitFor(() => expect(chosen()).toBe('meeting'), { timeout: 3000 })
+        // Chosen once: the next time the start page is as always
+        await start()
+        await stop()
+        await press('New recording')
+        await vi.waitFor(() => expect(root.querySelector('.card')).toBeTruthy(), { timeout: 3000 })
+        expect(chosen()).toBeUndefined()
+    })
+})
+
+it('the title of the window says what goes on, and since when', async () => {
+    document.title = 'Scribe - Cloud'
+    await start('Dictation')
+    await vi.waitFor(() => expect(document.title).toMatch(/^● \d+:\d\d Recording – Scribe - Cloud$/))
+    await press('Pause')
+    await vi.waitFor(() => expect(document.title).toMatch(/^❚❚ \d+:\d\d Paused – Scribe - Cloud$/))
+    await press('Continue')
+    await vi.waitFor(() => expect(document.title).toMatch(/^● /))
+    await stop()
+    await vi.waitFor(() => expect(document.title).toBe('Scribe - Cloud'))
+})
 
 describe('the keyboard focus while the language pack is loading', () => {
     // The others ask somebody first, and there nobody waits
@@ -551,6 +658,7 @@ describe('recording session', () => {
         async function follow(hash) {
             app.unmount()
             window.location.hash = hash
+            installApp()
             app = createApp(App)
             app.mount(root)
             await vi.waitFor(() => expect(axios).toHaveBeenCalled())
@@ -615,6 +723,172 @@ describe('recording session', () => {
             await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
         })
 
+        describe('into a window that is open already', () => {
+            const hand = {
+                // An installed app: the browser only tells the address
+                launch: hash => launch(hash),
+                // A tab
+                address: (hash) => { window.location.hash = hash },
+            }
+            beforeEach(() => { written = [['Anna', 0, 9, 'Guten Morgen.']] })
+            afterEach(() => { written = [] })
+
+            it.each(Object.keys(hand))('opens the transcript, also for the minutes, and does nothing twice: %s', async (way) => {
+                await follow('')
+                await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
+                hand[way]('#transcript=7')
+                await vi.waitFor(() => expect(button('Create minutes')).toBeTruthy())
+                expect(root.querySelector('.minutes-dialog')).toBeNull()
+                hand[way]('#transcript=7&minutes')
+                await vi.waitFor(() => expect(root.querySelector('.minutes-dialog')).toBeTruthy())
+                expect(editors).toHaveLength(1)
+                expect(window.location.hash).toBe('')
+                // Another wish: the dialog belongs to the transcript before
+                hand[way]('#start=dictation')
+                await vi.waitFor(() => expect(root.querySelector('.card--chosen')?.dataset.purpose).toBe('dictation'), { timeout: 3000 })
+                expect(root.querySelector('.minutes-dialog')).toBeNull()
+            })
+
+            describe('the wish for the minutes comes while the transcript is still opening', () => {
+                const minutes = () => root.querySelector('.minutes-dialog')
+                const later = ms => new Promise(resolve => setTimeout(resolve, ms))
+                beforeEach(async () => {
+                    await follow('')
+                    await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
+                })
+
+                it('the dialog waits for the text', async () => {
+                    const { createEditor } = window.OCA.Text
+                    window.OCA.Text.createEditor = async (options) => { await later(150); return createEditor(options) }
+                    launch('#transcript=7')
+                    await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy())
+                    launch('#transcript=7&minutes')
+                    await vi.waitFor(() => expect(minutes()).toBeTruthy(), { timeout: 3000 })
+                    expect(minutes().dataset.text).toContain('Guten Morgen.')
+                    expect(editors).toHaveLength(1)
+                })
+
+                // Another transcript is open, and what waits in the browser is on its way: then the first link took the place of the second
+                it('the later one counts, whichever list of transcripts arrives first', async () => {
+                    const answer = axios.getMockImplementation()
+                    let first = 0
+                    axios.mockImplementation(async (request) => {
+                        const all = await answer(request)
+                        if (request.method !== 'PROPFIND') return all
+                        const ms = first
+                        first = 0
+                        await later(ms)
+                        return { data: all.data.replace('</d:r>', '<d:response><d:href>/Scribe/y.md</d:href><oc:fileid>8</oc:fileid><d:getlastmodified>Wed, 23 Dec 2026 10:00:00 GMT</d:getlastmodified></d:response></d:r>') }
+                    })
+                    launch('#transcript=7')
+                    await vi.waitFor(() => expect(button('Create minutes')).toBeTruthy())
+                    first = 40
+                    state.sending = () => later(100)
+                    launch('#transcript=8')
+                    launch('#transcript=8&minutes')
+                    await later(400)
+                    delete state.sending
+                    expect(editors.at(-1).fileId).toBe(8)
+                    expect(minutes()?.dataset.text).toContain('Guten Morgen.')
+                })
+
+                it('nothing opens for whoever has gone on to something else', async () => {
+                    const { createEditor } = window.OCA.Text
+                    window.OCA.Text.createEditor = async (options) => { await later(150); return createEditor(options) }
+                    launch('#transcript=7&minutes')
+                    await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy())
+                    launch('#start=dictation')
+                    await later(400)
+                    expect(root.querySelector('.card--chosen')?.dataset.purpose).toBe('dictation')
+                    expect(minutes()).toBeNull()
+                })
+            })
+
+            it.each(Object.keys(hand))('never leaves a recording, and says so: %s', async (way) => {
+                await follow('')
+                await start()
+                await say('Guten Tag')
+                hand[way]('#transcript=5')
+                await vi.waitFor(() => expect(showInfo.mock.calls.flat()).toContain('A recording is running. Finish it first.'))
+                expect([button('Finish') !== undefined, editors.length]).toEqual([true, 1])
+                await stop()
+            })
+        })
+
+        it('a draft of the minutes with corrections is there again after following a link', async () => {
+            written = [['Anna', 0, 9, 'Wir kündigen die Lizenzen.']]
+            state.answer = '### 1 Beschlüsse\n- Lizenzen kündigen'
+            const get = axios.get.getMockImplementation()
+            axios.get.mockImplementation(async (url, ...rest) => /minutes|templates/.test(url) ? { data: { templates: [{ id: 'a.docx', name: 'A', placeholders: [{ name: 'Beschlüsse', instruction: '' }] }], hasAi: true } } : get?.(url, ...rest) ?? { data: {} })
+            try {
+                await follow('#transcript=7&minutes')
+                await vi.waitFor(() => expect(button('Draft with AI')).toBeTruthy())
+                await press('Draft with AI')
+                const line = () => root.querySelector('.draft li textarea')
+                await vi.waitFor(() => expect(line()?.value).toBe('Lizenzen kündigen'))
+                line().value = 'Alle Lizenzen im März kündigen'
+                line().dispatchEvent(new Event('input'))
+                await nextTick()
+                launch('#start=dictation')
+                await vi.waitFor(() => expect(root.querySelector('.card--chosen')).toBeTruthy(), { timeout: 3000 })
+                expect(root.querySelector('.draft')).toBeNull()
+                launch('#transcript=7&minutes')
+                await vi.waitFor(() => expect(line()?.value).toBe('Alle Lizenzen im März kündigen'), { timeout: 3000 })
+            } finally {
+                state.answer = undefined
+                axios.get.mockImplementation(get)
+                written = []
+            }
+        })
+
+        it('nobody has agreed yet: the question goes, and nothing is recorded', async () => {
+            state.config.requireConsent = state.config.improvesTranscripts = true
+            await follow('')
+            await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
+            await press('Meeting')
+            await nextTick()
+            expect(root.textContent).toMatch(/agree|consent/i)
+            launch('#transcript=7')
+            await vi.waitFor(() => expect(editors).toHaveLength(1), { timeout: 3000 })
+            expect([root.textContent.match(/has agreed/i), recognizers.length]).toEqual([null, 0])
+            state.config.requireConsent = state.config.improvesTranscripts = false
+        })
+
+        it('an import stays in front: somebody may have pasted a text there, or it is on its way', async () => {
+            await follow('')
+            await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
+            await press('Open a file (SRT, VTT, TXT)')
+            await nextTick()
+            launch('#transcript=7')
+            await vi.waitFor(() => expect(showInfo.mock.calls.flat()).toContain('Close the open dialog first.'))
+            expect(editors).toHaveLength(0)
+        })
+
+        it('a file of the computer opens the dialog for importing, and never during a recording', async () => {
+            const file = new File(['1\n00:00:00,000 --> 00:00:02,000\nHallo'], 'Sitzung.srt')
+            await follow('')
+            await vi.waitFor(() => expect(button('Meeting')).toBeTruthy())
+            await launch('', [file])
+            await vi.waitFor(() => expect(root.textContent).toContain('Sitzung'))
+            expect(editors).toHaveLength(0)
+            app.unmount()
+            app = createApp(App)
+            app.mount(root)
+            await start()
+            await launch('', [file])
+            expect(showInfo.mock.calls.flat()).toContain('A recording is running. Finish it first.')
+            expect(root.textContent).not.toContain('Sitzung')
+            await stop()
+        })
+
+        it('the browser tells the address of a new window once more, and it is opened once', async () => {
+            await follow('#transcript=7&minutes')
+            launch('#transcript=7&minutes')
+            await vi.waitFor(() => expect(root.querySelector('.minutes-dialog')).toBeTruthy())
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(editors).toHaveLength(1)
+        })
+
         it('says so if the transcript is not there any more', async () => {
             await follow('#transcript=99')
             await vi.waitFor(() => expect(showError).toHaveBeenCalledWith('The transcript could not be opened.'))
@@ -674,6 +948,7 @@ describe('recording session', () => {
             await vi.waitFor(() => expect(button('Delete')).toBeTruthy())
             showConfirmation.mockResolvedValue(false)
             await press('Delete')
+            await vi.waitFor(() => expect(showConfirmation).toHaveBeenCalledOnce())
             expect(showConfirmation.mock.lastCall[0]).toMatchObject({ name: 'Delete this transcript?', labelConfirm: 'Delete' })
             expect(showConfirmation.mock.lastCall[0].text).toContain('“x” cannot be brought back')
             expect(removals()).toEqual([])
@@ -691,6 +966,7 @@ describe('recording session', () => {
             app = createApp(App)
             app.mount(root)
             await press('Delete')
+            await vi.waitFor(() => expect(showConfirmation).toHaveBeenCalledOnce())
             expect(showConfirmation.mock.lastCall[0].text).toContain('deleted files')
             expect(showConfirmation.mock.lastCall[0].text).not.toContain('cannot be brought back')
         })
@@ -779,6 +1055,83 @@ describe('recording session', () => {
             await vi.waitFor(() => expect(showError).toHaveBeenCalledWith('“x” is open in another window or at somebody else. Try again when it is closed.'), { timeout: 5000 })
             expect(button('Delete')).toBeTruthy()
             vi.useRealTimers()
+        })
+
+        describe('with a sound recording', () => {
+            const RECORDED = { fileId: 8, path: 'Ton/Alt.webm', isImport: false, mayRename: true, mayDelete: true }
+            let sounds
+            const box = () => root.querySelector('.delete__sound')
+            const question = () => box()?.parentElement.textContent
+            const answerDialog = text => [...box().parentElement.querySelectorAll('button')].find(b => b.textContent === text).click()
+            beforeEach(async () => {
+                sounds = [RECORDED]
+                const others = axios.get.getMockImplementation()
+                axios.get.mockImplementation(async url => url.endsWith('/sounds') ? { data: { sounds, guesses: [] } } : others(url))
+            })
+
+            it('names it, and leaves it unless somebody ticks the box', async () => {
+                await press('Delete')
+                await vi.waitFor(() => expect(box()).toBeTruthy())
+                expect(question()).toContain('“x” cannot be brought back')
+                expect(question()).toContain('Also delete the sound recording “Alt.webm”')
+                expect(box().dataset.on).toBe('false')
+                await vi.waitFor(() => expect(document.activeElement.textContent).toBe('Cancel'))
+                answerDialog('Cancel')
+                await vi.waitFor(() => expect(box()).toBeNull())
+                expect(removals()).toEqual([])
+                await press('Delete')
+                await vi.waitFor(() => expect(box()).toBeTruthy())
+                answerDialog('Delete')
+                await vi.waitFor(() => expect(showSuccess).toHaveBeenCalledWith('“x” is deleted'))
+                expect(removals()).toEqual(['x.md'])
+                expect(showConfirmation).not.toHaveBeenCalled()
+            })
+            it('goes as well if somebody wants that, from wherever it is by then', async () => {
+                await press('Delete')
+                await vi.waitFor(() => expect(box()).toBeTruthy())
+                box().click()
+                await vi.waitFor(() => expect(box().dataset.on).toBe('true'))
+                sounds = [{ ...RECORDED, path: 'Ton/Neu.webm' }, { ...RECORDED, fileId: 9, path: 'Ton/Nie gefragt.webm' }]
+                answerDialog('Delete')
+                await vi.waitFor(() => expect(showSuccess).toHaveBeenCalledWith('“x” and its sound are deleted'))
+                expect(removals()).toEqual(['x.md', 'Neu.webm'])
+            })
+            it('has got a second transcript while the question was open: it stays, and the page says so', async () => {
+                await press('Delete')
+                await vi.waitFor(() => expect(box()).toBeTruthy())
+                box().click()
+                await new Promise(resolve => setTimeout(resolve))
+                sounds = [{ ...RECORDED, mayDelete: false }]
+                answerDialog('Delete')
+                await vi.waitFor(() => expect(showError).toHaveBeenCalledWith('“x” is deleted, but its sound recording is still in Files. You can delete it there.'))
+                expect(removals()).toEqual(['x.md'])
+            })
+            it('says it if only the sound could not be deleted', async () => {
+                answer('DELETE', () => { if (removals().at(-1).endsWith('.webm')) throw Object.assign(new Error('403'), { response: { status: 403 } }) })
+                await press('Delete')
+                await vi.waitFor(() => expect(box()).toBeTruthy())
+                box().click()
+                await new Promise(resolve => setTimeout(resolve))
+                answerDialog('Delete')
+                await vi.waitFor(() => expect(showError).toHaveBeenCalledWith('“x” is deleted, but its sound recording is still in Files. You can delete it there.'))
+                expect(button('Delete')).toBeUndefined()
+            })
+            it.each([['a file of their own', { isImport: true }], ['one with a second transcript', {}]])('%s is only named, never offered', async (name, more) => {
+                sounds = [{ ...RECORDED, ...more, mayDelete: false }]
+                await press('Delete')
+                await vi.waitFor(() => expect(showConfirmation).toHaveBeenCalledOnce())
+                expect(showConfirmation.mock.lastCall[0].text).toContain('The recording “Alt.webm” stays in Files.')
+                await vi.waitFor(() => expect(showSuccess).toHaveBeenCalledWith('“x” is deleted'))
+                expect(removals()).toEqual(['x.md'])
+            })
+            it('two clicks are one question', async () => {
+                await press('Delete')
+                await press('Delete')
+                await vi.waitFor(() => expect(box()).toBeTruthy())
+                await new Promise(resolve => setTimeout(resolve, 30))
+                expect(root.querySelectorAll('.delete__sound')).toHaveLength(1)
+                answerDialog('Cancel')
+            })
         })
 
         it('mentions the sound with the same name: it stays, because it may belong to another recording', async () => {
@@ -1128,5 +1481,199 @@ describe('recording session', () => {
         } finally {
             Recognition.prototype.start = originalStart
         }
+    })
+})
+
+describe('the page is gone in the middle of a recording', () => {
+    let browser
+    let put
+    beforeEach(() => {
+        browser = createBrowser()
+        const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+        axios.post = vi.fn(async (url, { locked } = {}) => ({ data: url.endsWith('/journal/open') ? { key: privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha1' }, Buffer.from(locked, 'base64')).toString('base64') } : {} }))
+        state.journal = { key: publicKey.export({ type: 'spki', format: 'der' }).toString('base64'), owner: '7', keeps: true }
+        for (const [name, value] of Object.entries(browser.globals.navigator)) Object.defineProperty(navigator, name, { configurable: true, value })
+        vi.stubGlobal('indexedDB', { ...browser.globals.indexedDB, deleteDatabase: () => { const request = {}; queueMicrotask(() => request.onsuccess()); return request } })
+        vi.stubGlobal('crypto', webcrypto)
+        put = () => axios.put.mock.calls.filter(([, content]) => content).map(([, content]) => content)
+        // Text has stored nothing
+        axios.get.mockImplementation(async url => ({ data: url.includes('/api/transcripts/') ? { path: 'Scribe/x.md', etag: 'a', content: put().at(-1) ?? '' } : undefined }))
+    })
+    afterEach(() => {
+        delete state.journal
+        delete axios.post
+        delete navigator.storage
+        delete navigator.locks
+    })
+    const waiting = () => browser.root.children.get('scribe-unsent')?.children.size ?? 0
+    /** What was said is on the disk. A busy computer needs longer than the second after which the copy is written */
+    async function untilWritten() {
+        await vi.waitFor(() => {
+            expect(waiting()).toBe(1)
+            expect([...browser.root.children.get('scribe-unsent').children.values()][0].children.get('state')?.content.size).toBeGreaterThan(0)
+        }, { timeout: 10000 })
+        await new Promise(resolve => setTimeout(resolve, 2500))
+    }
+    async function crash() {
+        browser.crash()
+        app.unmount()
+        // Until whatever the page of before still encrypts has come to the disk that is gone
+        await new Promise(resolve => setTimeout(resolve, 500))
+        browser.restart()
+        app = createApp(App)
+        app.mount(root)
+    }
+
+    it('the next page stores what was said, and tells it', async () => {
+        app.unmount()
+        app = createApp(App)
+        app.mount(root)
+        await start('Dictation')
+        await say('Guten Morgen.')
+        recognizers.at(-1).final('Der Saal kostet 450 Euro.')
+        await untilWritten()
+        await crash()
+        await vi.waitFor(() => expect(waiting()).toBe(0), { timeout: 10000 })
+        expect(put().at(-1)).toMatch(/Guten Morgen\..*Der Saal kostet 450 Euro\./s)
+        expect(showInfo.mock.calls.flat().join()).toContain('Now everything of your recording is stored')
+    }, 30000)
+
+    it('as long as something waits, the start page says so, and signing out asks first', async () => {
+        axios.put.mockImplementation(async () => { throw new Error('Network Error') })
+        const link = document.body.appendChild(Object.assign(document.createElement('a'), { href: '/index.php/logout?requesttoken=1' }))
+        app.unmount()
+        app = createApp(App)
+        app.mount(root)
+        const signOut = () => { const event = new MouseEvent('click', { bubbles: true, cancelable: true }); link.addEventListener('click', own => own.preventDefault(), { once: true }); link.dispatchEvent(event) }
+        showConfirmation.mockReset()
+        signOut()
+        expect(showConfirmation).not.toHaveBeenCalled()
+        axios.put.mockReset()
+        await start('Dictation')
+        await say('Guten Morgen.')
+        await untilWritten()
+        axios.put.mockImplementation(async () => { throw new Error('Network Error') })
+        axios.get.mockImplementation(async url => ({ data: url.includes('/api/transcripts/') ? { path: 'Scribe/x.md', etag: 'a', content: '' } : undefined }))
+        await crash()
+        await vi.waitFor(() => expect(root.textContent).toMatch(/Your recording of .* is kept on this device/), { timeout: 10000 })
+        showConfirmation.mockResolvedValue(false)
+        signOut()
+        await vi.waitFor(() => expect(showConfirmation).toHaveBeenCalledWith(expect.objectContaining({ name: 'Sign out all the same?' })), { timeout: 10000 })
+        link.remove()
+    }, 30000)
+
+    it('after a normal end nothing is left', async () => {
+        app.unmount()
+        app = createApp(App)
+        app.mount(root)
+        await start('Dictation')
+        await say('Guten Morgen.')
+        await vi.waitFor(() => expect(waiting()).toBe(1))
+        axios.get.mockImplementation(async url => ({ data: url.includes('/api/transcripts/') ? { path: 'Scribe/x.md', etag: 'a', content: editors.at(-1).tiptap.getText() } : undefined }))
+        await stop()
+        await vi.waitFor(() => expect(waiting()).toBe(0))
+    })
+
+    it('signed out in the middle: the page stays, the document is given up, and everything is one file after signing in again', async () => {
+        const navigation = new EventTarget()
+        vi.stubGlobal('navigation', navigation)
+        let user = null
+        vi.stubGlobal('fetch', vi.fn(async url => String(url).endsWith('/api/session') ? new Response(JSON.stringify({ user })) : String(url).includes('csrftoken') ? new Response('{"token":"new"}') : new Response('{"installed":true}')))
+        app.unmount()
+        app = createApp(App)
+        app.mount(root)
+        await start('Dictation')
+        await say('Guten Morgen.')
+        const event = Object.assign(new Event('navigate', { cancelable: true }), { userInitiated: false, destination: { url: `${window.location.origin}/login?redirect_url=x` } })
+        navigation.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(true)
+        await nextTick()
+        expect(editors[0].destroyed).toBe(true)
+        expect(root.textContent).toContain('You have been signed out.')
+        recognizers.at(-1).final('Der Saal kostet 450 Euro.')
+        user = 'anna'
+        window.dispatchEvent(new Event('focus'))
+        await vi.waitFor(() => expect(root.textContent).not.toContain('You have been signed out.'))
+        // Text had stored the beginning
+        axios.get.mockImplementation(async url => ({ data: url.includes('/api/transcripts/') ? { path: 'Scribe/x.md', etag: 'a', content: put().at(-1) ?? '' } : undefined }))
+        await stop()
+        await vi.waitFor(() => expect(put().at(-1)).toMatch(/Guten Morgen\.[^]*Der Saal kostet 450 Euro\./))
+        expect(put().at(-1).match(/Guten Morgen/g)).toHaveLength(1)
+        await vi.waitFor(() => expect(waiting()).toBe(0))
+    })
+
+    describe('the administrators sign out whoever sits still', () => {
+        const told = vi.fn()
+        beforeEach(() => {
+            Object.assign(state.config, { auto_logout: true, session_lifetime: 900 })
+            told.mockReset()
+            window.addEventListener('storage', told)
+        })
+        afterEach(() => {
+            window.removeEventListener('storage', told)
+            delete state.config.auto_logout
+            delete state.config.session_lifetime
+        })
+        function open() {
+            app.unmount()
+            app = createApp(App)
+            app.mount(root)
+        }
+        const answerLook = () => axios.get.mockImplementation(async url => ({ data: url.includes('/api/transcripts/') ? { path: 'Scribe/x.md', etag: 'a', content: editors.at(-1).tiptap.getText() } : undefined }))
+
+        it('whoever is heard is there', async () => {
+            open()
+            expect(told).not.toHaveBeenCalled()
+            await start('Dictation')
+            expect(told.mock.lastCall[0]).toMatchObject({ key: 'lastActive' })
+            expect(Date.now() - JSON.parse(told.mock.lastCall[0].newValue)).toBeLessThan(5000)
+            await say('Guten Morgen.')
+            answerLook()
+            await stop()
+        })
+
+        it('a pause without an end: finished, stored, and said on the page and in the tab', async () => {
+            state.config.session_lifetime = 3
+            open()
+            await start('Dictation')
+            await say('Guten Morgen.')
+            answerLook()
+            await press('Pause')
+            await vi.waitFor(() => expect(root.querySelector('.result')).toBeTruthy(), { timeout: 6000 })
+            await vi.waitFor(() => expect(document.title).toContain('✓ Recording finished'))
+            expect(root.textContent).toContain('Nobody has spoken or touched anything for a while.')
+            expect(editors.at(-1).html).toContain('Guten Morgen.')
+            await vi.waitFor(() => expect(waiting()).toBe(0))
+            // The next one has nothing to do with it
+            state.config.session_lifetime = 900
+            await press('Continue dictating')
+            await vi.waitFor(() => expect(button('Finish')).toBeTruthy())
+            expect(document.title).not.toContain('Recording finished')
+        }, 15000)
+
+        it('it cannot be stored: the tab says so, and in the end nobody has to answer a question', async () => {
+            state.config.session_lifetime = 3
+            open()
+            await start('Dictation')
+            await say('Guten Morgen.')
+            axios.get.mockImplementation(async () => { throw new Error('Network Error') })
+            axios.put.mockImplementation(async () => { throw new Error('Network Error') })
+            await press('Pause')
+            await vi.waitFor(() => expect(document.title).toContain('Not stored yet'), { timeout: 12000 })
+            const leave = () => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented }
+            await vi.waitFor(() => expect(leave()).toBe(false), { timeout: 10000 })
+            // It lies on this device
+            expect(waiting()).toBe(1)
+        }, 30000)
+    })
+
+    it('reading along leaves no trace', async () => {
+        app.unmount()
+        app = createApp(App)
+        app.mount(root)
+        await start('Read along')
+        recognizers.at(-1).final('Guten Morgen.')
+        await new Promise(resolve => setTimeout(resolve, 1200))
+        expect(browser.root.children.size).toBe(0)
     })
 })

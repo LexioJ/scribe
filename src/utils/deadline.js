@@ -63,16 +63,22 @@ function endOfMonth(today, month, year) {
     return new Date(year ? Number(year) : today.getFullYear() + (isOver ? 1 : 0), month + 1, 0)
 }
 
-/** On Monday, "next Friday" is in this week for some people and in the next one for others */
+/**
+ * On Wednesday, "nächsten Freitag" is the one of next week, because the one in two days is "dieser Freitag". "Next Friday" is the one
+ * immediately following, as the Oxford Learner's Dictionary has it. In both languages some people mean the other one, so it is
+ * only a guess: it counts where somebody looks at it, see takeDeadline().
+ */
 function nextWeekday(today, name, which = '') {
     const day = placeIn(WEEKDAYS, name)
     const ahead = (day - weekdayOf(today) + 6) % 7 + 1
     const isThisWeek = weekdayOf(today) + ahead < 7
-    if (/^(nächsten|next)$/i.test(which) && isThisWeek) return null
+    if (/^(nächsten|next)$/i.test(which) && isThisWeek) return Object.assign(inDays(today, /^next$/i.test(which) ? ahead : ahead + 7), { isGuess: true })
     if (/^(diesen|this)$/i.test(which) && !isThisWeek) return null
     return inDays(today, ahead)
 }
 
+/** Said on that very weekday, some count from today */
+const weekAfter = (today, weekday) => placeIn(WEEKDAYS, weekday) === weekdayOf(today) ? null : inDays(nextWeekday(today, weekday), 7)
 const dayNextWeek = (today, weekday) => inDays(today, 7 - weekdayOf(today) + placeIn(WEEKDAYS, weekday))
 
 /** What may follow after "bis" or "by", and the day it means; null if that is not clear. The first one that fits counts. */
@@ -80,10 +86,11 @@ const RULES = [
     [`${NAMED}${DAY}(?:\\.|st|nd|rd|th)? ?(?:of )?${MONTH}${YEAR}`, (today, weekday, day, month, year) => dateFor(today, { weekday, day: numberOf(DAYS, day), month: monthOf(month), year })],
     [`${NAMED}${MONTH} (?:the )?${DAY}(?:st|nd|rd|th)?\\b${YEAR}`, (today, weekday, month, day, year) => dateFor(today, { weekday, day: numberOf(DAYS, day), month: monthOf(month), year })],
     [`${NAMED}(\\d{1,2})\\. ?(\\d{1,2})\\.(?: ?(\\d{4}|\\d\\d)\\b)?`, (today, weekday, day, month, year) => dateFor(today, { weekday, day: Number(day), month: Number(month) - 1, year })],
-    // "By Friday the twelfth": only if that Friday is one
-    [`${WEEKDAY},? the ${DAY}(?:st|nd|rd|th)?`, (today, weekday, day) => {
+    // "By Friday the twelfth", "bis nächsten Freitag, den zwölften": only if that Friday is one, or the one after it
+    [`(?:(?:nächsten|next|this) )?${WEEKDAY},? (?:the|den|dem) ${DAY}(?:\\.|st|nd|rd|th)?(?![\\p{L}\\p{N}])(?! ?(?:${oneOf(MONTHS, SHORT_MONTHS)}|\\d))`, (today, weekday, day) => {
         const date = nextWeekday(today, weekday)
-        return date.getDate() === numberOf(DAYS, day) ? date : null
+        const later = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 7)
+        return [date, later].find(one => one.getDate() === numberOf(DAYS, day)) ?? null
     }],
     ['(?:übermorgen|day after tomorrow)', today => inDays(today, 2)],
     ['(?:morgen|tomorrow)', today => inDays(today, 1)],
@@ -91,6 +98,7 @@ const RULES = [
     [`${NEXT_WEEK} ${WEEKDAY}`, dayNextWeek],
     [`${WEEKDAY} (?:${NEXT_WEEK}|(?:of )?next week)`, dayNextWeek],
     [`(?:diesen )?${WEEKDAY} (?:diese[rs]? woche|(?:of )?this week)`, (today, weekday) => nextWeekday(today, weekday, 'this')],
+    [`(?:${WEEKDAY} in einer woche|a week from (?:this )?${WEEKDAY})`, (today, german, english) => weekAfter(today, german ?? english)],
     [`(?:(kommenden|nächsten|diesen|this coming|coming|next|this) )?${WEEKDAY}`, (today, which, weekday) => nextWeekday(today, weekday, which)],
     ['(?:ende (?:der|dieser) woche|wochenende|end of (?:the |this )?week)', today => weekdayOf(today) < 5 ? inDays(today, 4 - weekdayOf(today)) : null],
     [`(?:ende ${NEXT_WEEK}|end of next week)`, today => inDays(today, 11 - weekdayOf(today))],
@@ -133,7 +141,7 @@ const STARTS_LATER = new RegExp(`${NO_LETTER_BEFORE}(?:nach|ab|seit|after|from|s
 const TIME = /^(?:,? (?:um |gegen |at )?(?:\d{1,2}(?:[:.]\d\d)? ?(?:uhr|am|pm|o'clock)|\d{1,2}:\d\d)| ?(?:früh|morgen|vormittags?|mittags?|nachmittags?|abends?|nachts?|(?:at )?noon|(?:at )?midnight|morning|afternoon|evening|night))(?![\p{L}\p{N}])/iu
 
 /** @returns {{start: number, end: number, date: Date|null, hasTime: boolean}|null} null if this is about something else */
-function readPhrase(text, { 0: opening, 1: within, index: start }, today) {
+function readPhrase(text, { 0: opening, 1: within, index: start }, today, takesGuesses) {
     if (!within && RANGE.test(text.slice(0, start))) return null
     const words = text.slice(start + opening.length)
     for (const [form, read] of within ? [WITHIN] : RULES) {
@@ -146,7 +154,7 @@ function readPhrase(text, { 0: opening, 1: within, index: start }, today) {
         if (/^(heute|today)$/i.test(match[0]) && rest && !hasTime) return null
         const isTied = (CAN_BE_TIED.test(match[0]) && !HAS_MONTH.test(match[0]) && IS_TIED.test(rest) && !IS_SEARCH.test(rest)) || (within && STARTS_LATER.test(text.slice(0, start)))
         const date = GOES_ON.test(rest) || isTied ? null : read(today, ...match.slice(1))
-        return { start, end: start + opening.length + match[0].length, date, hasTime }
+        return { start, end: start + opening.length + match[0].length, date: date?.isGuess && !takesGuesses ? null : date, hasTime }
     }
     return null
 }
@@ -171,10 +179,12 @@ function cutOut(text, { start, end }) {
  * @param {Date} today when it was said
  * @returns {{text: string, due: string}} due is a date as in splitDue(), '' if none is mentioned or if it is not
  *   clear; then the text stays as it is. The words stay as well if they also tell the time of day.
+ * @param {{takesGuesses?: boolean}} options "nächsten Freitag" has two meanings. Only where somebody looks at the date before it
+ *   is stored, and is told about the other one, see findNextWeekday().
  */
-export function takeDeadline(text, today) {
+export function takeDeadline(text, today, { takesGuesses = false } = {}) {
     const phrases = [
-        ...[...text.matchAll(OPENING)].map(match => readPhrase(text, match, today)).filter(Boolean),
+        ...[...text.matchAll(OPENING)].map(match => readPhrase(text, match, today, takesGuesses)).filter(Boolean),
         ...[...text.matchAll(STILL_TODAY)].map(({ 0: { length }, index }) => ({ start: index, end: index + length, date: today, hasTime: TIME.test(text.slice(index + length)) })),
         ...[...text.matchAll(PROMISED)].filter(({ index }) => !NO_PROMISE.test(text.slice(0, index))).map(({ 0: { length }, 1: isLater, index }) => ({ start: index, end: index + length, date: inDays(today, isLater ? 2 : 1), hasTime: TIME.test(text.slice(index + length)) })),
     ].sort((a, b) => a.start - b.start)
@@ -187,9 +197,24 @@ export function takeDeadline(text, today) {
 }
 
 /** "Angebote bis Mittwoch einholen" → "Angebote einholen (bis Mi., 30. Dez. 2026)" */
-export function dateTask(text, today) {
-    const { text: words, due } = takeDeadline(text, today)
+export function dateTask(text, today, options) {
+    const { text: words, due } = takeDeadline(text, today, options)
     return withDue(words, due)
+}
+
+const NEXT_DAY = new RegExp(`${NO_LETTER_BEFORE}(?:nächste[nmr]?|next) ${WEEKDAY}(?![\\p{L}\\p{N}])`, 'giu')
+/**
+ * Where somebody has said "nächsten Freitag", and that may be two days.
+ *
+ * @returns {Array<{said: string, due: string, other: string}>} due: what we take for it, other: the other one of the two
+ */
+export function findNextWeekdays(text, today) {
+    return [...text.matchAll(NEXT_DAY)].flatMap(([said, weekday]) => {
+        const [german, english] = ['nächsten', 'next'].map(which => nextWeekday(today, weekday, which))
+        if (!german.isGuess) return []
+        const [due, other] = (/^next/i.test(said) ? [english, german] : [german, english]).map(toDue)
+        return [{ said, due, other }]
+    })
 }
 
 const ALONE = /^(.*\S)\s*\((?:noch |gleich )?(heute|today|morgen|tomorrow|übermorgen)(?: noch)?\)\.?$/iu

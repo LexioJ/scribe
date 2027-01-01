@@ -7,19 +7,23 @@ import { newId } from '../utils/notes.js'
  * What belongs to the notes of a call, but not into the shared document:
  * suggestions of the AI, what is settled (groups of versions, see fitGroup()),
  * what stands in the chat, as it is now and as it was sent, marks of changes,
- * whether the text is far behind the voices, see createDelayWatch(), and who is
- * writing something down right now, see createWhoWrites().
+ * `changed`: entries that may no longer hold, see changedLater.js,
+ * whether the text is far behind the voices, see createDelayWatch(), who is
+ * writing something down right now, see createWhoWrites(), and new topics that do
+ * not stand in the document yet, see createAskedTopics().
  *
  * Either only in this browser, or on the server for everybody who works on it.
  * Changes are functions from one state to the next. They may run several times, so
  * they must not do anything else. If such a function returns null, there is nothing
  * left to do. change() tells the state it was applied to in the end, or null.
  */
-export const EMPTY = { suggestions: [], handled: [], sent: [], changes: [], isLate: false, writing: [] }
+export const EMPTY = { suggestions: [], handled: [], sent: [], changes: [], changed: [], isLate: false, writing: [], topics: [] }
 
 const LOOK_MS = 3000
-/** Nobody sees the page: every tenth look is enough */
+/** Nobody sees the page: every tenth look is enough … */
 const HIDDEN_LOOKS = 10
+/** … but whoever writes the call is often in another tab, and the others wait for the topics they have asked for */
+const HIDDEN_LOOKS_OF_OWNER = 3
 const TIMEOUT_MS = 10_000
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 8000
@@ -154,6 +158,8 @@ export function createSharedNotes({
                     const next = apply(base)
                     if (!next) return null
                     if (await put({ ...next, changes: [...base.changes, mark].slice(-MAX_CHANGES) })) return base
+                    // It may have been our own request of before that was faster: a proxy gives up waiting, and the server does it all the same
+                    if (state.changes.includes(mark)) return base
                 }
             } catch (err) {
                 if (!(err instanceof NoAnswer) || isOver) throw err
@@ -185,7 +191,7 @@ export function createSharedNotes({
 
     const timer = setInterval(() => {
         looks++
-        if (!document.hidden || looks % HIDDEN_LOOKS === 0) sync()
+        if (!document.hidden || looks % (isOwner ? HIDDEN_LOOKS_OF_OWNER : HIDDEN_LOOKS) === 0) sync()
     }, LOOK_MS)
     sync()
 

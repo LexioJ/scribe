@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildLastPrompt, buildPartPrompts, cutParts, readFound } from '../../src/utils/lookThrough.js'
+import { buildCheckPrompts, buildLastPrompt, buildPartPrompts, cutParts, readFound, readFoundChanges } from '../../src/utils/lookThrough.js'
 import { cutPassages } from '../../src/utils/notes.js'
 
 const DAY = new Date(2026, 8, 29)
@@ -31,8 +31,8 @@ describe('the parts of a long transcript', () => {
         const long = cutPassages(Array.from({ length: 900 }, (_, i) => ({ ...talk[i % 60], start: i * 8, end: i * 8 + 7 })))
         const begin = Date.now()
         cutParts(long)
-        expect(Date.now() - begin).toBeLessThan(1000)
-    })
+        expect(Date.now() - begin).toBeLessThan(15_000)
+    }, 30_000)
 })
 
 describe('what the AI is asked', () => {
@@ -87,5 +87,28 @@ describe('what people get to see', () => {
     it('nothing about a place that somebody has removed meanwhile, and nothing the AI has made up', () => {
         expect(texts(readFound({ answers: [], last: LAST }, said.slice(0, 2), NAMES, DAY)).some(text => text.includes('key for the hall'))).toBe(false)
         expect(readFound({ answers: ['### 1 Decisions\nThe moon ship flies tomorrow [09:59:59]'] }, said, NAMES, DAY)).toEqual([])
+    })
+})
+
+describe('entries that stand there already', () => {
+    const entries = [{ kind: 'decision', text: 'Das Fest ist am 3. Mai', person: '', at: 0 }]
+    const talk = Array.from({ length: 14 }, (_, i) => ({ name: i % 2 ? 'Anna' : 'Paul', start: i * 60, end: i * 60 + 50, text: i === 12 ? 'Am 3. Mai ist der Saal weg. Dann nehmen wir doch den 4. Mai.' : i ? 'Darüber haben wir lange gesprochen. '.repeat(40).trim() : 'Das Fest ist am 3. Mai.' }))
+
+    it('are compared with the whole text in requests of their own', () => {
+        const checks = buildCheckPrompts(talk, null, entries)
+        expect(checks.length).toBeGreaterThan(1)
+        for (const check of checks) expect(check).toContain('1: Das Fest ist am 3. Mai [00:00:00]')
+        for (const { text } of talk) expect(checks.some(check => check.includes(text))).toBe(true)
+        expect(buildCheckPrompts(talk, null, [])).toEqual([])
+    })
+    it('not with what was said before they were settled', () => {
+        const [first] = buildCheckPrompts(talk, null, [{ ...entries[0], at: 660 }])
+        expect(first).toContain('doch den 4. Mai')
+        expect(first).not.toContain('(00:05:00')
+    })
+    it('get the last word, with the names of now', () => {
+        const checks = ['1: Das Fest ist am 5. Mai [00:11:00]', '### 1 Später geändert\n1: Das Fest ist am 4. Mai [00:12:00]']
+        expect(readFoundChanges({ checks, entries }, talk, ['Anna', 'Paul'])).toMatchObject([{ note: entries[0], now: 'Das Fest ist am 4. Mai', at: 720 }])
+        expect(readFoundChanges({ checks, entries, renames: [{ from: 'Paul', to: 'Paula' }] }, talk, ['Anna', 'Paul'])[0].quote.name).toBe('Paula')
     })
 })

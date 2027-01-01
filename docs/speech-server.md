@@ -1,6 +1,14 @@
 # Speech server for more accurate transcripts
 
-Scribe can send a recording to your own server after a meeting and replace the live text with a more accurate one, including who spoke. Tested with [ScribeCrate](https://github.com/hwdsl2/scribecrate) and German recordings.
+Scribe can send a recording to your own server after a meeting and replace the live text with a more accurate one, including who spoke. This is what people get from it:
+
+- **A better text a while after the meeting**, with punctuation and with the voices told apart. The topics and headings they have put into the transcript stay in their place
+- **Text from audio and video files** they have already
+- **An answer if nobody has spoken**: if the server hears no voice either, Scribe says so and does not go on trying
+
+You do not need a speech server for the text during a meeting, for the sound of a tab in Chrome, or for opening transcripts of other programs (SRT, VTT). Without one, nobody tells the voices apart: people click whoever is speaking.
+
+Tested with [ScribeCrate](https://github.com/hwdsl2/scribecrate) and German recordings.
 
 ## Start it
 

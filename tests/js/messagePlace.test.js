@@ -31,8 +31,26 @@ it('an error stays in sight, whatever comes after it', () => {
     expect(seen()).toEqual(['error'])
 })
 
+it('at a finished transcript they lie over the bar of Nextcloud as well: below it stand the title, the buttons and the player', () => {
+    show('<div class="workspace--finished"></div>', message('undo', 15), message('success', 80))
+    for (const { top, marginTop } of all()) expect([top, parseFloat(marginTop)]).toEqual(['0px', 2])
+    expect(seen()).toEqual(['undo'])
+    show('<div class="workspace--finished"></div>', message('success', 15), message('error', 80), message('undo', 145))
+    expect(seen()).toEqual(['error'])
+    // Above a dialog they are where they were, there is no bar in sight
+    show('<div class="workspace--finished"></div><div class="modal-mask"></div>', message('undo', 15), message('success', 80))
+    expect([all().map(({ top }) => top), seen()]).toEqual([['15px', '80px'], ['undo', 'success']])
+})
+
 it('without these buttons, all of them are where they were', () => {
     show('<header class="result"></header>', message('undo', 15), message('success', 80))
     expect(all().map(({ top }) => top)).toEqual(['15px', '80px'])
     expect(seen()).toEqual(['undo', 'success'])
+})
+
+it('the timeline never lies over the player, which sticks at the top while the page scrolls', () => {
+    const rule = (file, name) => parse(readFileSync(`src/components/${file}.vue`, 'utf8')).descriptor.styles[0].content.match(new RegExp(`(?:^|\\n)\\.${name} \\{([^}]*)\\}`))[1]
+    expect(rule('SoundPlayer', 'player')).toMatch(/z-index: [1-9]/)
+    // Its own order, for names, bars and the line of the sound, counts only within it
+    expect(rule('TranscriptOverview', 'overview')).toContain('isolation: isolate')
 })

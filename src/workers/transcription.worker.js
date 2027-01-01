@@ -8,8 +8,8 @@
  */
 
 import { lookOnlyAtWindow } from '../utils/whisperFrames.js'
+import { toSegment } from '../utils/heardText.js'
 import { createJoint } from '../utils/whisperJoint.js'
-import { dropSounds } from '../utils/whisperWords.js'
 
 // Polyfill Node.js modules and browser globals BEFORE importing transformers.js
 // This MUST be at the top level, before any imports
@@ -245,19 +245,6 @@ function sendSegment(text, start, end, speaker, words) {
   })
 }
 
-/**
- * If nothing real is left, there is no segment, rather than an empty or
- * garbage-only one. The speaker is assigned later. The words only help with
- * their times, and if nothing was filtered out of the text.
- */
-function toSegment(ready) {
-  const text = (ready?.words ?? []).map(word => word.text).join(' ')
-  const filteredText = collapseRepeatedPhrases(dropSounds(text))
-  if (!filteredText) return null
-  const areUseful = text === filteredText && ready.words.every(word => word.start !== null)
-  return { text: filteredText, start: ready.start, end: ready.end, speaker: null, words: areUseful ? ready.words : null }
-}
-
 function sendWords(ready) {
   const segment = toSegment(ready)
   if (segment) sendSegment(segment.text, segment.start, segment.end, segment.speaker, segment.words)
@@ -370,34 +357,6 @@ async function initialize(modelName = 'Xenova/whisper-base') {
   }
 }
 
-/**
- * Collapse Whisper's classic repetition loop: on windows that are mostly
- * silence/near-silence, the model can get stuck regenerating the same phrase
- * over and over (e.g. the same sentence 16x in one window). Splits text into
- * sentence-ish units and drops any unit that's identical (case/whitespace
- * normalized) to the immediately preceding one — since every consecutive
- * repeat gets dropped as it's encountered, this collapses a repeated run of
- * any length down to a single occurrence, not just a fixed cap.
- * @param {string} text - Aggregated window text (already special-token-filtered)
- * @returns {string} Text with consecutive repeated sentences collapsed
- */
-function collapseRepeatedPhrases(text) {
-  const units = text.split(/(?<=[.!?"])\s+/).map(u => u.trim()).filter(Boolean)
-  const result = []
-  let prevNormalized = null
-
-  for (const unit of units) {
-    const normalized = unit.toLowerCase().replace(/\s+/g, ' ').trim()
-    if (normalized === prevNormalized) {
-      continue // Drop the repeat
-    }
-    prevNormalized = normalized
-    result.push(unit)
-  }
-
-  return result.join(' ')
-}
-
 const countWords = (text) => (text ?? '').split(/\s+/).filter(Boolean).length
 
 /**
@@ -418,6 +377,59 @@ function countLoudSeconds(audio) {
     if (Math.sqrt(energy / frame) > 0.01) loudFrames++
   }
   return loudFrames / 10
+}
+
+/**
+ * What Whisper hears in one window, with a second try if it gives up after a word or two
+ *
+ * @returns {Promise<{result: {text: string, chunks: Array}, paddingS: number}>} paddingS: silence in front, to be taken off the times
+ */
+async function recognizeWindow(audioData) {
+  // The main thread sends bounded windows (~WINDOW_SIZE seconds), so this is
+  // a single inference call; chunk_length_s/stride_s only kick in for the
+  // rare oversized flush (buffer-overflow emergency path can send up to 120s).
+  const recognize = (audio) => {
+    recognizedSeconds = audio.length / SAMPLE_RATE
+    return whisperPipeline(audio, {
+    chunk_length_s: 30,
+    stride_s: STRIDE,
+    language: currentLanguage || null, // null = Whisper auto-detect
+    task: 'transcribe',
+    return_timestamps: 'word', // Word timestamps drive overlap stitching below
+    dtype: 'q8',
+      // Mitigates (does not eliminate) Whisper's classic repetition loop on
+      // windows that are mostly silence/near-silence: caps how many times
+      // any 3-token sequence may repeat during generation. Verified against
+      // the installed @huggingface/transformers source (models.js reads
+      // generation_config.no_repeat_ngram_size unconditionally, and
+      // pipelines.js's _call_whisper spreads all extra kwargs straight into
+      // generation_config), so this option is genuinely plumbed through to
+      // Whisper's generate() call, not silently ignored.
+      //
+      // condition_on_prev_tokens (the other generation-side option suggested
+      // for this) does NOT exist anywhere in this transformers.js version's
+      // Whisper generation code (grepped models/whisper/generation_whisper.js
+      // and models.js) — there is nothing to set, so we rely on the
+      // post-processing collapseRepeatedPhrases() below for the rest of the
+      // mitigation instead of a second generation-side knob.
+      no_repeat_ngram_size: 3
+    })
+  }
+  let result = await recognize(audioData)
+  let paddingS = 0
+
+  // Whisper Base sometimes gives up after a word or two when a window starts
+  // in the middle of a word. The same audio works with a little silence first.
+  if (isSuspiciouslyShort(result.text, audioData)) {
+    const padded = new Float32Array(RETRY_SILENCE_S * SAMPLE_RATE + audioData.length)
+    padded.set(audioData, RETRY_SILENCE_S * SAMPLE_RATE)
+    const retried = await recognize(padded)
+    if (countWords(retried.text) > countWords(result.text)) {
+      result = retried
+      paddingS = RETRY_SILENCE_S
+    }
+  }
+  return { result, paddingS }
 }
 
 /**
@@ -450,50 +462,7 @@ async function transcribe(audioData, startTime = 0, stitchFrom = 0, goesOn = fal
       `Transcribing window (${startTime.toFixed(1)}s - ${windowEndTime.toFixed(1)}s)`
     )
 
-    // The main thread sends bounded windows (~WINDOW_SIZE seconds), so this is
-    // a single inference call; chunk_length_s/stride_s only kick in for the
-    // rare oversized flush (buffer-overflow emergency path can send up to 120s).
-    const recognize = (audio) => {
-      recognizedSeconds = audio.length / SAMPLE_RATE
-      return whisperPipeline(audio, {
-      chunk_length_s: 30,
-      stride_s: STRIDE,
-      language: currentLanguage || null, // null = Whisper auto-detect
-      task: 'transcribe',
-      return_timestamps: 'word', // Word timestamps drive overlap stitching below
-      dtype: 'q8',
-        // Mitigates (does not eliminate) Whisper's classic repetition loop on
-        // windows that are mostly silence/near-silence: caps how many times
-        // any 3-token sequence may repeat during generation. Verified against
-        // the installed @huggingface/transformers source (models.js reads
-        // generation_config.no_repeat_ngram_size unconditionally, and
-        // pipelines.js's _call_whisper spreads all extra kwargs straight into
-        // generation_config), so this option is genuinely plumbed through to
-        // Whisper's generate() call, not silently ignored.
-        //
-        // condition_on_prev_tokens (the other generation-side option suggested
-        // for this) does NOT exist anywhere in this transformers.js version's
-        // Whisper generation code (grepped models/whisper/generation_whisper.js
-        // and models.js) — there is nothing to set, so we rely on the
-        // post-processing collapseRepeatedPhrases() below for the rest of the
-        // mitigation instead of a second generation-side knob.
-        no_repeat_ngram_size: 3
-      })
-    }
-    let result = await recognize(audioData)
-    let paddingS = 0
-
-    // Whisper Base sometimes gives up after a word or two when a window starts
-    // in the middle of a word. The same audio works with a little silence first.
-    if (isSuspiciouslyShort(result.text, audioData)) {
-      const padded = new Float32Array(RETRY_SILENCE_S * SAMPLE_RATE + audioData.length)
-      padded.set(audioData, RETRY_SILENCE_S * SAMPLE_RATE)
-      const retried = await recognize(padded)
-      if (countWords(retried.text) > countWords(result.text)) {
-        result = retried
-        paddingS = RETRY_SILENCE_S
-      }
-    }
+    const { result, paddingS } = await recognizeWindow(audioData)
 
     // Aggregate the whole window into ONE segment, not one per Whisper chunk.
     // return_timestamps: 'word' above returns one chunk per word; emitting a
@@ -674,6 +643,18 @@ self.addEventListener('message', async (event) => {
           break
         }
         await runTranscription(audio, startTime, stitchFrom, goesOn)
+        break
+
+      case 'hear':
+        // The page puts the windows together itself, and asks for one after the other
+        try {
+          const { result: heard, paddingS } = await recognizeWindow(data.audio)
+          const chunks = heard.chunks?.length || !heard.text ? heard.chunks ?? [] : [{ text: ` ${heard.text.trim()}`, timestamp: [null, null] }]
+          self.postMessage({ type: 'heard', data: { chunks, padding: paddingS } })
+        } catch (error) {
+          if (isMemoryCorruptionError(error)) await reinitializePipeline()
+          self.postMessage({ type: 'heard', data: { error: error.message || String(error) } })
+        }
         break
 
       case 'flush':

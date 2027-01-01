@@ -1,15 +1,20 @@
 import { computed, ref, shallowRef } from 'vue'
 import { runTextTask } from './useAiTask.js'
+import { findAccount, withAccount } from '../utils/accounts.js'
 import { forgetOldNotes, loadNotes, saveNotes } from '../utils/keptNotes.js'
 import { createOwnNotes, createSharedNotes, EMPTY, NoAnswer } from '../talk/sharedNotes.js'
+import { createAskedTopics } from '../talk/askedTopics.js'
 import { createWhoWrites } from '../talk/whoWrites.js'
 import { error, warn } from '../utils/logger.js'
-import { buildNotesPrompt } from '../utils/minutes.js'
-import { readFound } from '../utils/lookThrough.js'
+import { askForChanges } from '../utils/changesElsewhere.js'
+import { changeFor, followChanges, isSameChange, listChangeable, partSince, readChanged, renameChange, saysAll } from '../utils/changedLater.js'
+import { buildChangedPrompt, buildNotesPrompt } from '../utils/minutes.js'
+import { readFound, readFoundChanges } from '../utils/lookThrough.js'
 import { certainLanguage } from '../utils/textLanguage.js'
 import { listBlocks } from '../utils/transcriptDocument.js'
-import { cutPassages, findInChat, findLost, fitEntry, fitGroup, hasSameWords, isPosted, isWrittenDown, newId, pairUp, readSuggestions, renameIn, similarity, updateSuggestions, windowFrom } from '../utils/notes.js'
-import { addNote, changeNote, listPassages, readNotes, removeNote } from '../utils/notesDocument.js'
+import { lineOf, cutPassages, findInChat, findLost, fitEntry, fitGroup, fitLater, hasSameWords, isPosted, isWrittenDown, newId, pairUp, readSuggestions, renameIn, similarity, updateSuggestions, windowFrom } from '../utils/notes.js'
+import { askForNews, needsNews } from '../utils/othersWriting.js'
+import { addNote, changeNote, findSignsIn, listPassages, readNotes, removeNote } from '../utils/notesDocument.js'
 import { findMeant, latestSentence, listRecent, withoutHint } from '../utils/proposal.js'
 import { holdNotes } from '../utils/fewNotes.js'
 import { dayOfTranscript } from '../utils/recordingDay.js'
@@ -30,6 +35,27 @@ const REACTION_S = 5
 const CLAIM_MS = 10_000
 /** What somebody else has done to a note arrives twice: in the document, and on the server */
 const TOGETHER_MS = 30_000
+/** Whoever has typed nothing in a line for so long has stopped. Until then their last words have arrived as well. */
+const QUIET_MS = 5000
+const LOOK_MS = 500
+
+/**
+ * An entry gets another kind, and somebody else has written in its line since.
+ *
+ * @param {object} first as it stood there
+ * @param {object} now as it stands there with their words
+ * @param {object} wanted what this user has saved
+ * @returns {object|null} what they wanted, with the words of the other one. null: both have written something else
+ */
+function mergeWords(first, now, wanted) {
+    if (lineOf(now) === lineOf(first)) return wanted
+    if (lineOf(wanted) === lineOf(first)) {
+        if (wanted.kind !== 'task') return { ...wanted, text: lineOf(now) }
+        const name = `${wanted.person}: `
+        return { ...wanted, text: now.text.startsWith(name) ? now.text.slice(name.length) : now.text }
+    }
+    return wanted.text.includes(first.text) ? { ...wanted, text: wanted.text.replace(first.text, () => now.text) } : null
+}
 /** If all speech stands below one name, it is a single passage for minutes. Shorter ones have better times. */
 const MAX_NAMELESS = 500
 
@@ -102,6 +128,7 @@ function findUnsent({ sent }, list, all) {
  * @param {(change: Function, ...args: any[]) => any} options.inDocument calls the function
  *   with the editor of the shared document; undefined if there is none
  * @param {() => string[]} options.listNames everybody in the call
+ * @param {() => Array<{name: string, user: {id: string}|null}>} options.listPeople … with their accounts
  * @param {(passages: Array) => boolean} options.knowsSpeakers whether the names in the text are right. In the app, often all
  *   speech stands below the name of the user. Then nobody is proposed for a task, instead of the wrong person.
  * @param {() => number} options.delay seconds the text is behind the voice, if somebody knows
@@ -112,7 +139,7 @@ function findUnsent({ sent }, list, all) {
  *   others may use the same browser, and nobody says yes for them. Nextcloud only clears it if somebody signs out there.
  * @param {() => void} options.onNews after the end somebody else has changed something in the document
  */
-export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers = () => true, listRunning = () => [], now = () => 0, delay = () => 0, ownName = '', aiKey, onNews = () => {}, runTask = runTextTask }) {
+export function useLiveNotes({ inDocument, listNames = () => [], listPeople = () => [], knowsSpeakers = () => true, listRunning = () => [], now = () => 0, delay = () => 0, ownName = '', aiKey, onNews = () => {}, runTask = runTextTask }) {
     const notes = shallowRef([])
     const suggested = shallowRef([])
     /** Without what somebody has just written into the document */
@@ -148,6 +175,15 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     /** The text is far behind the voices */
     const isLate = ref(false)
 
+    /** Entries that may no longer hold, because people have settled something else since: { note, now, person, at, quote, isLeft }. It is never changed by itself. */
+    const changed = shallowRef([])
+    const isThere = ({ id, ...note }) => id === undefined ? notes.value.some(other => isSame(other, note)) : suggested.value.some(other => other.id === id)
+    const changes = computed(() => changed.value.filter(({ note, isLeft }) => !isLeft && isThere(note)))
+    /** … those of what stands in the document, without the suggestions */
+    const entryChanges = computed(() => changes.value.filter(({ note }) => note.id === undefined))
+    /** @returns {object|null} what they have settled later about an entry or a suggestion, as long as nobody has decided what becomes of it */
+    const changeOf = (note) => changeFor(changes.value, note)
+
     let store = createOwnNotes({ onState: () => {} })
     let sharedId = null
     let isHelping = false // Somebody else writes down the call
@@ -165,6 +201,8 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     let answeredLength = 0 // … and when it was asked for the last answer
     let answeredUntil = 0 // when the last passage ended that the AI has answered about
     let controller = null
+    let comparing = null // the same for compare()
+    let comparedUntil = 0 // … and until when it has read
     let asking = Promise.resolve(false)
     const spoken = shallowRef(null) // what was said, for the time after the end: then the document is closed. null: nobody has read it
     let spokenOn = null // the day it was said; null if the document does not tell
@@ -172,6 +210,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     /** Voices that have got a name since the document was opened: { from, to, before }, with the suggestions by ID as they were */
     let renames = []
     let grownAt = 0
+    const topics = createAskedTopics({ change: async apply => sharedId === null ? null : store.change(apply) })
     const whoWrites = createWhoWrites({ name: ownName, change: async apply => sharedId === null ? null : store.change(apply) })
 
     /**
@@ -198,6 +237,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         readLength = stored?.readLength ?? 0
         answeredLength = stored?.answeredLength ?? 0
         answeredUntil = stored?.answeredUntil ?? 0
+        comparedUntil = stored?.comparedUntil ?? 0
         hasRest.value = stored?.hasRest ?? false
         spoken.value = null
         spokenOn = null
@@ -208,10 +248,16 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         size = readSize()
         grownAt = 0
         notes.value = stored?.notes ?? [] // until the document tells
-        keep(stored ? { ...EMPTY, suggestions: stored.suggestions, handled: stored.handled, sent: stored.sent } : EMPTY, options.sharedId ?? null)
+        keep(stored ? { ...EMPTY, suggestions: stored.suggestions, handled: stored.handled, sent: stored.sent, changed: stored.changed ?? [] } : EMPTY, options.sharedId ?? null)
         look()
         lost.value = null // that was before
         taken = []
+        // The minutes of a call open in a new tab
+        if (!stored && !isHelping && notes.value.length) {
+            askForChanges(id).then((found) => {
+                if (fileId === id && found.length) store.change(state => ({ ...state, changed: followChanges(state.changed, found) }))
+            })
+        }
     }
 
     /** Only in this browser, or with an id on the server for everybody who works on the notes */
@@ -241,20 +287,23 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         if (state.sent.length < sent.value.length) sentBefore = { list: sent.value, at: Date.now() }
         sent.value = state.sent
         handled = state.handled
+        changed.value = state.changed ?? []
         isLate.value = state.isLate ?? false
         whoWrites.show(state.writing)
+        topics.show(state.topics)
         remember()
     }
 
     function remember() {
         if (isHelping) return
         saveNotes(fileId, {
-            sharedId, notes: notes.value, suggestions: suggested.value, sent: sent.value, handled: [...ownHandled, ...handled], since, isBehind, askedAt, readLength, answeredLength, answeredUntil, answeredAt: answeredAt.value, hasRest: hasRest.value,
+            sharedId, notes: notes.value, suggestions: suggested.value, sent: sent.value, handled: [...ownHandled, ...handled], changed: changed.value, since, isBehind, askedAt, readLength, answeredLength, answeredUntil, comparedUntil, answeredAt: answeredAt.value, hasRest: hasRest.value,
         })
     }
 
     /** Others may have changed something. @param {boolean} isOwn this browser has just done it */
     function look(isOwn = false) {
+        lookForPeople()
         const found = inDocument(readNotes) ?? notes.value
         if (JSON.stringify(found) === JSON.stringify(notes.value)) return
         // If nobody else works on it, it was the same person, in the text
@@ -331,6 +380,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
             answeredAt.value = new Date()
             aiState.value = 'waiting'
             remember()
+            if (!isBehind) compare()
             return true
         } catch (err) {
             if (own.signal.aborted) return false
@@ -340,6 +390,37 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         } finally {
             if (controller === own) controller = null
         }
+    }
+
+    /**
+     * Whether what stands there still holds after what was said since the last time, see changedLater.js. Behind the usual request, so
+     * nobody waits longer for suggestions, and never more often than every second one. Nobody has asked for it, so a failure is no
+     * news: the next request reads the same once more.
+     */
+    async function compare() {
+        const all = isOpen ? readPassages() : spoken.value ?? []
+        const entries = listChangeable(notes.value, all, untouched.value)
+        // Nothing changes before it is settled, and a goodbye changes nothing
+        const first = Math.min(...entries.map(({ at }) => at))
+        const isWorthIt = lengthOf(all.filter(({ start, end }) => start > first && end > comparedUntil)) >= MIN_REST_CHARS
+        const part = isWorthIt ? partSince(all, Math.max(comparedUntil, first - 1)) : null
+        if (comparing || !part || (isOpen && !part.isLong)) return
+        const own = comparing = new AbortController()
+        try {
+            const answer = await runTask(buildChangedPrompt(part.text, certainLanguage(all.map(({ text }) => text).join('\n')), entries), { signal: own.signal })
+            if (own.signal.aborted) return
+            const later = readChanged(answer, part.passages, entries, { people: listNames() }).map(renamedChange)
+            comparedUntil = part.until
+            if (later.length) await store.change(state => ({ ...state, changed: followChanges(state.changed, later) }))
+            remember()
+        } catch (err) {
+            if (!own.signal.aborted) warn('The AI did not say whether the entries still hold', err)
+            return
+        } finally {
+            if (comparing === own) comparing = null
+        }
+        // A long text needs several
+        if (!isOpen) await compare()
     }
 
     /**
@@ -369,12 +450,15 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
      * @param {object} read see readFound()
      * @param {string[]} read.replaced IDs of suggestions from a try before that had no answer about some parts. What nobody has
      *   touched of them gives way, otherwise both versions of what was changed later stand there.
-     * @returns {Promise<{count: number, ids: string[]}>} how many of the suggestions are new, and the IDs of all that were found
+     * @returns {Promise<{count: number, ids: string[], hints: number}>} how many of the suggestions are new, the IDs of all that were
+     *   found, and about how many entries something else was said later that nobody knew before
      */
     async function addFound({ replaced = [], ...read }) {
         const passages = spoken.value ?? []
         const found = readFound(read, passages, listNames(), spokenOn).map(note => renamed({ ...note, id: newId() }))
+        const later = readFoundChanges(read, passages, listNames()).map(renamedChange)
         const before = suggested.value.filter(isInSight).map(({ id }) => id)
+        const known = entryChanges.value
         await store.change((state) => {
             const [older, kept] = [true, false].map(is => state.suggestions.filter(({ id }) => replaced.includes(id) === is))
             const now = updateSuggestions({ suggestions: kept, found, ...settledIn([...ownHandled, ...state.handled]), range: { from: Infinity, to: -Infinity }, passages, today: spokenOn })
@@ -382,10 +466,10 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
             const ids = new Map(pairUp(older, now.filter(note => !kept.includes(note))).map(([{ id }, note]) => [note, id]))
             // It has chosen the most important ones of the whole text, so none of them is held back
             const chosen = new Set(pairUp(found, now.filter(({ isHeld }) => isHeld)).map(([, note]) => note))
-            return { ...state, suggestions: now.map(({ isHeld, ...note }, i) => ({ ...note, id: ids.get(now[i]) ?? note.id, ...(isHeld && !chosen.has(now[i]) && { isHeld }) })) }
+            return { ...state, changed: followChanges(state.changed, later), suggestions: now.map(({ isHeld, ...note }, i) => ({ ...note, id: ids.get(now[i]) ?? note.id, ...(isHeld && !chosen.has(now[i]) && { isHeld }) })) }
         })
         const added = suggestions.value.filter(({ id }) => !before.includes(id) || replaced.includes(id)).map(({ id }) => id)
-        return { count: added.filter(id => !before.includes(id)).length, ids: added }
+        return { count: added.filter(id => !before.includes(id)).length, ids: added, hints: entryChanges.value.filter(change => !known.includes(change)).length }
     }
 
     /**
@@ -413,8 +497,8 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     }
 
     function stopAsking() {
-        controller?.abort(new Error('Not needed any more'))
-        controller = null
+        for (const own of [controller, comparing]) own?.abort(new Error('Not needed any more'))
+        controller = comparing = null
     }
 
     /** The choice counts for all calls of this user in this browser, except for encrypted ones */
@@ -443,8 +527,43 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
 
     function add(note) {
         look()
-        inDocument(addNote, note)
+        inDocument(addNote, linked(note))
         look(true)
+    }
+
+    /** What people have answered if two have the same name: note → account, null: it stays a name. Until the page is closed. */
+    const answers = shallowRef(new Map())
+    const keyOf = (note) => note.id ?? `${note.at} ${lineOf(note)}`
+    /** Changes with everybody who comes, see accountFor() */
+    const present = shallowRef([])
+    /** @param {Array} now after the end nobody else may know them */
+    function lookForPeople(now = listPeople()) {
+        if (!now.length) return
+        if (JSON.stringify(now) !== JSON.stringify(present.value)) present.value = now
+    }
+
+    /** The account of whoever has a task. The AI does not know it, and nobody guesses, see accounts.js. */
+    function linked(note, suggestion = note) {
+        if (note.kind !== 'task' || !note.person) return withAccount(note, null)
+        // Another name than the one people have been asked about
+        const answer = suggestion.person === note.person ? answers.value.get(keyOf(suggestion)) : undefined
+        return withAccount(note, note.userId ?? answer ?? findAccount(note.person, present.value).userId)
+    }
+
+    /** @returns {{userId: string|null, choices: Array<{name: string, userId: string}>}} choices: whom people have to choose from */
+    function accountFor(note) {
+        if (note.kind !== 'task' || !note.person) return { userId: null, choices: [] }
+        const known = note.userId ?? answers.value.get(keyOf(note))
+        if (known !== undefined) return { userId: known, choices: [] }
+        const found = findAccount(note.person, present.value)
+        // What stands in the document is as it stands there
+        return note.id === undefined ? { ...found, userId: null } : found
+    }
+
+    /** @param {string|null} userId null: nobody has to be chosen, the name is enough */
+    async function chooseAccount(note, userId) {
+        if (note.id === undefined && userId !== null) return changeNow(note, { ...note, userId })
+        answers.value = new Map(answers.value).set(keyOf(note), userId)
     }
 
     /** What is settled, for updateSuggestions(). It stands in the document, also if nobody has suggested it, or it is out of the way. */
@@ -467,6 +586,8 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         }, note)
     }
 
+    const renamedChange = (change) => renames.filter(({ from }) => !listNames().includes(from)).reduce((now, { from, to }) => renameChange(now, from, to), change)
+
     /**
      * A voice has got its name. The document has it already, here follows what stands only in this browser.
      *
@@ -476,13 +597,13 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         const own = { from, to, before: new Map() }
         store.change((state) => {
             for (const note of state.suggestions) if (renameIn(note, from, to) !== note) own.before.set(note.id, note)
-            return { ...state, suggestions: state.suggestions.map(note => renameIn(note, from, to)) }
+            return { ...state, suggestions: state.suggestions.map(note => renameIn(note, from, to)), changed: (state.changed ?? []).map(change => renameChange(change, from, to)) }
         })
         renames = [...renames, own]
         look(true)
         return () => {
             renames = renames.filter(other => other !== own)
-            store.change(state => ({ ...state, suggestions: state.suggestions.map(note => own.before.get(note.id) ?? note) }))
+            store.change(state => ({ ...state, suggestions: state.suggestions.map(note => own.before.get(note.id) ?? note), changed: (state.changed ?? []).map(change => renameChange(change, to, from)) }))
             look(true)
         }
     }
@@ -505,20 +626,123 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         }
     }
 
+    /** The entry that waits until somebody else has stopped writing in its line: { note, kind, hasStayed }, see whenQuiet() */
+    const waitingFor = shallowRef(null)
+    const moves = new Set()
+    /** Until when they wait at most: during a recording as long as it takes, see settled() */
+    let deadline = Infinity
+    /** When somebody has last done something in this line; whoever only has the cursor there may just be reading, so that counts once */
+    const lastSign = (note, begun) => {
+        const signs = inDocument(findSignsIn, note)
+        return Math.max(signs?.typedAt ?? -Infinity, signs?.hasCursor ? begun : -Infinity)
+    }
+    const isBusy = (note, begun) => Date.now() - lastSign(note, begun) < QUIET_MS
+
+    /**
+     * Under another heading a line is written anew, and what somebody else is typing in it in that moment would be lost. So it asks
+     * for what is new, waits until they have stopped, and goes there by itself.
+     *
+     * @param {object} first the note as it stands in the document
+     * @param {object} wanted
+     * @returns {Promise<{current: object|undefined, changed: object|null}>} both with what the others have made of it meanwhile. Without
+     *   current it is an entry of its own: both have written something else, or somebody has removed the old one. null: there is nothing
+     *   left to write. If they go on for too long, it keeps its kind.
+     */
+    async function whenQuiet(first, wanted) {
+        const begun = Date.now()
+        let current = first
+        let hasStayed = false
+        // By the list before: with every word of theirs it is less like the one it was in the beginning
+        const goAlong = (list) => { current = pairUp(list, notes.value, fitLater).find(([other]) => other === current)?.[1] ?? findMoved(current) }
+        if (inDocument(needsNews)) {
+            const list = notes.value
+            await inDocument(askForNews)
+            checkEditable()
+            look()
+            goAlong(list)
+        }
+        const merge = () => mergeWords(renamed(first), current, renamed(wanted))
+        while (current && isBusy(current, begun) && merge()) {
+            if (Date.now() >= deadline) {
+                hasStayed = true
+                break
+            }
+            waitingFor.value = { note: current, kind: wanted.kind }
+            const list = notes.value
+            await sleep(LOOK_MS)
+            checkEditable()
+            look()
+            goAlong(list)
+        }
+        const merged = current && merge()
+        // Whoever has removed it has seen it, but not what this user has just typed
+        if (!merged) return { current: undefined, changed: current || lineOf(wanted) !== lineOf(first) ? renamed(wanted) : null }
+        if (!hasStayed) return { current, changed: merged }
+        const changed = { ...merged, kind: current.kind }
+        waitingFor.value = { note: changed, kind: wanted.kind, hasStayed }
+        return { current, changed }
+    }
+
     /**
      * If somebody else was faster, both versions stay. But if they have only put it under another
      * heading, the later choice counts: the same words do not stand there twice.
      */
-    async function change(before, wanted) {
+    async function changeNow(before, wanted) {
         checkEditable()
         look()
-        const [note, changed] = [renamed(before), renamed(wanted)]
-        const current = findMoved(note)
+        lookForPeople()
+        // Another name is another account, unless somebody has chosen one
+        const isOther = wanted.person !== before.person && wanted.userId === before.userId
+        const [note, typed] = [renamed(before), linked(renamed(isOther ? withAccount(wanted, null) : wanted))]
+        let [current, changed] = [findMoved(note), typed]
+        waitingFor.value = null
+        // Otherwise at once: the document may be closed right after this
+        if (current && current.kind !== typed.kind && (isBusy(current, Date.now()) || inDocument(needsNews))) {
+            const move = whenQuiet(current, typed)
+            moves.add(move)
+            try {
+                ({ current, changed } = await move)
+            } finally {
+                moves.delete(move)
+                if (!waitingFor.value?.hasStayed) waitingFor.value = null
+            }
+            if (!changed) return
+        }
         const apply = follow(current, [note, changed], entry => [{ ...entry, now: changed }])
         if (current ? !inDocument(changeNote, current, changed) : !findNote(changed)) inDocument(addNote, changed)
         look(true)
         await store.change(apply)
     }
+
+    /**
+     * Somebody has read what was settled later, and has saved the entry in its form. What people have typed always counts, whoever was
+     * faster. It stands there once, also if the AI has suggested it or somebody has accepted it already. If they have left the entry as it
+     * was, it is right.
+     */
+    async function correct(note, wanted) {
+        if (lineOf(note) === lineOf(wanted) && note.kind === wanted.kind) return leaveAsIs(note)
+        const isTwin = other => !isIt(other, note) && isSameChange(other, wanted)
+        const twins = suggested.value.filter(isTwin)
+        // Whoever has typed more than what stands there already keeps it: then theirs takes the place of the other one as well
+        const others = notes.value.filter(isTwin)
+        if (others.some(other => saysAll(other.text, wanted.text))) await remove(note)
+        else {
+            for (const other of others) await remove(other)
+            await changeNow(note, wanted)
+        }
+        await store.change(state => ({
+            ...state,
+            suggestions: twins.reduce(without, state.suggestions),
+            handled: twins.reduce((all, twin) => settle(all, twin, wanted), state.handled),
+            changed: (state.changed ?? []).filter(change => !isIt(change.note, note)),
+        }))
+    }
+
+    /** Somebody has read the hint, and the entry is right as it stands there */
+    const leaveAsIs = (note) => store.change((state) => {
+        const isMeant = change => isIt(change.note, note)
+        return state.changed?.some(isMeant) ? { ...state, changed: state.changed.map(change => isMeant(change) ? { ...change, isLeft: true } : change) } : null
+    })
 
     async function remove(before) {
         checkEditable()
@@ -547,7 +771,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
     async function accept(suggestion, wanted = suggestion) {
         checkEditable()
         look()
-        const changed = renamed(wanted)
+        const changed = linked(renamed(wanted), renamed(suggestion))
         // First into the document: if the call ends now, it is not lost
         const isWritten = !findNote(changed) // that of somebody else may be there already
         if (isWritten) add(changed)
@@ -726,6 +950,7 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         if (aiState.value === 'working') aiState.value = 'waiting'
         const hasMore = isOn && (isBehind || total - answeredLength >= MIN_REST_CHARS)
         if (hasMore && !isLeaving) readRest()
+        else if (isOn && !isLeaving) compare() // everything is read, but maybe not compared
         else if (readsRest) {
             hasRest.value = hasMore
             remember()
@@ -771,6 +996,10 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         /** Who else has a form open right now: { by, kind, person } */
         others: whoWrites.others,
         tellWriting: whoWrites.tell,
+        /** See createAskedTopics() */
+        topics,
+        /** What others have asked for until now, also if nobody would look for some seconds */
+        refreshTopics: async () => { await store.sync(); await store.idle() },
         /** Resolves when no change is on its way any more */
         idle: () => store.idle(),
         /** Whoever writes down the call knows it, see createDelayWatch() */
@@ -803,7 +1032,8 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         readWords: () => isOpen ? [...readPassages(), ...readRunning()] : spoken.value ?? [],
         add: guarded(async (wanted) => {
             checkEditable()
-            const note = renamed(wanted)
+            lookForPeople()
+            const note = linked(renamed(wanted))
             add(note)
             // Only news for those who have left the call already: they do not have the document open
             if (sharedId !== null) store.change(state => ({ ...state, handled: settle(state.handled, note) })).catch(err => warn('Others may not see the new note at once', err))
@@ -812,7 +1042,27 @@ export function useLiveNotes({ inDocument, listNames = () => [], knowsSpeakers =
         addFound,
         /** … and what it is asked about; nothing as long as nobody has read the document */
         listSpoken: () => isOpen ? [] : spoken.value ?? [],
-        change: guarded(change),
+        accountFor,
+        chooseAccount: guarded(chooseAccount),
+        /** People may have come since then, and after the end nothing else looks for them */
+        lookForPeople,
+        change: guarded(changeNow),
+        waitingFor,
+        /** Before the document is closed: resolves when no entry waits for somebody else any more. @param {number} ms so long at most */
+        async settled(ms) {
+            if (!moves.size) return
+            deadline = Date.now() + ms
+            try {
+                await Promise.allSettled([...moves])
+            } finally {
+                deadline = Infinity
+            }
+        },
+        changes,
+        entryChanges,
+        changeOf,
+        correct: guarded(correct),
+        leaveAsIs: guarded(leaveAsIs),
         remove: guarded(remove),
         bringBack: guarded(bringBack),
         /** Ask before a form goes: whatever is typed there would be lost. If not, people get to see that it did not work. */

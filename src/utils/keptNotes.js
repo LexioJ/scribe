@@ -53,13 +53,13 @@ export function forgetOldNotes() {
  *
  * @param {number} fileId
  * @param {boolean} isEmptyToo also if there is nothing left
- * @returns {{notes: Array, sent: Array, sharedId: number|null, suggestions: Array, hasRest: boolean}|null}
- *   sent: see findInChat(); sharedId: see createSharedNotes(); hasRest: see useLiveNotes(). null if there is nothing left
+ * @returns {{notes: Array, sent: Array, sharedId: number|null, suggestions: Array, hasRest: boolean, changed: Array}|null}
+ *   sent: see findInChat(); sharedId: see createSharedNotes(); hasRest and changed: see useLiveNotes(). null if there is nothing left
  */
 export function findKeptNotes(fileId, isEmptyToo = false) {
     const stored = loadNotes(fileId)
     if (!stored || isOld(stored)) return null
-    const { notes = [], sent = [], sharedId = null, hasRest = false } = stored
+    const { notes = [], sent = [], sharedId = null, hasRest = false, changed = [] } = stored
     const suggestions = (stored.suggestions ?? []).filter(suggestion => !notes.some(note => similarity(note, suggestion) === 2))
-    return isEmptyToo || notes.length || suggestions.length || hasRest ? { notes, sent, sharedId, suggestions, hasRest } : null
+    return isEmptyToo || notes.length || suggestions.length || hasRest ? { notes, sent, sharedId, suggestions, hasRest, changed } : null
 }

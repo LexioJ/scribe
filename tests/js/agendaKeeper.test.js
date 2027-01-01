@@ -70,12 +70,13 @@ describe('the rules of the agenda', () => {
         expect(hear(55)[1]).toBe('2 Hiring - done')
     })
 
-    it('what is taken off has to be missing twice', () => {
+    it('what is taken off has to be missing for a while', () => {
         agenda.begin('Budget', 5)
         hear(12)
         agenda.items.splice(0, 2)
         expect(hear(22)).toEqual(['1 Budget 5 now', '2 Hiring - -', '3 Party - -'])
-        expect(hear(32)).toEqual(['1 Party - -', '- Budget 5 removed'])
+        expect(hear(32)[0]).toBe('1 Budget 5 now')
+        expect(hear(42)).toEqual(['1 Party - -', '- Budget 5 removed'])
     })
 
     it('… and a line that stands there already has to go, which writeAgenda() is told', () => {
@@ -83,7 +84,8 @@ describe('the rules of the agenda', () => {
         for (const entry of rules.list()) entry.written = {}
         agenda.items.splice(1, 1)
         hear(11)
-        expect(hear(21)).toEqual(['1 Budget - -', '2 Party - -', '- Hiring - removed withdrawn'])
+        hear(21)
+        expect(hear(31)).toEqual(['1 Budget - -', '2 Party - -', '- Hiring - removed withdrawn'])
     })
 
     it('comes back if the bot has it again', () => {
@@ -108,7 +110,7 @@ describe('the rules of the agenda', () => {
         hear(12)
         agenda.items[0].start = null
         expect(hear(22)[0]).toBe('1 Budget 5 now')
-        expect(hear(32)[0]).toBe('1 Budget 5 -')
+        expect(hear(42)[0]).toBe('1 Budget 5 -')
     })
 
     it('everything done, and the last one is not present any more', () => {
@@ -212,12 +214,12 @@ describe('keeping the document up to date', () => {
         keeper = create()
     })
 
-    it('begins at once and asks every ten seconds', async () => {
+    it('begins at once and asks every two seconds', async () => {
         agenda.begin('Budget', 0)
         await pass(1)
         expect(text()).toContain('1. Budget (00:00:00) – now')
         await pass(30)
-        expect(http.get).toHaveBeenCalledTimes(4)
+        expect(http.get).toHaveBeenCalledTimes(16)
         expect(http.get.mock.calls[0][0]).toBe('/apps/scribe/api/talk/abc/agenda')
         expect(editor.transactions).toHaveLength(1)
     })
@@ -235,6 +237,21 @@ describe('keeping the document up to date', () => {
         expect(stored.size).toBe(0)
     })
 
+    it('one question at a time: a slow answer lets nothing pile up, also after a click, and a server that fails is asked less often', async () => {
+        let answerNow
+        http.get = vi.fn(() => new Promise((resolve, reject) => { answerNow = { resolve, reject } }))
+        await pass(20)
+        keeper.goOn()
+        await pass(10)
+        expect(http.get).toHaveBeenCalledTimes(1)
+        expect(http.get.mock.calls[0][1]).toEqual({ timeout: 5000 })
+        answerNow.reject(new Error('503'))
+        http.get = vi.fn(async () => { throw new Error('503') })
+        now += 30 // the click is over
+        await pass(60)
+        expect(http.get.mock.calls.length).toBeLessThanOrEqual(7)
+    })
+
     it('asks once a minute without the bot, and finds it if somebody switches it on', async () => {
         answer = () => ({ isActive: false, items: [] })
         await pass(60)
@@ -242,6 +259,83 @@ describe('keeping the document up to date', () => {
         answer = () => ({ isActive: true, items: agenda.at(now) })
         await pass(1)
         expect(text()).toContain('1. Budget')
+    })
+
+    describe('the topics', () => {
+        let topics
+        const take = topic => { topics.push(`${topic.title} ${Math.round(topic.at)}`); return true }
+        const begin = () => { topics = []; keeper = createAgendaKeeper({ token: 'abc', fileId: 7, inDocument: change => change(editor), elapsed: () => now, isActive: () => isActive, beginTopic: take }) }
+        beforeEach(begin)
+
+        it('one for each start, in their order, with the title as people have corrected it', async () => {
+            agenda.begin('Budget', 0)
+            await pass(9)
+            editor.type('Hiring', 'New people')
+            agenda.done('Budget', 10); agenda.begin('Hiring', 10)
+            await pass(8)
+            agenda.begin('Budget', 60); agenda.items[0].end = null
+            now = 62
+            await pass(8)
+            expect(topics).toEqual(['Budget 0', 'New people 10', 'Budget 60'])
+        })
+
+        it('a wrong click right after the beginning, and back: the right one begins once more', async () => {
+            agenda.begin('Budget', 0)
+            await pass(5)
+            agenda.begin('Hiring', 5)
+            await pass(5)
+            agenda.begin('Budget', 11)
+            now = 11
+            await pass(8)
+            expect(topics).toEqual(['Budget 0', 'Hiring 5', 'Budget 11'])
+        })
+
+        it('after a reload only what is new, and no title stays in the browser', async () => {
+            agenda.begin('Budget', 0)
+            await pass(9)
+            const before = topics
+            begin()
+            agenda.begin('Party', 11)
+            now = 12
+            await pass(8)
+            expect([before, topics]).toEqual([['Budget 0'], ['Party 11']])
+            expect([...stored.values()].join()).not.toMatch(/Budget|Party/)
+        })
+
+        it('is told again as long as it could not be written', async () => {
+            let isReady = false
+            keeper = createAgendaKeeper({ token: 'abc', fileId: 7, inDocument: change => change(editor), elapsed: () => now, isActive: () => isActive, beginTopic: topic => isReady && take(topic) })
+            agenda.begin('Budget', 0)
+            await pass(5)
+            isReady = true
+            await pass(3)
+            expect(topics).toEqual(['Budget 0'])
+        })
+
+        it('the click in Scribe is its beginning, and is forgotten if the bot does not go on', async () => {
+            agenda.begin('Budget', 0)
+            await pass(20)
+            keeper.goOn()
+            agenda.done('Budget', 22); agenda.begin('Hiring', 22)
+            now = 22
+            await pass(2)
+            expect(topics).toEqual(['Budget 0', 'Hiring 20'])
+            now = 50
+            keeper.goOn()()
+            agenda.begin('Party', 53)
+            now = 53
+            await pass(5)
+            expect(topics.at(-1)).toBe('Party 53')
+        })
+
+        it('the bot forgets everything at the end: no topic comes and none goes', async () => {
+            agenda.begin('Budget', 0)
+            await pass(5)
+            agenda.items.length = 0
+            await pass(3)
+            keeper.finish(() => false)
+            expect(topics).toEqual(['Budget 0'])
+        })
     })
 
     it('an outage changes nothing', async () => {

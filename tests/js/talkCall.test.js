@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const axios = vi.hoisted(() => ({ get: vi.fn() }))
+const session = vi.hoisted(() => ({ makeSure: vi.fn(async () => {}) }))
+vi.mock('../../src/utils/session.js', () => session)
 vi.mock('@nextcloud/axios', () => ({ default: axios }))
 vi.mock('@nextcloud/auth', () => ({ getRequestToken: () => 'token' }))
 vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateOcsUrl: (path, vars) => `/ocs/v2.php${path.replace('{token}', vars.token)}` }))
@@ -93,9 +95,75 @@ describe('a conversation without a call', () => {
         const request = vi.fn(async () => ({ ok: true }))
         vi.stubGlobal('fetch', request)
         await openConversation('abc').sendMessage('Hallo')
-        expect(request).toHaveBeenCalledWith('/ocs/v2.php/apps/spreed/api/v1/chat/abc', expect.objectContaining({ method: 'POST', body: '{"message":"Hallo"}' }))
+        expect(request).toHaveBeenCalledWith('/ocs/v2.php/apps/spreed/api/v1/chat/abc', expect.objectContaining({ method: 'POST', body: expect.stringMatching(/^\{"message":"Hallo","referenceId":"[\da-z]{10,64}"\}$/) }))
         request.mockResolvedValue({ ok: false, status: 403 })
         await expect(openConversation('abc').sendMessage('Hallo')).rejects.toThrow('403')
+    })
+})
+
+describe('a message whose answer got lost', () => {
+    let chat, does
+    /** What Talk does with a request, and what somebody in front of it says about it */
+    beforeEach(() => {
+        chat = []
+        does = 'answers'
+        vi.stubGlobal('fetch', vi.fn(async (address, { method, body }) => {
+            if (does === 'is away') throw new TypeError('Failed to fetch')
+            if (method === 'GET') return { ok: true, status: 200, json: async () => ({ ocs: { data: chat } }) }
+            if (does === 'refuses') return { ok: false, status: 403 }
+            if (does !== 'never arrives') chat.push(JSON.parse(body))
+            return does === 'answers' ? { ok: true, status: 201 } : { ok: false, status: 504 }
+        }))
+    })
+    const said = () => chat.map(({ message }) => message)
+
+    it('it stands in the chat: that is all somebody wanted', async () => {
+        does = 'answers with 504'
+        await openConversation('abc').sendMessage('Beschluss: Saal')
+        expect(said()).toEqual(['Beschluss: Saal'])
+    })
+    it('nobody can look at that moment: whoever presses the button again does not send it twice', async () => {
+        const conversation = openConversation('abc')
+        fetch.mockImplementationOnce(async (address, { body }) => { chat.push(JSON.parse(body)); does = 'is away'; return { ok: false, status: 504 } })
+        await expect(conversation.sendMessage('Beschluss: Kaffee')).rejects.toThrow('504')
+        does = 'answers'
+        // The form may be another one by then
+        await openConversation('abc').sendMessage('Beschluss: Kaffee')
+        expect(said()).toEqual(['Beschluss: Kaffee'])
+        // The same words later are a new message
+        await conversation.sendMessage('Beschluss: Kaffee')
+        expect(said()).toHaveLength(2)
+    })
+    it('it has not arrived: it is sent again, also if it comes twice then it has the same mark', async () => {
+        does = 'never arrives'
+        const conversation = openConversation('abc')
+        await expect(conversation.sendMessage('Beschluss: Tee')).rejects.toThrow('504')
+        does = 'answers'
+        await conversation.sendMessage('Beschluss: Tee')
+        expect(said()).toEqual(['Beschluss: Tee'])
+    })
+    it('nothing stands in the chat yet: Talk answers with 304, and the message is sent', async () => {
+        const conversation = openConversation('abc')
+        fetch.mockImplementation(async (address, { method, body }) => method === 'GET' ? { ok: false, status: 304 } : does === 'answers' ? (chat.push(JSON.parse(body)), { ok: true, status: 201 }) : { ok: false, status: 504 })
+        does = 'never arrives'
+        await expect(conversation.sendMessage('Das Erste')).rejects.toThrow('504')
+        does = 'answers'
+        await conversation.sendMessage('Das Erste')
+        expect(said()).toEqual(['Das Erste'])
+    })
+    it('a command for a bot notifies nobody, also if it has to be sent again. What people post is told as ever.', async () => {
+        const conversation = openConversation('abc')
+        does = 'never arrives'
+        await expect(conversation.sendMessage('done: 2', { isSilent: true })).rejects.toThrow('504')
+        does = 'answers'
+        await conversation.sendMessage('done: 2', { isSilent: true })
+        await conversation.sendMessage('Beschluss: Saal')
+        expect(chat.map(({ message, silent }) => [message, silent])).toEqual([['done: 2', true], ['Beschluss: Saal', undefined]])
+    })
+    it('what Talk refuses is not looked for', async () => {
+        does = 'refuses'
+        await expect(openConversation('abc').sendMessage('Hallo')).rejects.toThrow('403')
+        expect(fetch).toHaveBeenCalledOnce()
     })
 })
 

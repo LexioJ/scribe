@@ -54,6 +54,10 @@ const text = computed(() => engine.value ?? microphoneProblemText(props.problem)
         name: t('scribe', 'No sound was shared'),
         description: t('scribe', 'Choose a browser tab and turn on "Share with tab audio".'),
     },
+    offline: {
+        name: t('scribe', 'There is no connection'),
+        description: t('scribe', 'Nothing was recorded, because the transcript could not be stored. Please try again as soon as the connection is back.'),
+    },
     // Somebody has shared something, and the browser did not get at it: "Timeout starting video source" in Chrome 159
     'share-failed': {
         name: t('scribe', 'Sharing did not work'),

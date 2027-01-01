@@ -3,9 +3,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 
 import { createFakeTiptap } from './fakeTiptap.js'
-import { addNote, changeNote, hasOverview, listPassages, listSaid, readNotes, removeNote, renamePerson } from '../../src/utils/notesDocument.js'
+import { addNote, changeNote, hasOverview, listPassages, listSaid, passTasks, readNotes, removeNote, renameInNotes, renamePerson } from '../../src/utils/notesDocument.js'
 import { readTranscript } from '../../src/utils/minutes.js'
-import { appendSection, assignPerson, continueSection, listSections, splitSection, textWithOverviewAbove } from '../../src/utils/transcriptDocument.js'
+import { appendSection, assignPerson, continueSection, countMentions, listSections, splitSection, textWithOverviewAbove } from '../../src/utils/transcriptDocument.js'
 
 let editor
 const decision = { kind: 'decision', text: 'Die Einführung startet am 1. März.', person: '', at: 751 }
@@ -285,9 +285,86 @@ describe('people mentioned in a line', () => {
         addNote(editor, { kind: 'task', text: 'Saal buchen', person: 'Eva', at: 60 })
         mention('Eva', 'Eva')
         const [note] = readNotes(editor)
-        expect(note).toEqual({ kind: 'task', text: 'Saal buchen', person: 'Eva', at: 60 })
+        expect(note).toEqual({ kind: 'task', text: 'Saal buchen', person: 'Eva', userId: 'eva', at: 60 })
         changeNote(editor, note, { ...note, text: 'Saal reservieren' })
         expect([editor.getText().includes('@Eva: Saal reservieren (00:01:00)'), listMentioned()]).toEqual([true, ['Eva']])
+    })
+})
+
+describe('the account of whoever has a task', () => {
+    const own = { kind: 'task', text: 'Liste schicken', person: 'Pablo Moser', userId: 'pablo', at: 60 }
+    const listAccounts = () => { const found = []; editor.state.doc.descendants((node) => { if (node.type.name === 'mention') found.push(`${node.attrs.label}=${node.attrs.id}`) }); return found }
+    const line = () => editor.getText().split('\n').find(text => /\(00:01:00\)/.test(text))
+    const read = () => readNotes(editor)[0]
+
+    it('is a mention in the document, and is read from there', () => {
+        addNote(editor, own)
+        expect([read(), listAccounts(), line()]).toEqual([own, ['Pablo Moser=pablo'], '@Pablo Moser: Liste schicken (00:01:00)'])
+        // Nobody else in the overview has one
+        addNote(editor, { ...decision, userId: 'pablo' })
+        expect(listAccounts()).toHaveLength(1)
+        expect(readTranscript(editor.getText()).notes.task).toEqual(['Pablo Moser: Liste schicken'])
+    })
+    it.each([['Dr. Eva Berger'], ['Berger, Eva (IT)'], ['Eva: Berger']])('a name may have any letters: %s', (person) => {
+        addNote(editor, { ...own, person })
+        expect(read()).toEqual({ ...own, person })
+    })
+    it('a name nobody could read any more stays a name', () => {
+        addNote(editor, { ...own, person: 'Eva [IT]' })
+        expect([listAccounts(), line()]).toEqual([[], 'Eva [IT]: Liste schicken (00:01:00)'])
+    })
+    it.each([
+        ['from a name', { userId: undefined }, {}, ['Pablo Moser=pablo'], '@Pablo Moser: Liste schicken'],
+        ['to a name', {}, { person: 'Frau Huber', userId: undefined }, [], 'Frau Huber: Liste schicken'],
+        ['to somebody else', {}, { person: 'Nadja Lang', userId: 'nadja' }, ['Nadja Lang=nadja'], '@Nadja Lang: Liste schicken'],
+        ['to somebody with the very same name', {}, { userId: 'pablo2' }, ['Pablo Moser=pablo2'], '@Pablo Moser: Liste schicken'],
+        ['to nobody', {}, { person: '', userId: undefined }, [], 'Liste schicken'],
+        ['from nobody', { person: '', userId: undefined }, {}, ['Pablo Moser=pablo'], '@Pablo Moser: Liste schicken'],
+        ['with other words', {}, { text: 'Plan schicken' }, ['Pablo Moser=pablo'], '@Pablo Moser: Plan schicken'],
+        ['to a decision', {}, { kind: 'decision', text: 'Pablo Moser: Liste schicken', person: '', userId: undefined }, [], 'Pablo Moser: Liste schicken'],
+    ])('changes %s', (what, before, after, accounts, text) => {
+        const note = { ...own, ...before }
+        addNote(editor, note)
+        expect(changeNote(editor, note, { ...own, ...after })).toBe(true)
+        expect([listAccounts(), line()]).toEqual([accounts, `${text} (00:01:00)`])
+    })
+    it('somebody mentioned in the words stays, with and without a person', () => {
+        addNote(editor, own)
+        editor.view.dispatch(editor.state.tr.replaceWith(...(() => { let at; editor.state.doc.descendants((node, pos) => { if (node.isText && node.text.includes('Liste')) at = pos + node.text.indexOf('Liste') }); return [at, at + 5] })(), editor.state.schema.nodes.mention.create({ id: 'eva', label: 'Eva' })))
+        const note = read()
+        expect(note.text).toBe('@Eva schicken')
+        changeNote(editor, note, { ...note, person: '', userId: undefined })
+        expect([listAccounts(), line()]).toEqual([['Eva=eva'], '@Eva schicken (00:01:00)'])
+        changeNote(editor, read(), { ...read(), person: 'Pablo Moser', userId: 'pablo' })
+        expect([listAccounts(), line()]).toEqual([['Pablo Moser=pablo', 'Eva=eva'], '@Pablo Moser: @Eva schicken (00:01:00)'])
+    })
+    it('comes when "Person 2" gets its name, already during the recording', () => {
+        addNote(editor, { ...own, person: 'Person 2', userId: undefined })
+        renamePerson(editor, 'Person 2', 'Pablo Moser', { userId: 'pablo' })
+        expect([read(), listAccounts()]).toEqual([own, ['Pablo Moser=pablo']])
+        // It was somebody else
+        renamePerson(editor, 'Pablo Moser', 'Nadja Lang', { before: 'pablo', userId: 'nadja' })
+        expect(read()).toEqual({ ...own, person: 'Nadja Lang', userId: 'nadja' })
+        renamePerson(editor, 'Nadja Lang', 'Frau Huber', { before: 'nadja' })
+        expect(read()).toEqual({ kind: 'task', text: 'Liste schicken', person: 'Frau Huber', at: 60 })
+    })
+    it('comes with the name of a voice after the end, and what stands beside it stays', () => {
+        appendSection(editor, { ...spoken, speaker: 'B', startTime: 60, endTime: 70 }, 'Person 2')
+        editor.view.dispatch(editor.state.tr)
+        addNote(editor, { ...own, person: 'Person 2', userId: undefined })
+        addNote(editor, { ...own, at: 61, person: 'Pablo Moser', userId: undefined, text: 'Stand schon da' })
+        assignPerson(editor, 'name:Person 2', { name: 'Pablo Moser', userId: 'pablo' }, null, renameInNotes, [], true, passTasks)
+        expect(readNotes(editor).map(({ person, userId }) => [person, userId])).toEqual([['Pablo Moser', 'pablo'], ['Pablo Moser', 'pablo']])
+        assignPerson(editor, 'user:pablo', { name: 'Nadja Lang', userId: 'nadja' }, null, renameInNotes, [], true, passTasks)
+        expect(readNotes(editor).map(({ person, userId }) => [person, userId])).toEqual([['Nadja Lang', 'nadja'], ['Nadja Lang', 'nadja']])
+    })
+    it('nobody guesses if two people have the name', () => {
+        appendSection(editor, { ...spoken, speaker: 'B', startTime: 60, endTime: 70 }, 'Person 2')
+        appendSection(editor, { ...spoken, speaker: 'C', startTime: 80, endTime: 90 }, 'Pablo Moser')
+        addNote(editor, { ...own, userId: undefined })
+        assignPerson(editor, 'name:Person 2', { name: 'Pablo Moser', userId: 'pablo' }, null, renameInNotes, [], true, passTasks)
+        expect(listAccounts()).toEqual(['Pablo Moser=pablo'])
+        expect(read().userId).toBeUndefined()
     })
 })
 
@@ -394,4 +471,31 @@ describe('an overview that has landed below a section', () => {
         renamePerson(editor, 'Person 2', 'Benjamin Berger')
         expect(readNotes(editor).map(({ person, text }) => `${person}: ${text}`)).toEqual(Array(3).fill('Benjamin Berger: anrufen'))
     })
+})
+
+describe('a voice gets its name, and tasks follow the account', () => {
+    const ben = { name: 'Ben Wolf', userId: 'ben2' }
+    const name = (isShared) => assignPerson(editor, 'name:Person 2', ben, null, renameInNotes, [], true, passTasks, isShared)
+    beforeEach(() => {
+        addNote(editor, { ...task, person: 'Ben Wolf' })
+        appendSection(editor, { speaker: 'B', text: 'Gern.', startTime: 20, endTime: 21 }, 'Person 2')
+    })
+    const accounts = () => readNotes(editor).map(({ person, userId }) => [person, userId])
+
+    it('but nobody gets one by the name alone if somebody else who takes part has the same, also without having said anything', () => {
+        name(true)
+        expect(accounts()).toEqual([['Ben Wolf', undefined]])
+        expect(listSections(editor).at(-1)).toMatchObject(ben)
+    })
+    it('if there is only one, the task is theirs', () => {
+        name(false)
+        expect(accounts()).toEqual([['Ben Wolf', 'ben2']])
+    })
+})
+
+it('a task for an account is nothing that was said, also if nothing was recognized', () => {
+    editor.commands.setContent('<h1>Budgetrunde</h1><p><em>Scribe - 25.12.2026, 10:02:00</em></p><hr>')
+    addNote(editor, { ...task, userId: 'miriam' })
+    expect(readNotes(editor)[0].userId).toBe('miriam')
+    expect(countMentions(editor.state.doc)).toBe(0)
 })

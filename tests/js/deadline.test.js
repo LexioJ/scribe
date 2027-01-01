@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dateLine, takeDeadline } from '../../src/utils/deadline.js'
+import { dateLine, takeDeadline, findNextWeekdays } from '../../src/utils/deadline.js'
 
 const MONDAY = new Date(2026, 11, 14, 9, 30)
 const THURSDAY = new Date(2026, 11, 17)
@@ -111,7 +111,7 @@ describe('until when, in the words of a conversation', () => {
         'Protokoll bis Montag der Karwoche schicken', 'Protokoll bis Montag in der Woche darauf schicken', 'Protokoll bis Freitag in KW 47 schicken', 'Protokoll bis Montag der übernächsten Woche schicken', 'nach der Begehung innerhalb von 14 Tagen den Bericht schicken',
         'finish the audit by the end of the week after the holidays', 'sew the costumes by the Friday before the premiere', 'send the list by Monday after Easter', 'send the list by the end of the day after tomorrow', 'finish it by the end of the week after next', 'send the list by the end of the month before the election', 'send it by the Friday after that', 'after the inspection, send the report within 14 days',
         // Several, or none that is possible
-        'Angebote bis Mittwoch oder Donnerstag einholen', 'Angebote bis Mittwoch oder so einholen', 'Angebote bis 1.2. oder 3.2. einholen', 'Angebote bis Mittwoch und Freitag einholen', 'Angebote bis Mittwoch einholen und bis Freitag verteilen', 'Angebote bis Mittwoch in einer Woche einholen',
+        'Angebote bis Mittwoch oder Donnerstag einholen', 'Angebote bis Mittwoch oder so einholen', 'Angebote bis 1.2. oder 3.2. einholen', 'Angebote bis Mittwoch und Freitag einholen', 'Angebote bis Mittwoch einholen und bis Freitag verteilen',
         'Liste bis Ende Jänner, Anfang Februar schreiben', 'Angebote bis Dienstag, 30. Dezember einholen', 'Angebote bis 15. Jänner 2025 einholen', 'Angebote bis 31. Februar einholen',
         'Angebote einholen', 'bis Mittwoch', '',
     ])('leaves alone: %s', text => expect(take(text)).toEqual([text, '']))
@@ -127,14 +127,40 @@ describe('until when, in the words of a conversation', () => {
         ['nach dem Schlüssel bis Freitag suchen', 'nach dem Schlüssel suchen', '2026-12-18'], ['call the school by Friday after lunch', 'call the school after lunch', '2026-12-18'], ['send it by Friday before 5', 'send it before 5', '2026-12-18'], ['send the text within two weeks', 'send the text', '2026-12-28'],
     ])('but still a date: %s', (text, rest, due) => expect(take(text)).toEqual([rest, due]))
 
-    it('does not guess what "next" means', () => {
-        // On Monday, some mean Friday of this week and some mean the one after it
-        expect(take('Protokoll bis nächsten Freitag schicken')).toEqual(['Protokoll bis nächsten Freitag schicken', ''])
-        expect(take('send the minutes by next Friday')).toEqual(['send the minutes by next Friday', ''])
+    it('takes "nächsten Freitag" for the one of next week and "next Friday" for the coming one, but only where somebody looks at it', () => {
+        const [text, english] = ['Protokoll bis nächsten Freitag schicken', 'send the minutes by next Friday']
+        const guess = (text, today) => { const { text: rest, due } = takeDeadline(text, today, { takesGuesses: true }); return [rest, due] }
+        const WEDNESDAY = new Date(2026, 11, 16)
+        for (const day of [MONDAY, WEDNESDAY]) {
+            expect(guess(text, day)).toEqual(['Protokoll schicken', '2026-12-25'])
+            expect(guess(english, day)).toEqual(['send the minutes', '2026-12-18'])
+            // Some people mean the other one
+            expect([take(text, day), take(english, day)]).toEqual([[text, ''], [english, '']])
+        }
+        expect(guess('Protokoll bis diesen Freitag schicken', WEDNESDAY)).toEqual(['Protokoll schicken', '2026-12-18'])
+        expect(guess('Protokoll bis kommenden Freitag schicken', WEDNESDAY)).toEqual(['Protokoll schicken', '2026-12-18'])
         // Here there is only one
-        expect(take('Protokoll bis nächsten Freitag schicken', SATURDAY)).toEqual(['Protokoll schicken', '2027-01-01'])
+        expect(take(text, SATURDAY)).toEqual(['Protokoll schicken', '2027-01-01'])
         expect(take('Protokoll bis nächsten Mittwoch schicken', THURSDAY)).toEqual(['Protokoll schicken', '2026-12-23'])
-        expect(take('send the minutes by next Friday', SATURDAY)).toEqual(['send the minutes', '2027-01-01'])
+        expect(take(english, SATURDAY)).toEqual(['send the minutes', '2027-01-01'])
+        // … and here as well: they have said the day
+        expect(take('send the minutes by next Friday, the 18th', MONDAY)).toEqual(['send the minutes', '2026-12-18'])
+        expect(take('Protokoll bis nächsten Freitag, den 25. schicken', MONDAY)).toEqual(['Protokoll schicken', '2026-12-25'])
+        expect(take('Protokoll bis nächsten Freitag, den 20. schicken', MONDAY)[1]).toBe('')
+    })
+
+    it('counts a week from a day', () => {
+        expect(take('Angebote bis Mittwoch in einer Woche einholen')).toEqual(['Angebote einholen', '2026-12-23'])
+        expect(take('get the offers by a week from Wednesday')).toEqual(['get the offers', '2026-12-23'])
+        expect(take('Angebote bis Montag in einer Woche einholen')[1]).toBe('') // from today, or from the next one
+    })
+
+    it('knows both days', () => {
+        const both = [{ said: 'nächsten Freitag', due: '2026-12-25', other: '2026-12-18' }]
+        expect(findNextWeekdays('Den schick ich am nächsten Freitag.', MONDAY)).toEqual(both)
+        expect(findNextWeekdays('By next Friday.', MONDAY)[0]).toEqual({ said: 'next Friday', due: '2026-12-18', other: '2026-12-25' })
+        expect(findNextWeekdays('Bis Freitag, bis nächsten Freitagabend, bis nächste Woche Freitag.', MONDAY)).toEqual([])
+        expect(findNextWeekdays('Bis nächsten Freitag.', SATURDAY)).toEqual([])
     })
 
     it('knows what day it is', () => {

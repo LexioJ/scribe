@@ -54,6 +54,21 @@ describe('a talk without pauses', () => {
         expect(editor.listCorrections()).toEqual([])
     })
 
+    it('the end reads the document as often with many sections as with few: otherwise the page stands still for seconds', async () => {
+        const reads = async (count) => {
+            await open()
+            const people = [anna, { id: 'B', name: 'Person 2' }]
+            for (let i = 0; i < count; i++) say(people[i % 2], { text: `Das ist Satz ${i}.`, startTime: i * 10, endTime: i * 10 + 4 })
+            expect(editor.getSections()).toHaveLength(count)
+            const visits = vi.spyOn(Object.getPrototypeOf(tiptap.state.doc), 'forEach')
+            expect(editor.listCorrections()).toEqual([])
+            const read = visits.mock.contexts.filter(node => node === tiptap.state.doc).length
+            visits.mockRestore()
+            return read
+        }
+        expect(await reads(40)).toBe(await reads(4))
+    })
+
     it('how long somebody has spoken stays the same', () => {
         talk()
         const { people: [person] } = summarize(editor.getSections())

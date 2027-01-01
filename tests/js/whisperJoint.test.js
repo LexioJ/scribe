@@ -9,7 +9,7 @@ const hear = (words, start) => words.map(([text, from, to]) => chunk(text, from 
 const FIRST = { start: 0, end: 12, stitchFrom: 0, goesOn: true }
 const SECOND = { start: 7, end: 19, stitchFrom: 12 }
 
-describe('real joints: Whisper Base with artificial voices, what it said in both windows', () => {
+describe('real joints: Whisper Base and Cohere Nano with artificial voices, what they said in both windows', () => {
     it.each(cases.map(joint => [joint.is, joint]))('%s', (_, { is, never, windows }) => {
         const joint = createJoint()
         const text = windows.map(({ words, ...window }, i) => textOf(joint.add(words.map(([word, from, to]) => ({ text: word, timestamp: [from, to] })), { ...window, goesOn: i === 0 }))).join(' ')
@@ -28,6 +28,73 @@ describe('the last words of a window', () => {
 
     it('are replaced by what the next one hears', () => {
         expect(textOf(start().add(hear([...begin.slice(1, 3), ['970', 11.2, 12.2], ['Euro.', 12.2, 12.6]], 7), SECOND))).toBe('970 Euro.')
+    })
+    it('a long number that was cut in the middle is the same one, also if its middle lies far behind', () => {
+        const joint = createJoint()
+        joint.add(hear([['das', 9, 9.2], ['Sommerfest?', 9.3, 10.2], ['2000', 11, 11.6]], 0), FIRST)
+        expect(textOf(joint.add(hear([['Sommerfest?', 9.3, 10.2], ['2345,60', 11, 14.1], ['Euro', 14.1, 14.4]], 7), SECOND))).toBe('2345,60 Euro')
+    })
+    it('… but another number is not, even if it seems to begin there', () => {
+        const joint = createJoint()
+        joint.add(hear([['Nummer', 9.5, 10.2], ['0664', 10.6, 11.7]], 0), FIRST)
+        expect(textOf(joint.add(hear([['Nummer', 9.5, 10.2], ['12345678', 10.7, 14.4]], 7), SECOND))).toBe('0664 12345678')
+    })
+    describe('an amount that was cut, and the recognizer has added its “Euro.” by itself', () => {
+        const joined = (first, second) => {
+            const joint = createJoint()
+            return `${textOf(joint.add(hear(first, 0), FIRST))} ${textOf(joint.add(hear(second, 7), SECOND))}`.trim()
+        }
+        it.each([
+            // What stood in the text after an hour, with times that are made up. The real ones are in whisperJoints.json.
+            ['Um 2234,60 Euro, ja,', [['Um', 10.4, 10.7], ['2000', 10.8, 11.4], ['Euro.', 11.4, 11.7]], [['Um', 10.4, 10.7], ['2234,60', 10.8, 13.8], ['Euro,', 13.8, 14.1], ['ja,', 14.2, 14.4]]],
+            ['769,60 Euro. 759,60 Euro, glaube', [['769,60', 7.6, 9.9], ['Euro.', 9.9, 10.2], ['769', 10.8, 11.4], ['Euro.', 11.4, 11.7]], [['769,60', 7.6, 9.9], ['Euro.', 9.9, 10.2], ['759,60', 10.8, 13.4], ['Euro,', 13.4, 13.7], ['glaube', 13.8, 14.1]]],
+            // The piece of it seems to end earlier than what is held back
+            ['Um 2234,60 Euro', [['Um', 8.6, 8.8], ['2000', 8.9, 10.7], ['Euro.', 11.1, 11.7]], [['Um', 8.6, 8.8], ['2234,60', 8.9, 12.6], ['Euro', 12.6, 12.9]]],
+            // Real windows of the better recognizer, its last word 0.3 s earlier. German says the 5 of 45 first.
+            ['kostet sicher 500 Euro, und', [['kostet', 10.76, 11.21], ['sicher', 11.21, 11.4], ['5', 11.5, 11.6], ['Euro.', 11.6, 11.7]], [['kostet', 10.76, 11.22], ['sicher', 11.22, 11.4], ['500', 11.5, 12.29], ['Euro,', 12.29, 12.64], ['und', 12.77, 12.96]]],
+            // The word in front of it was heard to its end
+            ['das andere sind 740 Euro', [['das', 9.9, 10.1], ['andere', 10.1, 10.4], ['sind', 10.4, 11.05], ['7', 11.05, 11.4], ['Folgo.', 11.4, 11.7]], [['sind', 9.7, 10.4], ['740', 10.7, 12.5], ['Euro', 12.5, 12.9]]],
+            ['stehen nur 45.000.', [['stehen', 10.77, 11.21], ['nur', 11.21, 11.37], ['25.000', 11.37, 11.6], ['Euro.', 11.6, 11.7]], [['stehen', 10.77, 11.21], ['nur', 11.21, 11.37], ['45.000.', 11.37, 13.01]]],
+        ])('%s', (text, first, second) => expect(joined(first, second)).toBe(text))
+
+        it('what somebody has really said twice stays', () => {
+            const first = [['Es', 7.5, 7.7], ['sind', 7.7, 8], ['2000', 9.5, 10.6], ['Euro,', 10.7, 11.2]]
+            expect(joined(first, [...first, ['nein,', 12.1, 12.4], ['2300', 12.6, 14], ['Euro.', 14, 14.4]])).toBe('Es sind 2000 Euro, nein, 2300 Euro.')
+            // … also if the next window has not heard the first one again
+            expect(joined(first, [['2300', 12.2, 13.6], ['Euro.', 13.6, 14]])).toBe('Es sind 2000 Euro, 2300 Euro.')
+            expect(joined([['2000,', 10.2, 11], ['nein,', 11.2, 11.7]], [['2300', 12.1, 13.5], ['Euro.', 13.5, 14]])).toBe('2000, nein, 2300 Euro.')
+        })
+        it.each([
+            // The next window has heard both, so the first one is no piece.
+            ['um 5, um 50 Leute', [['um', 9.9, 10.1], ['5,', 10.2, 10.6], ['um', 10.8, 11]], [['um', 9.9, 10.1], ['5,', 10.2, 10.6], ['um', 10.8, 11], ['50', 11.1, 12.2], ['Leute', 12.3, 12.6]]],
+            ['Zimmer 1, Zimmer 12 ist', [['Zimmer', 10.2, 10.6], ['1,', 10.7, 11], ['Zimmer', 11.1, 11.5]], [['Zimmer', 10.2, 10.6], ['1,', 10.7, 11], ['Zimmer', 11.1, 11.5], ['12', 11.6, 12.3], ['ist', 12.4, 12.6]]],
+            ['at 2, at 2:30 then', [['at', 10.5, 10.7], ['2,', 10.8, 11.1], ['at', 11.2, 11.4]], [['at', 10.5, 10.7], ['2,', 10.8, 11.1], ['at', 11.2, 11.4], ['2:30', 11.5, 12.4], ['then', 12.5, 12.8]]],
+            ['von 1 von 12 Leuten', [['von', 10.7, 10.9], ['1', 11, 11.3], ['von', 11.4, 11.6]], [['von', 10.7, 10.9], ['1', 11, 11.3], ['von', 11.4, 11.6], ['12', 11.7, 12.3], ['Leuten', 12.4, 12.7]]],
+            ['um 20 Euro, um 200 Euro', [['um', 10, 10.2], ['20', 10.3, 10.7], ['Euro,', 10.7, 10.9]], [['um', 10, 10.2], ['20', 10.3, 10.7], ['Euro,', 10.7, 10.9], ['um', 11, 11.2], ['200', 11.3, 12.2], ['Euro', 12.2, 12.5]]],
+            // … or in other words
+            ['um 20, um 25 Leute', [['um', 10.2, 10.4], ['20,', 10.5, 10.9], ['um', 11, 11.2]], [['um', 10.2, 10.4], ['zwanzig,', 10.5, 10.9], ['um', 11, 11.2], ['25', 11.3, 12.3], ['Leute', 12.4, 12.7]]],
+        ])('both stay where the same word stands before each of them: %s', (text, first, second) => expect(joined(first, second)).toBe(text))
+        it('no number is lost in random talks that say the same word before each of them', () => {
+            const talks = ['um 2000, um 2300', 'um 5, um 50', 'von 20 bis 200', 'von 1 von 12', 'Zimmer 1, Zimmer 12, Zimmer 14', 'je 5, je 50', 'um 20 Euro, um 200 Euro', 'at 2, at 2:30', 'die 1 die 11 die 1']
+            for (let seed = 1; seed <= 3000; seed++) {
+                const next = random(seed)
+                let at = 9 + next() * 2.5
+                const said = ['ja', 'also', ...talks[seed % talks.length].split(' '), 'das', 'passt', 'dann', 'so'].map((word) => {
+                    const length = 0.12 + 0.2 * (word.match(/\d/g)?.length ?? 0) + 0.03 * word.length
+                    const from = at
+                    at += length + next() * 0.12
+                    return [word, from, from + length]
+                })
+                const jitter = () => (next() - 0.5) * 0.2
+                const hearAll = (from, to) => said.filter(([, start, end]) => start >= from && end <= to).map(([word, start, end]) => [word, start + jitter(), end + jitter()])
+                const numbers = (words) => words.filter((word) => /\d/.test(word)).join(' ')
+                const written = joined(hearAll(0, 12), hearAll(7, 19)).split(' ')
+                expect(numbers(written), `seed ${seed}: ${written.join(' ')}`).toBe(numbers(said.map(([word]) => word)))
+            }
+        })
+        it('another number is not the end of this one: rather twice than lost', () => {
+            expect(joined([['Nummer', 9, 9.7], ['0664', 9.8, 11.2], ['Danke.', 11.3, 11.7]], [['Nummer', 9, 9.7], ['12345678', 9.9, 14.4]])).toBe('Nummer 0664 Danke. 12345678')
+        })
     })
     it('are written if the next one leaves them out', () => {
         expect(textOf(start().add(hear([['Danke.', 14, 14.4]], 7), SECOND))).toBe('900 Danke.')

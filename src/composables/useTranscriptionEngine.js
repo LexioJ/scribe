@@ -10,20 +10,24 @@
 import { ref, shallowRef, computed, watch } from 'vue'
 import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
+import { placeOf, settingsLater, settingsNow } from '../utils/settingsNow.js'
 import { debug, warn, error } from '../utils/logger.js'
 
 // Import engines
+import { useBetterTranscription } from './useBetterTranscription.js'
 import { useClientSideTranscription } from './useClientSideTranscription.js'
 import { useWhisperLiveKitAdapter } from './engines/WhisperLiveKitAdapter.js'
 import { useWebSpeechAdapter } from './engines/WebSpeechAdapter.js'
+import { isBetterReady } from '../utils/betterChoice.js'
 import { Provider, engineOrder } from '../utils/engineChoice.js'
 import { Cancelled, NoEngine, whyNoEngine } from '../utils/engineProblem.js'
 import { asksFirst } from '../utils/browserPack.js'
 import { followPack, isThere, loadPack, mayLook, needsPack, pack, prepareRecognizer, takeArrival, wasInVain, whenKnown } from '../utils/languagePack.js'
 import { watchWait } from '../utils/lateStart.js'
 import { LONG_LOADING_MS, QUESTION_TOLD_MS, STILL_LOADING_MS } from '../utils/startLimits.js'
+import { isKeptPage } from '../utils/offlineStart.js'
 import { findModel } from '../utils/modelCache.js'
-import { checkWebSpeechAvailability, mapToBcp47 } from '../utils/webSpeech.js'
+import { checkWebSpeechAvailability, hearsTracks, mapToBcp47 } from '../utils/webSpeech.js'
 import { tellError, tellNews } from '../utils/tell.js'
 
 export { Provider }
@@ -180,6 +184,8 @@ export function useTranscriptionEngine(options = {}) {
         return browserCapabilities.value
     }
 
+    const isMicrophone = ({ source = 'microphone' }) => source === 'microphone'
+
     /** What the user has to wait for while the given engine connects */
     function stepFor(provider) {
         return provider === Provider.WEBSPEECH ? 'microphone' : provider === Provider.TRANSFORMERS ? 'model' : 'preparing'
@@ -192,6 +198,8 @@ export function useTranscriptionEngine(options = {}) {
      */
     async function prepare(provider, config, waiting) {
         if (provider === Provider.WHISPERLIVEKIT) return config.wsUrl.trim() ? null : 'no-server'
+        // It would open the microphone instead
+        if (provider === Provider.WEBSPEECH && !isMicrophone(config) && !hearsTracks()) return 'no-tracks'
         if (provider === Provider.WEBSPEECH) return prepareRecognizer(mapToBcp47(config.language), waiting)
         if (typeof WebAssembly !== 'object') return 'failed'
         return { missing: 'no-model', offline: 'offline' }[await findModel()] ?? null
@@ -228,22 +236,23 @@ export function useTranscriptionEngine(options = {}) {
 
         switch (provider) {
             case Provider.TRANSFORMERS:
-                return useClientSideTranscription()
+                return config.hasBetter ? useBetterTranscription() : useClientSideTranscription()
 
             case Provider.WHISPERLIVEKIT:
                 return useWhisperLiveKitAdapter(config.wsUrl)
 
             case Provider.WEBSPEECH:
-                return useWebSpeechAdapter({ language: config.language })
+                return useWebSpeechAdapter({ language: config.language, wantsMarks: true, ...(!isMicrophone(config) && { getTrack: () => config.getSound?.()?.getAudioTracks()[0] ?? null }) })
 
             default:
                 throw new Error(`Unknown provider: ${provider}`)
         }
     }
 
-    function announce(provider, more = '') {
+    function announce(provider, config, more = '') {
         const providerName = {
-            [Provider.TRANSFORMERS]: t('scribe', 'Whisper (browser)'),
+            // For whoever has chosen the better one, that is not Whisper
+            [Provider.TRANSFORMERS]: config.hasBetter ? t('scribe', 'Recognition in your browser') : t('scribe', 'Whisper (browser)'),
             [Provider.WHISPERLIVEKIT]: t('scribe', 'WhisperLiveKit (server)'),
             [Provider.WEBSPEECH]: t('scribe', 'Browser speech recognition (on-device)')
         }[provider]
@@ -298,7 +307,9 @@ export function useTranscriptionEngine(options = {}) {
         return own
     }
 
-    async function replace(old, failed, config, connectOptions) {
+    async function replace(old, failed, wanted, connectOptions) {
+        // The better recognition needs some seconds to begin, and what is said meanwhile is lost
+        const config = { ...wanted, hasBetter: false }
         const isNeeded = () => !isEnding && engine.value === old && old?.connectionState?.value !== ConnectionState.CONNECTED
         for (const provider of engineOrder(config.chosen, config)) {
             if (provider === failed) continue
@@ -318,7 +329,7 @@ export function useTranscriptionEngine(options = {}) {
             if (isPaused) await new Promise(resolve => { onResume = resolve })
             if (!isNeeded()) return
             const own = createEngine(provider, config)
-            announce(provider, options.tellMore?.(failed))
+            announce(provider, config, options.tellMore?.(failed))
             const isReady = await connectEngine(own, provider, config, connectOptions).then(() => true, (err) => {
                 error(`Engine: ${provider} could not take over`, err)
                 return false
@@ -368,7 +379,7 @@ export function useTranscriptionEngine(options = {}) {
      * behind this: the recognizer of the browser, which does it while it connects, and the end of connect() for all others.
      */
     async function waitForClick(unlessCancelled, needsClick) {
-        if (!waited.isTooLong() && !needsClick?.()) return
+        if (!waited.isTooLong() && !await (needsClick && unlessCancelled(needsClick()))) return
         connectStep.value = 'confirm'
         await unlessCancelled(new Promise((resolve) => { startNow = resolve }))
         waited.startOver()
@@ -377,7 +388,9 @@ export function useTranscriptionEngine(options = {}) {
     /**
      * Use the best engine that works.
      *
-     * @param {() => boolean} connectOptions.needsClick what comes next only works shortly after a click, and that is too long ago
+     * @param {() => MediaStream|null} connectOptions.getSound for everything but the microphone: what is recorded. It is there only after
+     *   connect(), then begin() has to be called.
+     * @param {() => boolean|Promise<boolean>} connectOptions.needsClick what comes next only works shortly after a click, and that is too long ago. It may try it
      * @throws {NoEngine|Cancelled} or the refusal of the microphone
      */
     async function connect(connectOptions = {}) {
@@ -410,13 +423,34 @@ export function useTranscriptionEngine(options = {}) {
 
         const { provider: chosen, config } = loadProviderConfig()
         if (connectOptions.language) config.language = connectOptions.language
-        Object.assign(config, { chosen, source: connectOptions.source || 'microphone' })
+        const hasBetter = await unlessCancelled(isBetterReady(config.language))
+        Object.assign(config, { chosen, source: connectOptions.source || 'microphone', getSound: connectOptions.getSound, hasBetter, readsAlong: Boolean(connectOptions.readsAlong) })
 
-        const order = [...await unlessCancelled(listCandidates(chosen, config))]
+        /** As the administrators and this user want it now. A server that takes over later in this recording is this one as well. */
+        const readAnew = () => {
+            // Also if the answer comes too late for the start: then it counts for whatever takes over
+            const read = settingsLater().then((now) => {
+                const { provider, ...place } = placeOf({ ...config, provider: config.chosen }, now)
+                Object.assign(config, { wsUrl: place.wsUrl, transcriptionMode: place.transcriptionMode, chosen: provider })
+            })
+            return Promise.race([read, settingsNow().then(now => now && read)])
+        }
+        let order = [...await unlessCancelled(listCandidates(chosen, config))]
+        const isServerFirst = order[0] === Provider.WHISPERLIVEKIT
+        // Only sound for a server has to wait for that. The language pack of the browser has to be asked for right after the click.
+        const hasRead = readAnew()
+        if (isServerFirst) {
+            await unlessCancelled(hasRead)
+            order = [...await unlessCancelled(listCandidates(config.chosen, config))]
+        }
         const reasons = {}
         let cause
         let isLastTry = false
         for (const candidate of order) {
+            if (candidate === Provider.WHISPERLIVEKIT && !isServerFirst) {
+                await unlessCancelled(hasRead)
+                if (!engineOrder(config.chosen, config).includes(candidate)) continue
+            }
             const timers = []
             let isWaiting = false
             const onLoading = () => {
@@ -450,12 +484,12 @@ export function useTranscriptionEngine(options = {}) {
                 continue
             }
             // It listens as soon as it is connected. The others only get sound afterwards, and may need a minute until then.
-            const opensMicrophone = candidate === Provider.WEBSPEECH
+            const opensMicrophone = candidate === Provider.WEBSPEECH && isMicrophone(config)
             if (opensMicrophone) await waitForClick(unlessCancelled)
             // Only if something has failed that should work. What was never there is no news.
-            if (cause) announce(candidate)
+            if (cause) announce(candidate, config)
             activeProvider.value = candidate
-            connectStep.value = stepFor(candidate)
+            connectStep.value = opensMicrophone || candidate !== Provider.WEBSPEECH ? stepFor(candidate) : 'preparing'
             isFallbackActive.value = candidate !== order[0]
             const own = engine.value = createEngine(candidate, config)
             const lost = new Promise((resolve, reject) => { breakStart = reject })
@@ -476,7 +510,7 @@ export function useTranscriptionEngine(options = {}) {
                 cause = err
             }
         }
-        throw new NoEngine(whyNoEngine(reasons, config), cause)
+        throw new NoEngine(whyNoEngine(reasons, { ...config, isKept: isKeptPage() }), cause)
     }
 
     /**
@@ -508,6 +542,14 @@ export function useTranscriptionEngine(options = {}) {
             clearTimeout(timer)
         }
     }
+
+    /** The sound of a tab is there now, see getSound. All others get it through sendAudio(). */
+    function begin() {
+        engine.value?.begin?.()
+    }
+
+    /** For the recognizer of the browser, which does not say so if it is stuck. See noteSound() in WebSpeechAdapter. */
+    const noteSound = ms => engine.value?.noteSound?.(ms)
 
     /** Pause/resume engines that capture audio themselves (Web Speech) */
     function pause() {
@@ -605,6 +647,8 @@ export function useTranscriptionEngine(options = {}) {
         cancel,
         useOther,
         startNow: () => startNow(),
+        begin,
+        noteSound,
         pause,
         resume,
         finish,

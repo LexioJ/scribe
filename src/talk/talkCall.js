@@ -1,3 +1,4 @@
+import { makeSure } from '../utils/session.js'
 import axios from '@nextcloud/axios'
 import { getRequestToken } from '@nextcloud/auth'
 import { generateOcsUrl } from '@nextcloud/router'
@@ -63,16 +64,57 @@ function tabHeader() {
 /** Of Talk: owner and moderator. A guest may moderate as well, but gets no part in Scribe. */
 const MODERATORS = [1, 2]
 
+/** Certainly not done. With any other error, a proxy may have given up, or something behind the message has failed. */
+const isRefusal = status => status < 500 || status === 503
+/** So far back Scribe looks whether its message has arrived */
+const LATEST = 50
+/** message → the mark it was sent with, for those nobody knows about. For all conversations: the form may be another one by then. */
+const unclear = new Map()
+
 function createApi(token) {
     const url = (path) => generateOcsUrl(`/apps/spreed/api/${path}`, { token })
 
     async function ask(method, path, body) {
+        // Talk does not look at the token here, so a message of an old page would go out in the name of whoever is signed in by now
+        await makeSure()
         const response = await fetch(url(path), {
             method,
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'OCS-APIRequest': 'true', requesttoken: getRequestToken(), ...tabHeader() },
             body: body && JSON.stringify(body),
         })
-        if (!response.ok) throw new Error(`Talk refused ${path}: ${response.status}`)
+        // 304: there is nothing in the chat yet
+        if (!response.ok && response.status !== 304) throw Object.assign(new Error(`Talk refused ${path}: ${response.status}`), { isRefused: isRefusal(response.status) })
+        return response
+    }
+
+    /** Whether a message with this mark stands in the chat */
+    async function hasArrived(referenceId) {
+        const response = await ask('GET', `v1/chat/{token}?lookIntoFuture=0&setReadMarker=0&noStatusUpdate=1&markNotificationsAsRead=0&limit=${LATEST}`)
+        return response.status !== 304 && (await response.json()).ocs.data.some(message => message.referenceId === referenceId)
+    }
+
+    /**
+     * In the name of the user. If the answer gets lost, nobody knows whether it stands in the chat, and whoever presses the button
+     * again would send it twice. So every message has a mark, and before it is sent again, Scribe looks for it.
+     *
+     * @param {string} message
+     * @param {{isSilent?: boolean}} options isSilent: it stands in the chat, but Talk notifies nobody about it
+     */
+    async function sendMessage(message, { isSilent = false } = {}) {
+        const key = `${token} ${message}`
+        const before = unclear.get(key)
+        if (before && await hasArrived(before)) return unclear.delete(key)
+        const referenceId = before ?? Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 12)).join('')
+        try {
+            await ask('POST', 'v1/chat/{token}', { message, referenceId, ...(isSilent && { silent: true }) })
+            unclear.delete(key)
+        } catch (err) {
+            if (err.isRefused) throw err
+            unclear.set(key, referenceId)
+            // It may have been only this one answer
+            if (!await hasArrived(referenceId).catch(() => false)) throw err
+            unclear.delete(key)
+        }
     }
 
     /** Everybody who belongs to the conversation, with their sessions if they are there */
@@ -100,8 +142,7 @@ function createApi(token) {
         ask,
         readPeople,
         getRoom: async () => (await axios.get(url('v4/room/{token}'), { headers: tabHeader() })).data.ocs.data,
-        /** In the name of the user */
-        sendMessage: (message) => ask('POST', 'v1/chat/{token}', { message }),
+        sendMessage,
     }
 }
 

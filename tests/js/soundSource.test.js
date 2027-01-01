@@ -4,7 +4,7 @@ vi.mock('@nextcloud/l10n', () => ({ translate: (app, text) => text }))
 
 const speech = vi.hoisted(() => ({ status: 'available', install: null, model: 'missing' }))
 vi.mock('../../src/utils/modelCache.js', () => ({ findModel: async () => speech.model }))
-vi.mock('../../src/utils/webSpeech.js', () => ({
+vi.mock('../../src/utils/webSpeech.js', () => ({ hearsTracks: () => true,
     checkWebSpeechAvailability: async () => speech.status,
     installWebSpeechLanguage: (...args) => speech.install(...args),
     mapToBcp47: language => `${language}-DE`,

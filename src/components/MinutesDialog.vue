@@ -86,7 +86,7 @@
                     </template>
                 </NcNoteCard>
                 <p class="minutes__hint">{{ t('scribe', 'Each line becomes its own paragraph or bullet point.') }} {{ t('scribe', 'You can close this window and go on later: the draft stays.') }}</p>
-                <div v-for="field in shownFields" :key="field.name" class="minutes__field" :data-marked="(!isDraftList(field) && doubt(field) !== '') || undefined">
+                <div v-for="field in shownFields" :key="field.name" class="minutes__field" :data-marked="(!isDraftList(field) && doubt(field) !== '') || laterIn(field).some(({ isOpen }) => isOpen) || undefined">
                     <NcTextField v-if="field.kind === 'fact' && field.fact !== 'agenda'" v-model="values[field.name]" :label="field.name" />
                     <DraftLines
                         v-else-if="isDraftList(field)"
@@ -116,6 +116,25 @@
                         :text-id="`${id}-${field.name}-check`"
                         :reason="doubt(field)"
                         @leave="confirmed.add(drafted.get(field.name))" />
+                    <!-- From the overview, and something else was settled later. As high as it was once it is done: nothing moves away from under the mouse. -->
+                    <div v-for="{ change, isOpen, height } in laterIn(field)" :key="keyOf(change)" :data-later="keyOf(change)" :style="{ minHeight: height ? `${height}px` : undefined }">
+                        <p class="minutes__later">{{ lineOf(change.note) }}</p>
+                        <NoteCard
+                            v-if="isOpen && correcting?.key === keyOf(change)"
+                            is-editing
+                            is-in-review
+                            :note="versionOf(change.note, change)"
+                            :before="change.note"
+                            :people="talkers"
+                            :day="day"
+                            :speeches="change.quote.around"
+                            :said-at="change.quote.at"
+                            :can-show-place="false"
+                            @save="typed => settle(change, field, typed)"
+                            @cancel="closeForm(change)" />
+                        <ChangedHint v-else-if="isOpen" :change="change" :can-edit="!isSaving" @remove="settle(change, field, null)" @change="height => { correcting = { key: keyOf(change), height } }" @leave="leaveEntry(change)" />
+                        <PleaseCheck v-else reason="" :text="lineOf(change.note)" :text-id="`${id}-${keyOf(change)}`" />
+                    </div>
                     <SaidBelow
                         v-if="numbersOf(field).length"
                         class="minutes__numbers"
@@ -203,7 +222,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, reactive, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
 import { translate as t } from '@nextcloud/l10n'
@@ -215,6 +234,8 @@ import ShareIcon from 'vue-material-design-icons/ShareVariant.vue'
 import DownloadIcon from 'vue-material-design-icons/TrayArrowDown.vue'
 import DraftLines from './DraftLines.vue'
 import NoConnection from './NoConnection.vue'
+import ChangedHint from './ChangedHint.vue'
+import NoteCard from './NoteCard.vue'
 import PleaseCheck from './PleaseCheck.vue'
 import SaidBelow from './SaidBelow.vue'
 import { runTextTask } from '../composables/useAiTask.js'
@@ -227,14 +248,17 @@ import { durationText } from '../utils/duration.js'
 import { createEvidence } from '../utils/evidence.js'
 import { fileUrl } from '../utils/fileUrl.js'
 import { error } from '../utils/logger.js'
-import { isRepeatedFrom, splitPerson } from '../utils/notes.js'
+import { isRepeatedFrom, lineOf, splitPerson } from '../utils/notes.js'
 import { toQuestion } from '../utils/openQuestion.js'
 import { buildMergePrompt, buildPrompt, isProse, parseAnswer, placeholderKind, readTranscript, splitText, withoutItemNumbers } from '../utils/minutes.js'
+import { versionOf } from '../utils/changedLater.js'
+import { focusOn } from '../utils/focus.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
 import { findDraft, forgetDraft, keepDraft } from '../utils/keptDrafts.js'
 import { isUnnamed } from '../utils/overview.js'
 import { platformName } from '../utils/platform.js'
 import { titleAlone } from '../utils/purposes.js'
+import { newKey } from '../utils/recordingKey.js'
 import { shareWithConversation } from '../utils/shareWithConversation.js'
 import { markElement } from '../utils/showPassage.js'
 import { tell } from '../utils/tell.js'
@@ -258,12 +282,15 @@ const props = defineProps({
     canName: { type: Boolean, default: true },
     /** The text comes from the captions of a call */
     isFromCaptions: { type: Boolean, default: false },
+    /** Entries of the overview that may no longer hold, see changedLater.js */
+    changes: { type: Array, default: () => [] },
 })
 /**
  * name: the user wants to say who the people without a name are
  * share: others shall read the finished document. File, title
+ * correct: what was settled later takes the place of an entry, in the words somebody has saved, in the overview as well; remove: it was dropped; leave: the entry is right
  */
-const emit = defineEmits(['close', 'name', 'share'])
+const emit = defineEmits(['close', 'name', 'share', 'correct', 'remove', 'leave'])
 
 const TEMPLATE_KEY = 'scribe-template'
 const plain = { escape: false, sanitize: false }
@@ -447,6 +474,60 @@ load()
 
 /** Checked by people already, so the AI is not asked for it */
 const notesFor = ({ note }) => transcript.notes[note]
+/** What of it goes to the AI as right. Not an entry that may no longer hold: then the outdated one would count more than what was said. */
+function certainNotes() {
+    const uncertain = props.changes.map(({ note }) => lineOf(note))
+    return Object.fromEntries(Object.entries(transcript.notes).map(([kind, lines]) => [kind, lines.filter(line => !uncertain.includes(line))]).filter(([, lines]) => lines.length))
+}
+const keyOf = ({ note }) => `${note.kind} ${note.at} ${lineOf(note)}`
+/** Hints somebody has settled here stay in their place: key → { change, field, height } */
+const settledHere = reactive(new Map())
+/** @returns {Array<{change: object, isOpen: boolean, height?: number}>} what was settled later about the entries in this section */
+function laterIn(field) {
+    if (!field.note) return []
+    const lines = (values[field.name] ?? '').split('\n').map(line => line.trim())
+    const open = props.changes.filter(change => change.note.kind === field.note && !settledHere.has(keyOf(change)) && lines.includes(lineOf(change.note)))
+    return [
+        ...open.map(change => ({ change, isOpen: true })),
+        ...[...settledHere.values()].filter(({ change }) => change.note.kind === field.note).map(({ change, height }) => ({ change, height, isOpen: false })),
+    ].sort((a, b) => a.change.note.at - b.change.note.at)
+}
+function settleHere(change) {
+    const element = findLater(change)
+    // The form is much higher than what takes its place
+    settledHere.set(keyOf(change), { change, height: correcting.value?.key === keyOf(change) ? correcting.value.height : element?.offsetHeight ?? 0 })
+}
+/** { key, height }: the hint whose form is open, and how high it was */
+const correcting = shallowRef(null)
+const talkers = transcript.participants.filter(name => !isUnnamed(name)).map(name => ({ name }))
+const findLater = (change) => [...content.value?.querySelectorAll('[data-later]') ?? []].find(({ dataset }) => dataset.later === keyOf(change))
+/** Whoever works without a mouse goes on there */
+async function closeForm(change) {
+    correcting.value = null
+    await nextTick()
+    focusOn(findLater(change)?.querySelector('button, [tabindex]'))
+}
+/** In the draft and in the overview, so that it stands there once and as it is now. @param {object|null} typed as somebody has saved it in the form, null: it was dropped */
+function settle(change, { name, note: kind }, typed) {
+    const { note } = change
+    const [before, after] = [note, typed].map(entry => entry && lineOf(entry))
+    // Typed as it was: then the entry is right
+    if (after === before) {
+        leaveEntry(change)
+        return closeForm(change)
+    }
+    settleHere(change)
+    const swap = lines => lines.flatMap(line => line.trim() !== before ? [line] : after === null || lines.includes(after) ? [] : [after])
+    values[name] = swap(values[name].split('\n')).join('\n')
+    transcript.notes[kind] = swap(transcript.notes[kind])
+    if (!typed) return emit('remove', note)
+    emit('correct', note, typed)
+    closeForm(change)
+}
+function leaveEntry(change) {
+    settleHere(change)
+    emit('leave', change.note)
+}
 /** Entries of the overview without a section. Nobody would notice that they are missing. */
 const homeless = computed(() => KINDS
     .filter(kind => transcript.notes[kind] && !fields.value.some(({ note }) => note === kind))
@@ -533,7 +614,7 @@ function numbersOf(field) {
 const confirmed = reactive(new Set())
 /** How many lines of each section still have to be checked */
 const marks = reactive({})
-const markCount = computed(() => shownFields.value.reduce((sum, field) => sum + (isDraftList(field) ? marks[field.name] ?? 0 : Number(doubt(field) !== '')), 0))
+const markCount = computed(() => shownFields.value.reduce((sum, field) => sum + (isDraftList(field) ? marks[field.name] ?? 0 : Number(doubt(field) !== '')) + laterIn(field).filter(({ isOpen }) => isOpen).length, 0))
 /** The text field somebody was in last: the button that leads to the next mark takes the focus away from it */
 let lastField = null
 function remember({ target }) {
@@ -651,13 +732,14 @@ async function draft() {
         doneCount.value++
         return answer
     }
+    const known = certainNotes()
     const parts = splitText(transcript.body)
     doneCount.value = 0
     taskCount.value = parts.length > 1 ? parts.length + 1 : 1
     step.value = 'working'
     try {
-        let answers = await Promise.all(parts.map(part => run(buildPrompt(sections, part, transcript.notes, spokenLanguage))))
-        if (answers.length > 1) answers = [await run(buildMergePrompt(sections, answers, transcript.notes, spokenLanguage))]
+        let answers = await Promise.all(parts.map(part => run(buildPrompt(sections, part, known, spokenLanguage))))
+        if (answers.length > 1) answers = [await run(buildMergePrompt(sections, answers, known, spokenLanguage))]
         parseAnswer(answers[0], sections, transcript.participants).forEach((text, i) => {
             const { name } = sections[i]
             values[name] = dateLines(dropRepeated(text, sections[i]), sections[i])
@@ -703,18 +785,24 @@ async function create() {
     showNext.value?.$el.focus()
 }
 
+/** The last try nobody has answered. The same document again has the same mark, and by it the server knows whether it has made it already. */
+let pending = null
 async function save() {
     isAsking.value = false
     isSaving.value = true
     saveFailed.value = false
+    const wanted = {
+        fileId: props.file.fileId,
+        template: templateId.value,
+        name: toFileName(documentName()),
+        // An empty bullet point looks like a mistake
+        values: Object.fromEntries(fields.value.map(({ name }) => [name, values[name].trim() || '–'])),
+    }
+    const content = JSON.stringify(wanted)
+    if (pending?.content !== content) pending = { content, attempt: newKey() }
     try {
-        const { data } = await axios.post(generateUrl('/apps/scribe/api/minutes'), {
-            fileId: props.file.fileId,
-            template: templateId.value,
-            name: toFileName(documentName()),
-            // An empty bullet point looks like a mistake
-            values: Object.fromEntries(fields.value.map(({ name }) => [name, values[name].trim() || '–'])),
-        })
+        const { data } = await axios.post(generateUrl('/apps/scribe/api/minutes'), { ...wanted, attempt: pending.attempt })
+        pending = null
         document.value = data
         isInChat.value = shareFailed.value = false
         storeLastTemplate()
@@ -766,6 +854,9 @@ function leaveField(event) {
     close()
 }
 
+/** For whoever takes the dialog away: only this keeps the draft */
+defineExpose({ close })
+
 onBeforeUnmount(() => controller?.abort())
 </script>
 
@@ -799,6 +890,10 @@ onBeforeUnmount(() => controller?.abort())
 .minutes legend {
     margin-bottom: 4px;
     font-weight: 600;
+}
+.minutes__later {
+    margin: 6px 0 0;
+    overflow-wrap: anywhere;
 }
 .minutes__hint {
     color: var(--color-text-maxcontrast);

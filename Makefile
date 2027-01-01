@@ -38,7 +38,7 @@ clean:
 .PHONY: appstore
 appstore: clean test build
 	mkdir -p $(sign_dir)/$(app_name)
-	cp -R appinfo css img js l10n lib resources templates CHANGELOG.md LICENSE README.md $(sign_dir)/$(app_name)/
+	cp -R appinfo css img js l10n lib resources templates CHANGELOG.md LICENSE LICENSES README.md $(sign_dir)/$(app_name)/
 	find $(sign_dir) -name '*.map' -delete
 	find $(sign_dir) -name '*.map.license' -delete
 	find $(sign_dir) -name '.DS_Store' -delete

@@ -51,6 +51,14 @@ export const kindName = (kind) => ({
 
 const plain = { escape: false, sanitize: false } // Vue escapes text itself
 
+/** An entry that gets another kind waits until nobody else is writing in its line: { note, kind, hasStayed } */
+export const waitingText = ({ note: { text }, kind, hasStayed }) => {
+    const note = text.length > 60 ? `${text.slice(0, 60).trimEnd()} …` : text
+    return hasStayed
+        ? t('scribe', '“{note}” stays where it is, because somebody else goes on writing in it.', { note }, undefined, plain)
+        : t('scribe', '“{note}” moves to “{heading}” as soon as nobody else is writing in it.', { note, heading: kindTitle(kind) }, undefined, plain)
+}
+
 /** What somebody else is doing right now: { by, kind, person } */
 export const writingText = ({ by: name, kind, person }) => ({
     decision: () => t('scribe', '{name} is writing down a decision', { name }, undefined, plain),

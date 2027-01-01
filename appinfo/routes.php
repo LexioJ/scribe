@@ -7,6 +7,11 @@ return [
         // Main page
         ['name' => 'page#index', 'url' => '/', 'verb' => 'GET'],
 
+        // Scribe in a window of its own. No extension: Nextcloud would look for a file with that name
+        ['name' => 'worker#script', 'url' => '/worker', 'verb' => 'GET'],
+        ['name' => 'window#manifest', 'url' => '/manifest', 'verb' => 'GET'],
+        ['name' => 'window#icon', 'url' => '/icon/{kind}/{size}', 'verb' => 'GET', 'requirements' => ['size' => '\d+']],
+
         // Settings
         ['name' => 'settings#get', 'url' => '/api/settings', 'verb' => 'GET'],
         ['name' => 'settings#update', 'url' => '/api/settings', 'verb' => 'PUT'],
@@ -19,6 +24,10 @@ return [
 
         ['name' => 'transcript#show', 'url' => '/api/transcripts/{fileId}', 'verb' => 'GET'],
         ['name' => 'transcript#release', 'url' => '/api/transcripts/{fileId}/release', 'verb' => 'POST'],
+
+        // Sound recordings that belong to a transcript
+        ['name' => 'sound#index', 'url' => '/api/transcripts/{fileId}/sounds', 'verb' => 'GET'],
+        ['name' => 'sound#add', 'url' => '/api/transcripts/{fileId}/sounds', 'verb' => 'POST'],
 
         // Calls in Talk
         ['name' => 'talk#show', 'url' => '/api/talk/{token}', 'verb' => 'GET'],
@@ -38,6 +47,8 @@ return [
         ['name' => 'template#delete', 'url' => '/admin/templates/{id}', 'verb' => 'DELETE'],
 
         // More accurate transcript after the recording
+        ['name' => 'session#who', 'url' => '/api/session', 'verb' => 'GET'],
+        ['name' => 'journal#open', 'url' => '/api/journal/open', 'verb' => 'POST'],
         ['name' => 'recording#create', 'url' => '/api/recordings', 'verb' => 'POST'],
         ['name' => 'recording#status', 'url' => '/api/recordings', 'verb' => 'GET'],
         ['name' => 'recording#addChunk', 'url' => '/api/recordings/{id}/chunks/{number}', 'verb' => 'PUT'],
@@ -57,6 +68,7 @@ return [
         // Model Management API
         ['name' => 'model#status', 'url' => '/api/models/status', 'verb' => 'GET'],
         ['name' => 'model#download', 'url' => '/api/models/download', 'verb' => 'POST'],
+        ['name' => 'model#remove', 'url' => '/api/models', 'verb' => 'DELETE'],
         ['name' => 'model#serveFile', 'url' => '/api/models/serve', 'verb' => 'GET'],
     ],
 ];

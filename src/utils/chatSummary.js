@@ -12,14 +12,14 @@ import { KINDS, kindName, kindTitle } from './noteKinds.js'
  * @param {Array<{kind: string, text: string, person: string}>} notes
  * @param {object} options
  * @param {boolean} options.hasBot
- * @param {(name: string) => string|null} options.userIdOf null for guests
+ * @param {(name: string, userId?: string) => string|null} options.userIdOf null for guests, and for an account that is not in the conversation
  */
 export function buildChatMessage(notes, { hasBot, userIdOf }) {
     const isSingle = notes.length === 1
-    const line = ({ kind, text, person }) => {
+    const line = ({ kind, text, person, userId: known }) => {
         const plain = text.replace(/\s+/g, ' ').trim()
         if (kind === 'task') {
-            const userId = person && userIdOf(person)
+            const userId = person && userIdOf(person, known)
             return `- [ ] ${userId ? `@"${userId}" ` : person && `${person}: `}${plain}`
         }
         if (!hasBot) return isSingle ? `**${kindName(kind)}:** ${plain}` : `- ${plain}`

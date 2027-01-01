@@ -32,6 +32,8 @@ class Notifier implements INotifier {
         $subject = match ($notification->getSubject()) {
             'improved' => $l->t('The improved transcript "%s" is ready', [$name]),
             'improvement_failed' => $l->t('The transcript "%s" could not be improved. The text from the recording is unchanged.', [$name]),
+            'no_voice' => $l->t('No voice could be heard in the sound of "%s". The text from the recording is unchanged.', [$name]),
+            'no_voice_import' => $l->t('No voice could be heard in the recording for "%s", so there is no text.', [$name]),
             'transcribed' => $l->t('The transcript "%s" is ready', [$name]),
             'service_off' => $l->t('The recording for "%s" could not be turned into text, because the speech service was switched off.', [$name]),
             'transcription_failed' => $l->t('The recording for "%s" could not be turned into text.', [$name]),

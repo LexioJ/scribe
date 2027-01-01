@@ -1,17 +1,19 @@
 /**
  * Notes made during a call: what was decided, who does what, what it was about.
  *
- * A note is { kind, text, person, at }. `at` is the beginning of the passage it
+ * A note is { kind, text, person, at }, and { userId } if the person is an account, see accounts.js. That one is never compared: the same
+ * note may have it here and not there. `at` is the beginning of the passage it
  * comes from, in seconds; a passage is { name, start, end, text }.
  */
 import { dropDays } from './days.js'
-import { dateTask, takeDeadline } from './deadline.js'
+import { dateTask, findNextWeekdays, takeDeadline } from './deadline.js'
 import { splitDue, withoutDue } from './due.js'
 import { noteSections, parseAnswer, splitText } from './minutes.js'
 import { withDigits } from './phrase.js'
 import { isUnnamed } from './overview.js'
 import { splitSentences } from './sections.js'
-import { isDecision, isPromise, isRequest, splitAtRequest } from './spoken.js'
+import { isAcceptance, isAnnouncement, isDecision, isPromise, isRefusal, isRequest, splitAtRequest, takesOver } from './spoken.js'
+import { findSpokenTo } from './spokenTo.js'
 import { timeRange } from './transcriptDocument.js'
 import { dropWeeks, nameWeeks } from './weeks.js'
 
@@ -138,7 +140,10 @@ export const nameInLine = (name) => new RegExp(isUnnamed(name) ? `(?<![\\p{L}\\p
 export function renameIn(note, from, to) {
     const text = note.text.replace(nameInLine(from), () => to)
     const person = note.person === from ? to : note.person
-    return text === note.text && person === note.person ? note : { ...note, text, person }
+    if (text === note.text && person === note.person) return note
+    // The account was that of the other name
+    const { userId, ...rest } = note
+    return { ...rest, text, person, ...(person === note.person && userId !== undefined ? { userId } : {}) }
 }
 
 /** The same line, maybe under another heading */
@@ -182,6 +187,8 @@ export const fitEntry = ({ now }, note) => fitLater(now, note)
 
 /** Whether the chat has it just like this */
 export const isPosted = ({ then }, note) => ['kind', 'text', 'person'].every(key => then[key] === note[key])
+    // Somebody else with the same name has got the message
+    && (!then.userId || !note.userId || then.userId === note.userId)
 
 /** @returns {Map<object, 'sent'|'outdated'>} the notes that are in the chat; outdated: in an older version */
 export function findInChat(notes, sent) {
@@ -224,8 +231,32 @@ export function readSuggestions(answer, passages, others = [], today = new Date(
         const isTask = kind === 'task'
         const { person, text: words } = isTask ? splitPerson(text, people) : { person: '', text }
         const place = findPlace(words, at, passages)
-        return place ? [{ kind, text: nameWeeks(isTask && today ? dateTask(words, today) : words, today), person: person && whoDoesIt(person, words, place, passages, people), at: place.start }] : []
+        return place ? [{ kind, text: nameWeeks(isTask && today ? dateSuggested(words, place, passages, today) : words, today), person: isTask ? whoDoesIt(person, words, place, passages, people) : '', at: place.start }] : []
     }))
+}
+
+/** What was said a little earlier or later belongs to it: often only the answer says until when */
+const MEANING_SECONDS = 30
+/**
+ * "Nächsten Freitag" may be two days, and a wrong date without a hint is worse than none.
+ *
+ * @param {string} due the date of a task
+ * @returns {{said: string, due: string, other: string}|null} what was said, and both of them; null if the date comes from
+ *   something else
+ */
+export function findOtherMeaning(due, at, passages, today) {
+    if (!due || at === null) return null
+    // Somebody may speak for a minute before the other one answers
+    const until = Math.max(at, passages.findLast(({ start }) => start <= at)?.end ?? at)
+    const isNear = ({ start, end }) => start <= until + MEANING_SECONDS && end >= at - MEANING_SECONDS
+    return passages.filter(isNear).flatMap(({ text }) => findNextWeekdays(text, today)).find(found => [found.due, found.other].includes(due)) ?? null
+}
+
+/** The AI writes "bis nächsten Freitag" as well where nobody has said it like this. Then nobody could tell why it is that day. */
+function dateSuggested(words, place, passages, today) {
+    const guessed = dateTask(words, today, { takesGuesses: true })
+    const certain = dateTask(words, today)
+    return guessed === certain || findOtherMeaning(splitDue(guessed).due, place.start, passages, today) ? guessed : certain
 }
 
 /** Everybody somebody mentions, in this order */
@@ -237,26 +268,135 @@ export const ANSWER_SECONDS = 10
 /** "Danke Jonas, Lukas, klärst du das?": the last name before the request, otherwise one after it */
 export function findAsked(request, people) {
     const [before, after] = splitAtRequest(request)
-    return listNamed(before, people).at(-1) ?? listNamed(after, people)[0]
+    // "Kannst du Jonas anrufen?" does not ask Jonas
+    const last = after.replace(/[\s.,!?…]+$/u, '').match(/(?<!(?:mit|von|für|bei|an|auf|with|for|from|to|of|at) )(?<=[\s,])\p{L}+(?: \p{L}+)?$/u)?.[0] ?? ''
+    return listNamed(before, people).at(-1) ?? listNamed(last, people)[0]
 }
 
 /** "Ich notiere, dass du das machst" */
 const TO_SOMEBODY = /(?<!\p{L})(?:[Dd]u|[Ii]hr|(?<=\p{L},? )Sie|[Yy]ou)(?!\p{L})/u
 
-/** "Jonas, kannst du drei Angebote einholen?" – "Ja, ich hole sie ein.": the AI often takes whoever asks for the one who does it */
+/** How close to what is meant somebody has to be spoken to: "Go for it, Rosie." stands behind it */
+const isBeside = (i, j) => Math.abs(i - j) <= 1
+
+/** "Danke, Miriam." stands beside the next request and has nothing to do with it */
+const IS_COURTESY = /(?<!\p{L})(?:danke|dank|thanks|thank you|hallo|hello|hi|willkommen|welcome|guten (?:morgen|tag|abend)|good (?:morning|afternoon|evening))(?!\p{L})/iu
+
+/**
+ * The one person who is spoken to by name where the task was given, see spokenTo.js.
+ *
+ * @returns {{person: string, words: string}|null} words: what was said there. null if nobody is spoken to, or several people
+ */
+function findSpokenToAbout(task, { name, text }, people) {
+    const sentences = splitSentences(text)
+    const fits = sentences.map(sentence => countTopics(task, sentence))
+    const best = fits.indexOf(Math.max(...fits))
+    const near = sentences.flatMap((sentence, i) => isBeside(i, best) && (i === best || !IS_COURTESY.test(sentence))
+        ? findSpokenTo(sentence, name, people).map(({ person }) => ({ person, i }))
+        : [])
+    const meant = near.some(({ i }) => i === best) ? near.filter(({ i }) => i === best) : near
+    const [first] = meant
+    // "Den Text an Frau Huber schicken" is nothing for her
+    if (!first || meant.some(({ person }) => person !== first.person) || listNamed(task, people).includes(first.person)) return null
+    return { person: first.person, words: sentences.slice(Math.min(first.i, best), Math.max(first.i, best) + 1).join(' ') }
+}
+
+const MAX_ANSWERS = 5
+/** Who says what right after a passage, as long as nobody pauses or asks for something else */
+function listAnswers(place, passages) {
+    const answers = []
+    for (const next of passages.slice(passages.indexOf(place) + 1, passages.indexOf(place) + 1 + MAX_ANSWERS)) {
+        if (next.start - (answers.at(-1) ?? place).end > ANSWER_SECONDS || isRequest(next.text)) break
+        answers.push(next)
+    }
+    return answers
+}
+
+/**
+ * What becomes of a request to somebody. A task in the chat notifies its person, so a wrong one counts far more than an empty field:
+ * the task goes to whoever takes it on, and in case of doubt to nobody.
+ *
+ * @param {string} asked
+ * @param {object} place the passage with the request
+ * @param {string} task what it is about, as far as anybody knows
+ * @returns {string|null|undefined} '' nobody, somebody has said no; null: nobody has said anything about it; undefined: that is unclear
+ */
+export function findTaker(asked, place, passages, task) {
+    const answers = listAnswers(place, passages)
+    const own = answers.findIndex(({ name }) => name === asked)
+    const others = (list) => list.filter(({ name }) => name !== asked && name !== place.name)
+    // "Ich schreibe das auf" is a promise as well, but about something else
+    const takes = ({ text }) => !isRefusal(text) && (takesOver(text) || (isPromise(text) && countTopics(task, text) > 0))
+    const before = others(own < 0 ? answers : answers.slice(0, own))
+    const taker = before.find(takes)
+    if (own < 0) {
+        if (taker) return taker.name
+        // "Nein, Anna ist auf Urlaub"
+        if (before.length && isRefusal(before[0].text)) return ''
+        return before.length && !isAnnouncement(before[0].text) ? undefined : null
+    }
+    const { text } = answers[own]
+    if (taker) return isAcceptance(text) ? undefined : taker.name
+    // "Anna ist da in Wien." – "Ja, die ganze Woche.": this yes is for somebody else
+    if (before.length ? takes(answers[own]) : isAcceptance(text)) return asked
+    // "Nein, da kann ich nicht." – "Dann mache ich es."
+    if (!isRefusal(text)) return undefined
+    return answers.slice(own + 1).find(answer => answer.name !== asked && takesOver(answer.text))?.name ?? ''
+}
+
+/**
+ * "Jonas, kannst du drei Angebote einholen?" – "Ja, ich hole sie ein.": the AI often takes whoever asks for the one who does it.
+ * If nobody is asked by name, it stays as the AI has said.
+ */
 function whoDoesIt(person, task, place, passages, people) {
+    const found = findDoer(person, task, place, passages, people)
+    // "Die Bestätigung an Frau Vogt weiterleiten" is nothing for her, unless the AI says so
+    return found !== person && found && listNamed(task, people).includes(found) ? person : found
+}
+
+function findDoer(person, task, place, passages, people) {
+    const { person: asked, words } = findSpokenToAbout(task, place, people) ?? {}
+    const taken = person && whoTakesIt(person, task, place, passages, people, asked)
+    if (!asked || (taken && taken !== asked && taken !== place.name)) return taken
+    // Whoever says at once that they do it themselves only tells it to somebody
+    if (isPromise(words) && taken !== asked) return taken
+    const isGiven = isRequest(words) || GIVEN.test(words)
+    const taker = findTaker(asked, place, passages, task)
+    // "Mit einer Gruppe schon, Herr Steindl": maybe nobody asks him for anything, so only his own yes counts
+    if (!isGiven && taken !== asked) return taker === asked || (taker && taken && !isPromise(place.text)) ? taker : taken
+    // The AI has read more of it than these rules
+    if (taker === undefined) return taken === asked ? asked : ''
+    if (taker !== null) return taker
+    // Whoever says nothing does not object
+    return asked
+}
+
+/** "Machen Sie bitte den Aushang", "Tamara, ich brauch von dir …" */
+const GIVEN = /(?<!\p{L})(?:\p{L}{3,}en sie (?:bitte|das|den|die|dann|noch)|ich br(?:a|ä)uch\p{L}*|bitte|please|go for it|i need)(?!\p{L})/iu
+
+function whoTakesIt(person, task, place, passages, people, asked) {
     // Whoever speaks for a while may ask for one thing and tell about another
     const [meant] = splitSentences(place.text)
         .map(sentence => ({ sentence, fit: countTopics(task, sentence), isRequest: isRequest(sentence) }))
         .sort((a, b) => b.fit - a.fit || b.isRequest - a.isRequest)
     if (person !== place.name) {
         const isOwn = meant?.fit > 0 && isPromise(meant.sentence) && !TO_SOMEBODY.test(meant.sentence) && !listNamed(meant.sentence, people).includes(person)
-        return isOwn ? place.name : person
+        if (isOwn) return place.name
+        // The passage may be the answer: "Thomas, geht das?" – "Mache ich."
+        const before = passages[passages.indexOf(place) - 1]
+        const isAnswer = before?.name === person && place.start - before.end <= ANSWER_SECONDS && isPromise(place.text) && !isRefusal(place.text)
+        return isAnswer && findSpokenToAbout(task, before, people)?.person === place.name ? place.name : person
     }
     if (isPromise(place.text) || !meant?.isRequest) return person
     const answer = passages[passages.indexOf(place) + 1]
     const hasAnswered = answer && answer.name !== person && answer.start - place.end <= ANSWER_SECONDS
-    return findAsked(meant.sentence, people.filter(name => name !== person)) ?? (hasAnswered ? answer.name : '')
+    if (asked) return person
+    const named = findAsked(meant.sentence, people.filter(name => name !== person))
+    if (named) {
+        const taker = findTaker(named, place, passages, task)
+        return taker === undefined ? '' : taker ?? named
+    }
+    return (hasAnswered && isAcceptance(answer.text) ? answer.name : '')
 }
 
 /** @returns {object|undefined} the passage a suggestion comes from */

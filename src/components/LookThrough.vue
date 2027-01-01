@@ -7,13 +7,18 @@
                 <div :style="{ width: `${run.done / run.total * 100}%` }" />
             </div>
             <!-- When it is ready, nobody knows for certain: it depends on what else the AI has to do -->
-            <p>{{ timeText }} {{ t('scribe', 'Until then you can go on with something else in Scribe. Only keep this page open.') }}</p>
+            <p>{{ timeText }} {{ inTalk ? t('scribe', 'Until then you can go on with something else, also in another conversation. Only keep this page open.') : t('scribe', 'Until then you can go on with something else in Scribe. Only keep this page open.') }}</p>
             <NcButton variant="tertiary" @click="cancel">{{ t('scribe', 'Cancel') }}</NcButton>
             <!-- Below the button, so that it stays where it is -->
             <NoConnection />
         </template>
         <template v-else>
-            <p role="status">{{ text }}</p>
+            <p role="status">{{ text }}<template v-if="isShared && !run">{{ ' ' }}{{ t('scribe', 'Those who work on it see them too.') }}</template></p>
+            <!-- They stand above everything the AI has suggested, and in a long overview nobody sees them from here -->
+            <template v-if="state === 'done' && hintCount">
+                <p>{{ hintCount === 1 ? t('scribe', 'Something else was said later about one entry in the overview.') : t('scribe', 'Something else was said later about {count} entries in the overview.', { count: hintCount }) }}</p>
+                <NcButton class="look__hints" variant="secondary" @click="$emit('show-hint', $event)">{{ hintCount === 1 ? t('scribe', 'Show the entry') : t('scribe', 'Show the next one') }}</NcButton>
+            </template>
             <p v-if="isTextComing">{{ t('scribe', 'This works as soon as the more accurate text is there.') }}</p>
             <NcButton variant="secondary" :disabled="isTextComing" @click="start">
                 <template #icon><SuggestionIcon :size="20" /></template>
@@ -42,11 +47,17 @@ const props = defineProps({
     run: { type: Object, default: null },
     /** No suggestions stand above it, which have this title already */
     hasTitle: { type: Boolean, default: false },
+    /** About how many entries something else was said later, and nobody has decided yet what becomes of them */
+    hintCount: { type: Number, default: 0 },
     /** The more accurate text is on its way and takes the place of this one */
     isTextComing: { type: Boolean, default: false },
+    /** After a call */
+    inTalk: { type: Boolean, default: false },
+    /** Others work on the notes as well, and see what the AI suggests */
+    isShared: { type: Boolean, default: false },
 })
-/** shown: the focus was here, and now the suggestions are there */
-const emit = defineEmits(['start', 'cancel', 'shown'])
+/** shown: the focus was here, and now the suggestions are there; show-hint: lead to the next of these entries, with the click */
+const emit = defineEmits(['start', 'cancel', 'shown', 'show-hint'])
 
 const plain = { escape: false, sanitize: false }
 const root = ref(null)
@@ -73,13 +84,13 @@ const timeText = computed(() => {
 })
 
 const text = computed(() => {
-    const { done, total, missing, count } = props.run ?? {}
+    const { done, total, missing, count, hints } = props.run ?? {}
     switch (state.value) {
     case 'interrupted': return t('scribe', 'The reading was interrupted. {done} of {parts} parts are done already.', { done, parts: Math.max(1, total - 1) })
     case 'failed': return t('scribe', 'The AI did not answer.')
     case 'done':
         if (missing) return missing === 1 ? t('scribe', 'There was no answer about one part of the text.') : t('scribe', 'There was no answer about {count} parts of the text.', { count: missing })
-        return count === 0 ? t('scribe', 'The AI has found nothing new.') : ''
+        return count === 0 && !hints ? t('scribe', 'The AI has found nothing new.') : ''
     default: return t('scribe', 'Did something get missed? The AI set up in {platform} gets the whole text once and suggests what to write down. This takes some minutes. Only what you accept gets into the transcript.', { platform: platformName() }, undefined, plain)
     }
 })
@@ -133,6 +144,9 @@ watch(state, async (now, before) => {
 }
 .look p:empty {
     margin: 0;
+}
+.look__hints {
+    margin-block-end: 12px;
 }
 .look__bar {
     height: 6px;

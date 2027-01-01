@@ -44,6 +44,7 @@ async function show(more = {}) {
             undismiss: async (...list) => { events.push(['undismiss', ...list]); known.suggestions = [...known.suggestions, ...list] },
             onEdit: () => events.push(['edit']), onRead: () => events.push(['read']), onSkip: () => events.push(['skip']),
             'onUpdate:unsaved': draft => events.push(['unsaved', draft]),
+            ...(known.later && { later: known.later }),
         }),
     })
     app.mount(root)
@@ -460,4 +461,29 @@ describe('after the AI has looked through the whole text', () => {
         expect(check.textContent.replace(/\s+/g, ' ')).toContain('Please check: It sounds different. Jonas Wolf, 05:00: “Der Vorstand hat den Start beschlossen.”')
         expect(check.nextElementSibling.className).toContain('note__actions')
     })
+})
+
+it('opens the form of a suggestion with what was settled later, and is accepted as somebody saves it', async () => {
+    const quote = { name: 'Jonas', at: 900, text: '', around: [{ name: 'Jonas', text: 'Im Juni bin ich auf Urlaub.', isIt: true }] }
+    await change({ later: { of: ({ id }) => id === 'a' ? { note: MOVE, now: 'Der Umzug ist im Juni', at: 900, quote } : null } })
+    await new Promise(resolve => setTimeout(resolve, 5)) // Vue ignores a click in the very millisecond in which a button appears below something that listens as well
+    await press('Change …', cardOf('Umzug'))
+    expect(root.querySelector('form textarea').value).toBe('Der Umzug ist im Juni')
+    expect(flat(root)).toContain(`Until now: ${MOVE.text}`)
+    expect(flat(root)).toContain('Jonas, 15:00: “Im Juni bin ich auf Urlaub.”')
+    await press('Cancel')
+    expect(flat(cardOf('Umzug'))).toContain('they may have said')
+})
+
+it('says so if something else was settled later than a suggestion says', async () => {
+    const quote = { name: 'Jonas', at: 900, text: '', around: [{ name: 'Jonas', text: 'Dann doch im Juni.', isIt: true }] }
+    const later = { of: ({ id }) => id === 'a' ? { note: MOVE, now: 'Der Umzug ist im Juni', at: 900, quote } : id === 'd' ? { note: START, now: null, at: 900, quote: { ...quote, text: 'Dann lassen wir den Start.' } } : null, leave: vi.fn(async () => {}) }
+    await change({ later })
+    expect(flat(cardOf('Umzug'))).toContain('Later in the conversation, they may have said: Der Umzug ist im Juni')
+    await press('Leave as it is', cardOf('Umzug'))
+    expect(later.leave).toHaveBeenCalledWith(MOVE)
+    // Dropped: that is the same as dismissing it, with the way back
+    await press('Remove', cardOf('Start im März'))
+    expect(events.at(-1)).toEqual(['dismiss', START])
+    expect(flat(root)).toContain('Dismissed: Start im März')
 })

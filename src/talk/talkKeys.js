@@ -25,7 +25,7 @@ const isTyped = ({ key, ctrlKey, metaKey }) => [...key].length === 1 && !ctrlKey
  * switches on their microphone, whatever has the focus by then.
  *
  * 1. As long as somebody types on, no key gets to Talk, presses a button of ours or opens another form.
- * 2. The four letters write something down, see listen(). Not while somebody holds the space bar to talk.
+ * 2. The five letters write something down or begin a topic, see listen(). Not while somebody holds the space bar to talk.
  * 3. In a form no button passes a letter on, and the space bar on a button of Scribe only presses that button.
  *
  * That holds as long as the tab is there, also after the end of a transcript. Everything else goes to Talk as if Scribe was not
@@ -110,7 +110,8 @@ export function createTalkKeys(...places) {
             event.preventDefault()
             return 'button'
         }
-        const kind = what && !isHeld(' ') && what.canWrite() && isShortcut(event) ? readKey(event, what.letters)?.kind : undefined
+        const read = what && !isHeld(' ') && what.canWrite() && isShortcut(event) ? readKey(event, what.letters) : null
+        const kind = read?.kind ?? (read?.name === 'topic' ? 'topic' : undefined)
         if (kind) {
             pressed = { code, at: now }
             setTyping(-Infinity)
@@ -159,7 +160,7 @@ export function createTalkKeys(...places) {
 
     return {
         /**
-         * @param {{letters: object, canWrite: () => boolean, write: (kind: string) => void}|null} is see lettersForTalk(). null: no
+         * @param {{letters: object, canWrite: () => boolean, write: (kind: string) => void}|null} is see lettersForTalk(). kind may be 'topic' as well. null: no
          *   letters, for example because keys are switched off
          */
         listen(is) { what = is },

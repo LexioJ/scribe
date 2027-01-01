@@ -40,7 +40,7 @@ describe('if nothing works, one sentence says what helps, and who can do it', ()
         ['no-pack', 'The language pack of the browser could not be loaded', /^Check your connection, try again, and allow it if your browser asks\. WHISPER/],
         ['pack-late', 'not there yet', /Try again in a few minutes/],
         ['server-failed', 'The server for speech recognition does not answer', /^Please try again/],
-        ['no-model', 'The sound of a tab or the computer needs Whisper', /WHISPER/],
+        ['no-model', 'In this browser, the sound of a tab or the computer needs Whisper', /WHISPER/],
         ['offline', 'There is no connection', /^Check your connection and try again\.$/],
         ['server-away', 'The server for speech recognition does not answer', /allow recognition on this device/],
         ['no-server', 'There is no server for speech recognition', /Allow recognition on this device/],
@@ -238,5 +238,14 @@ describe('the bar when the microphone has gone away', () => {
         ['with a video call', { isForbidden: false, hearsCall: true }, false, 'Listening', 'The microphone is gone. Only the video call is still recorded. Connect it again, then you can start a new recording.', ['Pause', 'Finish']],
     ])('%s', async (what, lostMicrophone, canGoOn, status, warning, buttons) => {
         expect(await texts({ lostMicrophone, canGoOn })).toEqual([status, warning, buttons])
+    })
+    const nothing = ['Not listening', 'Scribe hears nothing more. Sharing has ended. Finish the recording. To go on, start a new one and share again.', ['Finish']]
+    it.each([
+        ['only the tab', { lostShare: { hearsMicrophone: false } }, nothing],
+        ['the tab, and the microphone before it', { lostShare: { hearsMicrophone: false }, lostMicrophone: { isForbidden: false, hearsCall: true } }, nothing],
+        ['with the microphone', { lostShare: { hearsMicrophone: true } }, ['Listening', 'Only your microphone is still recorded. Sharing has ended. To hear the others again, finish and start a new recording.', ['Pause', 'Finish']]],
+        ['the microphone goes as well', { lostShare: { hearsMicrophone: true }, lostMicrophone: { isForbidden: false, hearsCall: false } }, ['Not listening', 'The microphone is gone. Finish the recording, everything until now is kept. Connect it again, then you can start a new recording.', ['Finish']]],
+    ])('sharing has ended: %s', async (what, props, expected) => {
+        expect(await texts(props)).toEqual(expected)
     })
 })

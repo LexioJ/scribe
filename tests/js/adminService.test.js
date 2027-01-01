@@ -262,3 +262,25 @@ describe('service for speech', () => {
         expect(page.radio('off').checked).toBe(true)
     })
 })
+
+describe('an own server that is not used any more', () => {
+    const KEPT = { url: 'https://ai.example.org/v1', model: 'large', hasKey: true }
+    it.each([['off', KEPT, 'Still saved: https://ai.example.org/v1, with its API key.'], ['nextcloud', { ...KEPT, hasKey: false }, 'Still saved: https://ai.example.org/v1'], ['off', { url: '', model: '', hasKey: true }, 'Still saved: an API key.']])('says what is kept: %s', async (source, kept, text) => {
+        const page = await open(AdminSpeech, { speech: { source, ...kept } })
+        expect(page.root.textContent).toContain(text)
+    })
+    it('and removes all of it with one click, without choosing anything else', async () => {
+        const page = await open(AdminSpeech, { speech: { source: 'off', ...KEPT } })
+        saved = { source: 'off', ...KEPT }
+        ;[...page.root.querySelectorAll('button')].find(b => b.textContent.trim() === 'Remove').click()
+        await flush()
+        expect(env.axios.put).toHaveBeenCalledWith(expect.any(String), { url: '', model: '', key: '' })
+        expect(page.root.textContent).not.toContain('Still saved')
+        expect(page.radio('off').checked).toBe(true)
+    })
+    it('says nothing while it is used, or if nothing is kept', async () => {
+        expect((await open(AdminSpeech, { speech: { source: 'server', ...KEPT } })).root.textContent).not.toContain('Still saved')
+        app.unmount()
+        expect((await open(AdminSpeech, { speech: { source: 'off', url: '', model: '', hasKey: false } })).root.textContent).not.toContain('Still saved')
+    })
+})

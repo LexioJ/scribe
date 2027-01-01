@@ -1,0 +1,32 @@
+[
+ {
+  "name": "somebody goes on after a heading: a section of its own, although there was no pause",
+  "said": [["Anna", 0, 4, "Damit ist das Budget beschlossen."], "#### Sommerfest", ["Anna", 5, 9, "Kommen wir jetzt zum Sommerfest im Juli."]],
+  "document": ["Anna 0-4", "Damit ist das Budget beschlossen.", "#### Sommerfest", "Anna 5-9", "Kommen wir jetzt zum Sommerfest im Juli."]
+ },
+ {
+  "name": "two headings without a word in between stay together, in their order",
+  "said": [["Anna", 0, 4, "Damit ist das Budget beschlossen."], "### Sommerfest", "#### Zelt", ["Ben", 5, 9, "Das Zelt ist bestellt."], ["Ben", 10, 12, "Es kommt am Freitag."]],
+  "document": ["Anna 0-4", "Damit ist das Budget beschlossen.", "### Sommerfest", "#### Zelt", "Ben 5-12", "Das Zelt ist bestellt. Es kommt am Freitag."]
+ },
+ {
+  "name": "one before a long silence, and one behind everything",
+  "said": [["Anna", 0, 4, "Damit ist das Budget beschlossen."], "#### Pause", ["Anna", 300, 304, "Gehen wir weiter zum nächsten Punkt."], "#### Allfälliges"],
+  "document": ["Anna 0-4", "Damit ist das Budget beschlossen.", "#### Pause", "Anna 300-304", "Gehen wir weiter zum nächsten Punkt.", "#### Allfälliges"]
+ },
+ {
+  "name": "a word alone below a heading waits for the rest, as everywhere",
+  "said": [["Ben", 0, 4, "Damit ist das Budget beschlossen."], "#### Zaun", ["Anna", 5, 6, "Ja."], ["Anna", 20, 24, "Der Zaun ist kaputt."]],
+  "document": ["Ben 0-4", "Damit ist das Budget beschlossen.", "#### Zaun", "Anna 5-24", "Ja. Der Zaun ist kaputt."]
+ },
+ {
+  "name": "the same title twice, and a level nobody else uses",
+  "said": [["Ben", 0, 4, "Reden wir über das Budget."], "#### Budget", ["Anna", 5, 9, "Es fehlen noch zweihundert Euro."], "###### Zwischenruf", ["Ben", 10, 14, "Die nehmen wir von der Reserve."], "#### Budget", ["Anna", 15, 19, "Dann ist alles bezahlt."]],
+  "document": ["Ben 0-4", "Reden wir über das Budget.", "#### Budget", "Anna 5-9", "Es fehlen noch zweihundert Euro.", "###### Zwischenruf", "Ben 10-14", "Die nehmen wir von der Reserve.", "#### Budget", "Anna 15-19", "Dann ist alles bezahlt."]
+ },
+ {
+  "name": "the name of a kind of the overview is a heading like any other, as long as no list with times follows",
+  "said": [["Ben", 0, 4, "Damit ist das Budget beschlossen."], "#### Notizen", ["Ben", 5, 9, "Wer schreibt heute das Protokoll?"]],
+  "document": ["Ben 0-4", "Damit ist das Budget beschlossen.", "#### Notizen", "Ben 5-9", "Wer schreibt heute das Protokoll?"]
+ }
+]

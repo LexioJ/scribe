@@ -1,6 +1,8 @@
+import { useBetterTranscription } from '../composables/useBetterTranscription.js'
 import { useClientSideTranscription } from '../composables/useClientSideTranscription.js'
 import { useWebSpeechAdapter } from '../composables/engines/WebSpeechAdapter.js'
 import { useWhisperLiveKitAdapter } from '../composables/engines/WhisperLiveKitAdapter.js'
+import { isBetterReady } from '../utils/betterChoice.js'
 import { Provider } from '../utils/engineChoice.js'
 import { warn } from '../utils/logger.js'
 import { dropRepeatedStart } from '../utils/sections.js'
@@ -30,11 +32,11 @@ const LOOK_MS = 250
 /** Chrome corrects the last words of an utterance; those before are safe to write down */
 const CHANGING_WORDS = 30
 
-function createDefaultEngine(provider, { language, track, wsUrl }) {
+async function createDefaultEngine(provider, { language, track, wsUrl }) {
     // Names follow from the moment at which the text arrives, so nothing may be caught up later
     if (provider === Provider.WHISPERLIVEKIT) return useWhisperLiveKitAdapter(wsUrl, { catchesUp: false })
     if (provider === Provider.WEBSPEECH) return useWebSpeechAdapter({ language, track })
-    return useClientSideTranscription()
+    return await isBetterReady(language) ? useBetterTranscription() : useClientSideTranscription()
 }
 
 const split = (text) => text.split(/\s+/).filter(Boolean)
@@ -74,9 +76,10 @@ function createWordClock() {
  *   ready, and skip() goes on with it
  * @param {() => boolean} options.canWait false while the transcript is running
  * @param {() => boolean} options.hasWhisper whether it comes next
+ * @param {() => number[]} options.listTopics seconds at which a topic has begun
  */
 export function createSoundSource({
-    provider, call, language, wsUrl, capture, speaking, now, onSentence, onLive, onStep = () => {}, canWait = () => true, hasWhisper = () => true,
+    provider, call, language, wsUrl, capture, speaking, now, onSentence, onLive, onStep = () => {}, canWait = () => true, hasWhisper = () => true, listTopics = () => [],
     mix = mixSound, createEngine = createDefaultEngine,
 }) {
     let engine = null
@@ -93,6 +96,7 @@ export function createSoundSource({
     let changingText = ''
     const sentences = createSentences({
         mainSpeaker: speaking.main,
+        listTopics,
         onSentence,
         onWaiting(text) {
             waitingText = text
@@ -155,7 +159,7 @@ export function createSoundSource({
                 const [first, ...others] = words
                 // A full stop often comes only with the next sentence
                 if (first.isRest) write({ ...written, text: first.text, start: written.end })
-                assignWords(first.isRest ? others : words, speaking.main).forEach(write)
+                assignWords(first.isRest ? others : words, speaking.main, listTopics()).forEach(write)
             },
             onLive({ text }) {
                 changingText = text
@@ -232,7 +236,9 @@ export function createSoundSource({
             if (problem) throw new NoEngine(problem)
             return
         }
-        engine = createEngine(provider, { language, wsUrl })
+        const created = await createEngine(provider, { language, wsUrl })
+        checkNotOver()
+        engine = created
         await engine.connect({ language, ...(provider === Provider.WHISPERLIVEKIT ? listenToServer() : listenToWhisper()) })
     }
 
@@ -248,7 +254,7 @@ export function createSoundSource({
         checkNotOver()
         sound = mix(call.getTracks)
         if (provider === Provider.WEBSPEECH) {
-            engine = createEngine(provider, { language, track: sound.stream.getAudioTracks()[0] })
+            engine = await createEngine(provider, { language, track: sound.stream.getAudioTracks()[0] })
             await engine.connect(listenToBrowser())
             checkNotOver()
             return

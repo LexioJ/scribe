@@ -30,11 +30,14 @@
                         :people="people"
                         :quote="entry.isEditing ? said.quote : ''"
                         :said-at="entry.isEditing ? said.at : null"
+                        :before="entry.isEditing && editing.change ? editing.original : null"
+                        :speeches="entry.isEditing ? editing.change?.quote.around : undefined"
                         :is-catching-up="entry.isEditing && isCatchingUp"
                         :is-saving="entry.isEditing && isHolding"
                         :is-half="entry.isEditing && isHalf"
                         :speaker="entry.isEditing ? editing.speaker : ''"
                         :day="entry.isEditing ? editing.day : null"
+                        :other-meaning="entry.isEditing || entry.isSuggestion ? meaningOf(entry.note, dayOf()) : null"
                         :settled-as="entry.isEditing && entry.isSuggestion && editing.original ? live.settledAs(editing.original) : null"
                         :chat-state="entry.isSuggestion ? null : live.chatState(entry.note)"
                         :is-posting="!entry.isSuggestion && isUnderWay(entry.note)"
@@ -53,7 +56,21 @@
                         @remove="remove"
                         @cancel="cancel"
                         @typing="follow"
-                        @save="save" />
+                        @save="save">
+                        <template #below>
+                            <ChangedHint
+                                v-if="!entry.isEditing && !isReadonly && live.changeOf(entry.note)"
+                                :change="live.changeOf(entry.note)"
+                                :can-edit="!typed"
+                                :can-show-place="inApp"
+                                @remove="removeDropped(entry)"
+                                @change="editChange(entry)"
+                                @leave="height => leaveAsIs(entry, height)"
+                                @goto="$emit('goto', $event, entry.note)" />
+                            <!-- In the place of the hint, until something else is done -->
+                            <p v-else-if="!entry.isEditing && checked && isSameEntry(entry.note, checked.note)" class="notes__checked notes__hint" :style="{ minHeight: `${checked.height}px` }">{{ t('scribe', 'Checked by you') }}</p>
+                        </template>
+                    </NoteCard>
                     <NcNoteCard v-if="entry.isEditing && live.hasFailed.value" type="error" role="alert">{{ t('scribe', 'This did not work just now. Nothing was changed.') }}</NcNoteCard>
                 </template>
             </section>
@@ -120,7 +137,7 @@
                 <button type="button" data-ai :aria-label="t('scribe', 'Switch off the suggestions of the AI')" @click="switchAi(false)">{{ t('scribe', 'Switch off') }}</button>
             </p>
 
-            <OthersWriting :others="live.others.value" />
+            <OthersWriting :others="live.others.value" :waiting="live.waitingFor?.value" />
             <!-- Right above the four buttons, so that it stays where it is as well -->
             <NcButton v-if="waiting.length" class="notes__new" wide @click="showSuggestions">
                 <template #icon><SuggestionIcon :size="18" /></template>
@@ -138,22 +155,27 @@ import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onUpdated, ref, sh
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcNoteCard } from '@nextcloud/vue'
 import SuggestionIcon from 'vue-material-design-icons/CreationOutline.vue'
+import ChangedHint from './ChangedHint.vue'
 import HeldNotes from './HeldNotes.vue'
 import KindButtons from './KindButtons.vue'
 import NoteCard from './NoteCard.vue'
 import OthersWriting from './OthersWriting.vue'
 import SourceWarning from './SourceWarning.vue'
 import { useSteadyFocus } from '../composables/useSteadyFocus.js'
+import { bringUp } from '../utils/bringUp.js'
+import { versionOf } from '../utils/changedLater.js'
 import { allPostedText } from '../utils/chatSummary.js'
 import { dateTask } from '../utils/deadline.js'
 import { splitDue, withDue } from '../utils/due.js'
 import { heldText, inOrder } from '../utils/fewNotes.js'
-import { KINDS, kindTitle } from '../utils/noteKinds.js'
+import { KINDS, kindTitle, waitingText } from '../utils/noteKinds.js'
 import { findSaid, findTimeOf, findTwin, isWrittenDown, keepRows, lineOf, quoteFor, similarity, speakerFor } from '../utils/notes.js'
 import { focusOn, showFocused } from '../utils/focus.js'
+import { markElement } from '../utils/showPassage.js'
 import { asQuestion } from '../utils/spoken.js'
 import { platformName } from '../utils/platform.js'
 import { phrase } from '../utils/phrase.js'
+import { keepMeanings } from '../utils/suggestionHints.js'
 import { isSameSentence, latestFor } from '../utils/proposal.js'
 import { endsSentence, splitSentences } from '../utils/sections.js'
 import { nameWeeks } from '../utils/weeks.js'
@@ -197,7 +219,7 @@ const emit = defineEmits(['edit', 'goto', 'post', 'finish', 'back'])
 const list = ref(null)
 useSteadyFocus(list)
 /**
- * { key, note, original, isSuggestion, place, speaker, day, alternatives }; the original is null for a new note,
+ * { key, note, original, isSuggestion, place, speaker, day, alternatives, change }; the original is null for a new note,
  * the place where it stood in its list, the alternatives other sentences for a new one
  */
 const editing = shallowRef(null)
@@ -347,6 +369,7 @@ const groups = computed(() => {
 })
 
 const dayOf = () => props.day ?? new Date()
+const meaningOf = keepMeanings(() => props.live.readWords())
 
 /** As people write it. Sometimes only the answer says until when. */
 function writeDown({ kind, text, due }) {
@@ -358,7 +381,7 @@ async function open(proposed, original, isSuggestion, place = null, { takesFocus
     // What the AI suggests, and what people have written, is no spoken language
     const note = original ? proposed : { ...proposed, text: writeDown(proposed) }
     emit('edit')
-    removed.value = null
+    removed.value = checked.value = null
     dropped.value = []
     typed.value = null
     isTouched = hasMoved = false
@@ -377,6 +400,17 @@ const listOthers = ({ kind, text }) => props.live.recent(kind).filter(sentence =
 const choose = ({ text, person, at }) => open({ kind: editing.value.note.kind, text, person, at }, null, true)
 
 const edit = ({ note, isSuggestion, place }) => writeWanted() ? open(note, note, isSuggestion, place) : goOn()
+
+/** Its usual form, with what was settled later already in it. Nothing changes before somebody saves it. */
+async function editChange({ note, isSuggestion, place }) {
+    if (!writeWanted() || typed.value) return goOn()
+    const change = props.live.changeOf(note)
+    const isOpen = open(versionOf(note, change), note, isSuggestion, place)
+    editing.value = { ...editing.value, change }
+    showAround(change)
+    await isOpen
+}
+const showAround = ({ quote }) => { said.value = { at: quote.at, quote: '' } }
 
 /** The finished text of a sentence comes a second or two after the voice. As long as the form is empty, it is put in. What comes later was said after somebody pressed the button. */
 const SOON_MS = 2500
@@ -552,6 +586,10 @@ async function switchAi(isOn) {
     focusOn(root.value.querySelector('[data-ai]'))
 }
 
+// Whoever does not see the page would look for the entry in its new place
+const waitingWords = computed(() => props.live.waitingFor?.value ? waitingText(props.live.waitingFor.value) : '')
+watch(waitingWords, (words, before) => { if (words && (!before || props.live.waitingFor.value.hasStayed)) announce(words) })
+
 /** They stand among everything else, under the heading of their kind: first the new ones, then every click leads to the next heading that has some */
 let shownCard = null
 async function showSuggestions(event) {
@@ -565,6 +603,19 @@ async function showSuggestions(event) {
     shownCard?.scrollIntoView?.({ block: 'start' })
     // Whoever has pressed it without a mouse goes on there
     if (event?.detail === 0) focusOn(shownCard?.querySelector('.note__actions button'))
+}
+
+/** Every click leads to the next entry about which something else was said later */
+let shownHint = null
+const HINT_AT = 0.15 // the heading above it stays in sight
+function showHint(event) {
+    const hints = [...list.value.querySelectorAll('.note:not(.note--suggested) .changed')]
+    shownHint = hints[hints.indexOf(shownHint) + 1] ?? hints[0]
+    if (!shownHint) return
+    const isWithoutMouse = event?.detail === 0
+    // Title, buttons and player of the transcript stay where they are
+    bringUp(shownHint.closest('.note'), HINT_AT, { isAtOnce: isWithoutMouse })
+    if (isWithoutMouse) focusOn(shownHint.querySelector('button'))
 }
 
 /** They stand where the line was, behind everything else. Not behind the button for new ones: somebody has just asked for them. */
@@ -621,6 +672,8 @@ const editButton = (note) => {
     const row = rows.value.find(row => similarity(row.note, note) === 2)
     return list.value.querySelector(`[data-key="${row?.key}"] [data-edit]`)
 }
+/** Back to where the form came from */
+const hintButton = (note) => list.value.querySelector(`[data-key="${note.id ?? rows.value.find(row => similarity(row.note, note) === 2)?.key}"] .changed button`) ?? editButton(note)
 /** Several suggestions are gone through one after the other */
 function nextSuggestion() {
     const cards = () => [...list.value.querySelectorAll('.note--suggested, .note--open')]
@@ -629,8 +682,8 @@ function nextSuggestion() {
 }
 
 function cancel() {
-    const { note, original } = editing.value
-    close(() => original ? editButton(original) : captureButton(note.kind))
+    const { note, original, change } = editing.value
+    close(() => change ? hintButton(original) : original ? editButton(original) : captureButton(note.kind))
 }
 
 /** The connection of the document may be lost. Then nothing changes here either, and what somebody has typed stays. */
@@ -666,12 +719,13 @@ function writeWanted() {
 
 /** @returns {object} the note as it was written */
 function write(typedNote) {
-    const { note, original, isSuggestion } = editing.value
+    const { note, original, isSuggestion, change } = editing.value
     removed.value = null
     const changed = original || typedNote.text === note.text ? typedNote : { ...typedNote, at: findTimeOf(typedNote, props.live.readWords()) }
     if (original && isSuggestion) ownSettled.add(original.id)
     if (!original) props.live.add(changed)
     else if (isSuggestion) props.live.accept(original, changed)
+    else if (change) props.live.correct(original, changed)
     else props.live.change(original, changed)
     announceNote(changed)
     return changed
@@ -704,6 +758,7 @@ function accept(suggestion) {
     writeWanted()
     const next = nextSuggestion()
     dropped.value = []
+    checked.value = null
     ownSettled.add(suggestion.id)
     props.live.accept(suggestion)
     announceNote(suggestion)
@@ -713,7 +768,7 @@ function accept(suggestion) {
 function dismiss(suggestion) {
     writeWanted()
     const next = nextSuggestion()
-    removed.value = null
+    removed.value = checked.value = null
     dropped.value = [traceOf(suggestion, suggestions.value, true)]
     ownSettled.add(suggestion.id)
     props.live.dismiss(suggestion)
@@ -740,6 +795,36 @@ async function remove() {
     close(() => gone.value?.[0])
 }
 
+const isSameEntry = (a, b) => a.id !== undefined ? a.id === b.id : similarity(a, b) === 2
+/** They have dropped it later. The hint is there again if somebody brings it back. */
+function removeDropped({ note, key, place }) {
+    if (note.id !== undefined) return dismiss(note)
+    if (!canWrite()) return
+    writeWanted()
+    checked.value = null
+    dropped.value = []
+    props.live.remove(note)
+    removed.value = { key, note, place }
+    announce(removedText(removed.value))
+    goOn(() => gone.value?.[0])
+}
+/** { note, height }: an entry that is right as it stands there, until something else is done */
+const checked = shallowRef(null)
+function leaveAsIs({ note }, height) {
+    writeWanted()
+    removed.value = null
+    checked.value = { note, height }
+    props.live.leaveAsIs(note)
+    announce(t('scribe', 'Checked by you'))
+    goOn(() => note.id !== undefined ? list.value.querySelector(`[data-key="${note.id}"] .note__actions button`) : editButton(note))
+}
+// Whoever does not see the page gets to know about it. Not at the beginning: then all of it is there already.
+watch(props.live.changes, (now, before) => {
+    const isKnown = ({ note }) => before.some(other => isSameEntry(note, other.note))
+    const news = now.find(change => !isKnown(change))
+    if (news) announce(t('scribe', 'Something else was said later about this entry: {note}', { note: lineOf(news.note) }, undefined, plain))
+})
+
 function bringBack() {
     if (!canWrite()) return
     const { note } = removed.value
@@ -755,19 +840,41 @@ watch(() => props.isPosting, (is, was) => { if (was && !is && !props.hasPostFail
 
 onBeforeUnmount(() => props.live.tellWriting(null))
 
+/** Somebody has asked for this entry elsewhere, see PersonCard */
+async function showNote(wanted) {
+    await nextTick()
+    const row = rows.value.find(({ note }) => similarity(note, wanted) === 2)
+    const card = row && list.value.querySelector(`[data-key="${row.key}"]`)
+    if (!card) return
+    card.scrollIntoView?.({ block: 'center' })
+    markElement(card.querySelector('.note__text') ?? card)
+    focusOn(card.querySelector('[data-edit]') ?? list.value)
+}
+
 defineExpose({
     showSuggestions,
+    showHint,
+    showNote,
     /** ID of the suggestion somebody has a form open for */
     editedId: computed(() => editing.value?.isSuggestion ? editing.value.original?.id ?? null : null),
     isEditing: computed(() => editing.value !== null),
     /** @param {object} unsaved what unsaved() has told before */
-    async resume({ note, original, suggestion }) {
+    async resume({ note, original, suggestion, change }) {
         await open(original ?? suggestion ?? note, original ?? suggestion, !original)
-        editing.value = { ...editing.value, key: `form ${++count}`, note, alternatives: [] }
+        editing.value = { ...editing.value, key: `form ${++count}`, note, alternatives: [], change }
+        if (change) showAround(change)
         typed.value = note
     },
     /** Open the form for something of this kind */
     capture,
+    /** Back to the form in which something is typed */
+    goOn,
+    /** Close a form nobody has typed anything in. The focus goes elsewhere. */
+    leave() {
+        if (!editing.value || typed.value || wanted) return
+        editing.value = null
+        props.live.tellWriting(null)
+    },
     /**
      * The call may end while somebody is writing.
      *
@@ -778,9 +885,9 @@ defineExpose({
         // Whoever waits for the end of a sentence wants to keep it as well
         const note = typed.value ?? (editing.value && wanted)
         if (!note) return null
-        const { original, isSuggestion } = editing.value
+        const { original, isSuggestion, change } = editing.value
         const isInName = document.activeElement?.matches('[role=combobox]') && list.value?.contains(document.activeElement)
-        return { note, original: isSuggestion ? null : original, suggestion: isSuggestion ? original : null, ...(isInName ? { field: 'person' } : {}) }
+        return { note, original: isSuggestion ? null : original, suggestion: isSuggestion ? original : null, ...(change ? { change } : {}), ...(isInName ? { field: 'person' } : {}) }
     },
     hasFocus: () => root.value?.contains(document.activeElement) ?? false,
 })
@@ -838,6 +945,10 @@ const aiText = props.inApp
     outline: 2px solid var(--color-main-text);
     outline-offset: -2px;
     border-radius: var(--border-radius-element, 8px);
+}
+.notes__hint.notes__checked {
+    flex-basis: 100%;
+    margin: 4px 0 0; /* as the hint has it */
 }
 .notes section {
     display: flex;

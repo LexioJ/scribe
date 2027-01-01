@@ -120,8 +120,12 @@ class SpeechService {
             }
         }
         $response = $this->askServer(fn () => $audio->fopen('r'), 'recording.' . $extension, $language, self::TIMEOUT_SECONDS, $tellVoicesApart, $hint);
-        return $this->writer->parseResponse($response)
-            ?? throw new RuntimeException('The speech server returned no times');
+        $segments = $this->writer->parseResponse($response) ?? throw new RuntimeException('The speech server returned no times');
+        // Whoever takes that for silence gives up, and the sound is gone
+        if ($segments === [] && (!empty($response['error']) || $this->hasWords($response['text'] ?? ''))) {
+            throw new RuntimeException('The speech server returned an error, or a text without times');
+        }
+        return $segments;
     }
 
     /**
@@ -176,7 +180,14 @@ class SpeechService {
     }
 
     private function askNextcloud(File $audio, string $userId, string $language): array {
-        return $this->writer->parseSubtitles($this->readSubtitles($audio, $userId, $language));
+        $subtitles = trim($this->readSubtitles($audio, $userId, $language));
+        $segments = $this->writer->parseSubtitles($subtitles);
+        // Without a voice there is nothing, or only the name of the format. Whatever else cannot be read is an error.
+        return $segments !== [] || preg_match('/^(?:WEBVTT.*)?$/D', $subtitles) === 1 ? $segments : throw new RuntimeException('No subtitles');
+    }
+
+    private function hasWords(mixed $text): bool {
+        return is_string($text) && preg_match('/[\p{L}\p{N}]/u', $text) === 1;
     }
 
     private function readSubtitles(File $audio, string $userId, string $language): string {
@@ -186,7 +197,7 @@ class SpeechService {
         if (in_array($language, $languages, true)) {
             $input['language'] = $language;
         }
-        $output = $provider->process($userId, $input, fn (): bool => true)['output'] ?? '';
+        $output = $provider->process($userId, $input, fn (): bool => true)['output'] ?? throw new RuntimeException('No output');
         return is_string($output) ? $output : (string)$output->getData();
     }
 

@@ -9,6 +9,10 @@ import { timeRange } from './transcriptDocument.js'
  * @property {string} moment as written below the title: "28.12.2026, 08:30:37 – 09:15:02"
  * @property {Array<{name: string|null, userId: string|null, startTime: number, endTime: number, text: string}>} sections
  *   name: null for text only
+ *   topics: titles of those that begin with this section
+ * @property {string} head in the place of title and day, for a document that was there before
+ * @property {string} before what stood there when the document was given up, as Markdown, see letGo() in useTextEditor.js
+ * @property {string[]} topics titles of those nobody has said anything about
  * @property {string} overview decisions, tasks, questions and notes, written already, see notesOnPaper.js
  */
 
@@ -27,38 +31,50 @@ const nameInMarkdown = (person) => canMention(person)
 const nameInText = ({ name, userId }) => `${userId === null ? '' : '@'}${name}`
 
 /** @param {Transcript} transcript */
-export function writeMarkdown({ title, moment, sections, overview = '' }) {
+export function writeMarkdown({ title, moment, sections, topics = [], overview = '', before = '', head }) {
+    const heading = (title) => `#### ${escapeMarkdown(title)}`
     return [
-        `# ${escapeMarkdown(title)}`,
-        `*Scribe - ${escapeMarkdown(moment)}*`,
-        '---',
+        ...(head ? [head] : [`# ${escapeMarkdown(title)}`, `*Scribe - ${escapeMarkdown(moment)}*`, '---']),
         ...(overview ? [overview] : []),
+        ...(before ? [before] : []),
         ...sections.flatMap(section => [
+            ...(section.topics ?? []).map(heading),
             ...(section.name === null ? [] : [`${nameInMarkdown(section)} *${timeRange(section)}*`]),
             escapeMarkdown(section.text),
         ]),
+        ...topics.map(heading),
     ].join('\n\n')
 }
 
 /** The same as paragraphs to read and copy, and to make minutes from. @param {Transcript} transcript */
-export function writeText({ title, moment, sections, overview = '' }) {
+export function writeText({ title, moment, sections, topics = [], overview = '', before = '', head }) {
     return [
-        title,
-        `Scribe - ${moment}`,
+        ...(head ? [readMarkdown(head)] : [title, `Scribe - ${moment}`]),
         ...(overview ? [overview] : []),
+        ...(before ? [readMarkdown(before)] : []),
         ...sections.flatMap(section => [
+            ...(section.topics ?? []),
             ...(section.name === null ? [] : [`${nameInText(section)} ${timeRange(section)}`]),
             section.text,
         ]),
+        ...topics,
     ].join('\n\n')
 }
 
+/** As somebody reads it, for a page without the document */
+export const readMarkdown = (text) => text
+    .replace(/(?<!\\)\[((?:\\.|[^\]\\])*)\]\(mention:[^)]*\)/g, '$1')
+    .replace(/(?<!\\)(?:\*\*|~~|\*)/g, '')
+    .replace(/^#{1,6} /gm, '')
+    .replace(/^---$\n\n/gm, '')
+    .replace(/\\(?=[^\w\s])/g, '')
+
 /** Without what Markdown adds: only the words of a link, and no numbers of a list */
-const withoutMarkup = (content) => content
+export const withoutMarkup = (content) => content
     .replace(/(?<!\\)\[((?:\\.|[^\]\\])*)\]\((?:\\.|[^()\\]|\([^()]*\))*\)/g, '$1')
     .replace(/^\s*\d+[.)]\s/gm, '')
 /** How often each word occurs. Marks may stand in the middle of one: "**Haupt**schalter" */
-function countWords(text) {
+export function countWords(text) {
     const counts = new Map()
     for (const word of text.replace(/[\\*_~`=]/g, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) counts.set(word, (counts.get(word) ?? 0) + 1)
     return counts

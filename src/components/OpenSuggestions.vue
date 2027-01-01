@@ -22,7 +22,7 @@
                 <button v-if="dismissed?.isAll" type="button" data-back @click="bringBack">{{ t('scribe', 'Undo') }}</button>
             </template>
             <template v-else>
-                {{ isLookedThrough ? t('scribe', 'An AI can mishear something, or take a proposal for a decision. The time shows what was said. Only what you accept is kept.') : inApp ? t('scribe', 'Only what you accept gets into the transcript.') : isShared ? t('scribe', 'Those who work on it see them too.') : t('scribe', 'Others only see what you accept.') }}
+                {{ isLookedThrough ? t('scribe', 'An AI can mishear something, or take a proposal for a decision. The time shows what was said. Only what you accept is kept.') + (isShared ? ` ${t('scribe', 'Those who work on it see them too.')}` : '') : inApp ? t('scribe', 'Only what you accept gets into the transcript.') : isShared ? t('scribe', 'Those who work on it see them too.') : t('scribe', 'Others only see what you accept.') }}
                 <button v-if="untouched.length > 1" type="button" @click="askForAll(true)">{{ t('scribe', 'Dismiss all') }}</button>
             </template>
         </p>
@@ -48,7 +48,11 @@
                     :starts-at="entry.isEditing && editing.unsaved ? props.unsaved?.field : undefined"
                     :people="people"
                     :day="day"
-                    :quote="entry.isEditing ? words.quote : ''"
+                    :other-meaning="meaningOf(entry.note, day)"
+                    :quote="entry.isEditing && !editing.change ? words.quote : ''"
+                    :speeches="entry.isEditing ? editing.change?.quote.around : undefined"
+                    :said-at="entry.isEditing ? editing.change?.quote.at : undefined"
+                    :before="entry.isEditing && editing.change ? entry.suggestion : null"
                     :speaker="entry.isEditing ? words.speaker : ''"
                     :settled-as="entry.isEditing && !isSaving ? settledAs(entry.suggestion) : null"
                     @accept="take(entry.suggestion)"
@@ -58,7 +62,8 @@
                     @goto="$emit('goto', $event, entry.note)"
                     @save="save"
                     @cancel="cancel">
-                    <div v-if="!entry.isEditing && hintFor(entry.suggestion)" class="suggestions__check">
+                    <ChangedHint v-if="!entry.isEditing && later.of(entry.suggestion)" :change="later.of(entry.suggestion)" :can-show-place="inApp" @remove="drop(entry.suggestion)" @change="edit(entry.suggestion, later.of(entry.suggestion))" @leave="leaveAsIs(entry.suggestion)" @goto="$emit('goto', $event, entry.note)" />
+                    <div v-else-if="!entry.isEditing && hintFor(entry.suggestion)" class="suggestions__check">
                         <strong>{{ t('scribe', 'Please check:') }}</strong> {{ hintFor(entry.suggestion).reason }}
                         <span v-for="({ name, at, text }, i) in hintFor(entry.suggestion).passages" :key="i" class="suggestions__quote"><template v-if="name">{{ name }}, {{ shortTime(at) }}: </template>{{ t('scribe', '“{quote}”', { quote: text }, undefined, plain) }}</span>
                     </div>
@@ -74,13 +79,16 @@
 import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import { translate as t } from '@nextcloud/l10n'
 import { NcButton, NcNoteCard } from '@nextcloud/vue'
+import ChangedHint from './ChangedHint.vue'
 import HeldNotes from './HeldNotes.vue'
 import NoteCard from './NoteCard.vue'
 import { useSteadyFocus } from '../composables/useSteadyFocus.js'
+import { versionOf } from '../utils/changedLater.js'
 import { focusOn, isWritingElsewhere } from '../utils/focus.js'
 import { heldText, inOrder } from '../utils/fewNotes.js'
 import { KINDS, kindTitle } from '../utils/noteKinds.js'
 import { lineOf, quoteFor, speakerFor } from '../utils/notes.js'
+import { keepMeanings } from '../utils/suggestionHints.js'
 import { shortTime } from '../utils/transcriptDocument.js'
 
 /**
@@ -119,6 +127,8 @@ const props = defineProps({
     inApp: { type: Boolean, default: false },
     /** The AI has read the whole text at once, see useLookThrough(): that needs a word on how to read it */
     isLookedThrough: { type: Boolean, default: false },
+    /** What may no longer hold, see changedLater.js: { of: (note) => change or null, leave: (note) => Promise } */
+    later: { type: Object, default: () => ({ of: () => null }) },
     /** (suggestion) => { reason, passages } | null: what does not fit what was said, see createHints() */
     hintFor: { type: Function, default: () => null },
 })
@@ -144,7 +154,7 @@ function placeOf({ id, at, isHeld }) {
     return (open.value.some(isIt) ? open.value : inOrder([...open.value, { id, at, isHeld }])).findIndex(isIt)
 }
 /** { suggestion, note, unsaved, place }: with the words the form begins with, whether they come from the end of the call, and where it was opened */
-const editing = shallowRef(props.unsaved && { suggestion: props.unsaved.suggestion, note: props.unsaved.note, unsaved: true, place: placeOf(props.unsaved.suggestion) })
+const editing = shallowRef(props.unsaved && { suggestion: props.unsaved.suggestion, note: props.unsaved.note, unsaved: true, place: placeOf(props.unsaved.suggestion), change: props.unsaved.change })
 /** { list, isAll, place, height }: what was dismissed last. It can be brought back until something else is done. */
 const dismissed = shallowRef(null)
 const groups = computed(() => {
@@ -170,6 +180,8 @@ const hasOpen = computed(() => groups.value.some(({ entries }) => entries.some((
 // Once it was there it stays, also without any suggestions: otherwise everything below would jump
 const isShown = ref(false)
 watch(() => groups.value.length > 0 || props.heldCount > 0 || props.hasRest || props.aiState === 'working', (is) => { if (is) isShown.value = true }, { immediate: true })
+
+const meaningOf = keepMeanings(() => props.readWords())
 
 /** What was said there. After a reload the document has to be read first, then it comes a moment later. */
 const words = computed(() => {
@@ -199,6 +211,15 @@ async function take(suggestion) {
     const isDone = await props.accept(suggestion)
     leaving.value = leaving.value.filter(other => other !== suggestion.id)
     if (!isDone) hasFailed.value = true
+}
+
+function leaveAsIs(suggestion) {
+    props.later.leave(suggestion)
+    goOnAt(suggestion)
+}
+async function goOnAt({ id }) {
+    await nextTick()
+    focusOn(root.value.querySelector(`[data-key="${id}"] .note__actions button`))
 }
 
 /** They stand where the line was, behind everything else */
@@ -253,11 +274,12 @@ function dropAll() {
     stayHere()
 }
 
-function edit(suggestion) {
+/** @param {object} change what was settled later: then the form begins with that */
+function edit(suggestion, change = null) {
     if (isSaving.value) return
     hasFailed.value = false
     dismissed.value = null
-    editing.value = { suggestion, note: suggestion, place: placeOf(suggestion) }
+    editing.value = { suggestion, note: change ? versionOf(suggestion, change) : suggestion, place: placeOf(suggestion), change }
     emit('edit')
 }
 
@@ -276,7 +298,7 @@ const typed = shallowRef(null)
 watch(editing, () => { typed.value = null }, { flush: 'sync' })
 const follow = (note) => {
     typed.value = note
-    if (editing.value?.unsaved) emit('update:unsaved', note && { note, original: null, suggestion: editing.value.suggestion })
+    if (editing.value?.unsaved) emit('update:unsaved', note && { note, original: null, suggestion: editing.value.suggestion, ...(editing.value.change && { change: editing.value.change }) })
 }
 
 /** The form stays until it has worked, so that nothing typed gets lost */

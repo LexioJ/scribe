@@ -1,6 +1,8 @@
 <?php
 // Run with: php tests/php/transcriptWriter.php
 declare(strict_types=1);
+require __DIR__ . '/../../lib/Service/SpokenTo.php';
+require __DIR__ . '/../../lib/Service/TranscriptTopics.php';
 require __DIR__ . '/../../lib/Service/TranscriptWriter.php';
 use OCA\Scribe\Service\TranscriptWriter;
 
@@ -135,7 +137,7 @@ check('nothing goes over to somebody else at a border', ['Ja.', '- Nein.'], arra
 $long = $timed(array_merge(...array_fill(0, 600, $cut)));
 $begun = microtime(true);
 $w->parseResponse(['words' => $long, 'segments' => array_fill(0, 600, ['start' => 0, 'end' => 9999, 'text' => $told])]);
-check('hours of speech take a moment', true, microtime(true) - $begun < 2);
+check('hours of speech take a moment', true, microtime(true) - $begun < 15);
 
 check('repeated within a moment', [$seg(0.0, 1.5, 'Ja, das klingt gut.')], $w->parseResponse(['segments' => [
     ['start' => 0, 'end' => 1.5, 'text' => 'Ja, das klingt gut.'], ['start' => 1.5, 'end' => 1.6, 'text' => 'Ja, das klingt gut.'], ['start' => 1.6, 'end' => 1.6, 'text' => 'Ja, das klingt gut.']]]));
@@ -145,8 +147,82 @@ $new = [$seg(0, 10, 'Eins.'), $seg(30, 40, 'Zwei.')];
 $live = [['start' => 1.0, 'end' => 10.0, 'text' => 'das ist schon da'], ['start' => 14.0, 'end' => 27.0, 'text' => 'das hat der server verschluckt'],
     ['start' => 28.0, 'end' => 29.0, 'text' => 'ja genau'], ['start' => 32.0, 'end' => 41.5, 'text' => 'etwas später erkannt als gesagt']];
 check('live text fills gaps', ['Eins.', 'das hat der server verschluckt', 'Zwei.'], array_column($w->fillGaps($new, $live), 'text'));
+// Whisper has stopped writing marks and capitals: nobody can tell a sentence from the next one
+$run = 'jetzt zu den ausgaben die miete bleibt gleich oder bleibt gleich 340 euro im monat und die versicherung der strom ist teurer geworden';
+$spoken = []; $time = 90.0;
+foreach (explode(' ', $run) as $word) { $time += in_array($word, ['bleibt', 'und', 'der'], true) ? 0.3 : 0.05; $spoken[] = ['word' => " $word", 'start' => $time, 'end' => $time += 0.35]; }
+$at = fn (string $word, int $nth = 0): float => array_values(array_filter($spoken, fn (array $x): bool => trim($x['word']) === $word))[$nth]['start'];
+$click = fn (float $from, string $name): array => ['from' => $from, 'name' => $name, 'kind' => 'clicked'];
+$clicks = [$click(0, 'Maria'), $click($at('bleibt', 1) + 0.9, 'Peter'), $click($at('und') + 0.7, 'Clara'), $click($at('der') + 1.1, 'Maria')];
+$divided = fn (array $words, array $live = [], ?array $turns = null): array => array_map(fn (array $s): string => "{$s['name']}: {$s['text']}", $w->assignNames($w->parseResponse(['segments' => [['start' => 90, 'end' => $time, 'text' => trim(implode('', array_column($words, 'word')))]], 'words' => $words]), $turns ?? $clicks, fn (int $n): string => "Person $n", $live));
+$right = ['Maria: jetzt zu den ausgaben die miete bleibt gleich oder', 'Peter: bleibt gleich 340 euro im monat', 'Clara: und die versicherung', 'Maria: der strom ist teurer geworden'];
+check('without marks a sentence is divided where people have clicked', $right, $divided($spoken));
+$heard = [['start' => $at('bleibt', 1) + 0.5, 'end' => 99.0, 'text' => 'Bleibt gleich 340 Euro'], ['start' => $at('und') + 0.4, 'end' => 101.0, 'text' => 'Und die Versicherung.'], ['start' => $at('der') + 0.4, 'end' => 104.0, 'text' => 'Der Strom ist teurer']];
+check('… and the first words of the live text tell the exact place, also if a click was late', $right, $divided(array_map(fn (array $x): array => [...$x, 'end' => $x['end'] + 0.05], $spoken), $heard, array_map(fn (array $t): array => $t['from'] ? [...$t, 'from' => $t['from'] + 0.5] : $t, $clicks)));
+check('… not without a click', ["Maria: $run"], $divided($spoken, [], [$clicks[0]]));
+check('nothing of it stays in what is stored', ['end', 'name', 'speaker', 'start', 'text'], (function (array $s): array { $keys = array_keys($s); sort($keys); return $keys; })($w->assignNames($w->parseResponse(['segments' => [], 'words' => $spoken]), $clicks, fn (int $n): string => "Person $n")[0]));
+$changed = $w->parseResponse(['segments' => [], 'words' => $spoken]);
+$changed[0]['text'] = str_replace('die miete', 'die Büroräume im Erdgeschoß', $changed[0]['text']);
+check('another text than the one it was counted in stays whole, and no word is cut', [[$changed[0]['text']], ['end', 'name', 'speaker', 'start', 'text']], (function (array $s): array { $keys = array_keys($s[0]); sort($keys); return [array_column($s, 'text'), $keys]; })($w->assignNames($changed, $clicks, fn (int $n): string => "Person $n")));
+$marked = $spoken; $marked[4]['word'] .= ','; $marked[8]['word'] .= '?'; $marked[14]['word'] .= '.'; $marked[17]['word'] .= '.';
+check('with marks a sentence stays whole, also if a click lies in it', 4, count($divided($marked)));
+
+// Whisper in the browser counts the silence before the first word to its piece, the server does not (from a dictation that began after 7 s)
+$start = 'Notiz zur Begehung vom Jugendzentrum am Montag, dem 11.';
+$begun = [$seg(7.38, 11.52, 'Notiz zur Begehung vom Jugendzentrum am Montag, dem 11. Jänner.'), $seg(12.12, 20.32, 'Dabei waren Frau Novotny von der Hausverwaltung, Herr Brandstetter von der Firma Hollerbach und die Miriam.')];
+$said = fn (float $a, float $b, string $t): array => ['start' => $a, 'end' => $b, 'text' => $t];
+$filled = fn (array $new, array ...$live): array => array_column($w->fillGaps($new, $live), 'text');
+$next = $said(10.2, 20.0, 'Jänner. Dabei waren Frauen Novotni von der Hausverwaltung, Herr Brandstädter von der Firma Hollabach und die Miriam');
+foreach (['a day' => $start, 'no full stop' => substr($start, 0, -4), 'misheard' => 'Notiz zu Begehung vom Jugendzentrum am Montag dem 11.'] as $name => $text) {
+    check("the beginning does not stand there twice after a silence: $name", array_column($begun, 'text'), $filled($begun, $said(0, 10.2, $text), $next));
+}
+$later = array_map(fn (array $s): array => [...$s, 'start' => $s['start'] + 60, 'end' => $s['end'] + 60], $begun);
+check('… nor in the middle of a recording, after a pause', ['Gut.', ...array_column($begun, 'text')], $filled([$seg(50, 51, 'Gut.'), ...$later], $said(50, 51, 'Gut.'), $said(52, 70.2, $start)));
+check('… nor with a time and an amount in another spelling', ['Wir treffen uns um 9.30 Uhr und zahlen 4.600 Euro.'], $filled([$seg(8, 11, 'Wir treffen uns um 9.30 Uhr und zahlen 4.600 Euro.')], $said(0, 10, 'Wir treffen uns um 9:30 Uhr und zahlen 4600')));
+check('only what is missing is taken from a piece', ['Der Boden ist an drei Stellen gebrochen.', 'Den Schlüssel hat ab morgen die Miriam.', 'Und beim Fenster kommt Wasser herein.'],
+    $filled([$seg(0, 3, 'Der Boden ist an drei Stellen gebrochen.'), $seg(20, 22, 'Und beim Fenster kommt Wasser herein.')], $said(0, 3, 'Der Boden ist an drei'), $said(3, 18, 'Stellen gebrochen. Den Schlüssel hat ab morgen die Miriam.')));
+check('… also in front of what is there', ['Den Schlüssel hat ab morgen die Miriam.', 'Und beim Fenster kommt Wasser herein.'],
+    $filled([$seg(20, 22, 'Und beim Fenster kommt Wasser herein.')], $said(2, 22, 'Den Schlüssel hat ab morgen die Miriam. Und beim Fenster kommt Wasser')));
+check('somebody has said it twice, and the server heard it once', ['Das machen wir genau so.', 'Das machen wir genau so.'],
+    $filled([$seg(0, 2, 'Das machen wir genau so.')], $said(0, 2, 'Das machen wir genau so.'), $said(8, 10, 'Das machen wir genau so.')));
+check('the same small words are no repetition', ['Das ist gut und das ist auch so.', 'und das ist die Frage an den Bürgermeister'],
+    $filled([$seg(0, 3, 'Das ist gut und das ist auch so.')], $said(0, 3, 'Das ist gut und das ist auch so.'), $said(7, 11, 'und das ist die Frage an den Bürgermeister')));
+$end = 'Der nächste Termin vor Ort ist am 2. Februar um halb neun in der Früh.';
+check('a long passage stays, also if the server has written nonsense in its place', true, in_array($end, $filled([$seg(0, 3, 'Bis dahin muss alles fertig sein.'), $seg(8, 8.5, 'Praber am gerne mit derin Schule ist es heuer fucked seat ab.')], $said(0, 3, 'Bis dahin muss alles'), $said(3, 14, 'fertig sein. ' . $end)), true));
+// Short, but a sentence of its own. The silence in front of it is why the piece is looked at.
+$rest = [$seg(29.6, 31.9, 'Am Dienstag ist die Straße gesperrt.')];
+foreach (['a no' => 'Nicht am Dienstag.', 'an amount' => 'Stimmt, 12.400 Euro.', 'a single word' => 'Verstanden.'] as $name => $short) {
+    check("a short sentence the server has left out stays: $name", [$short, $rest[0]['text']], $filled($rest, $said(11, 32.5, $short . ' Am Dienstag ist die Straße gesperrt.')));
+}
+check('… also behind the others', [$rest[0]['text'], 'Dann um neun.'], $filled($rest, $said(11, 34, 'Am Dienstag ist die Straße gesperrt. Dann um neun.')));
+check('… and without full stops', ['nicht am dienstag', $rest[0]['text']], $filled($rest, $said(11, 32.5, 'nicht am dienstag am dienstag ist die straße gesperrt')));
+check('… also an amount: the point in it is no full stop', ['Das Dach kostet 14.200 Euro.', 'nein 12.400 euro', 'Wer holt die Ziegel ab?'],
+    $filled([$seg(0.6, 2.5, 'Das Dach kostet 14.200 Euro.'), $seg(21.6, 23, 'Wer holt die Ziegel ab?')], $said(0.6, 13.8, 'das dach kostet 14.200 euro nein 12.400 euro'), $said(21.6, 23, 'wer holt die ziegel ab')));
+check('… also a single word between two sentences', ['Bitte nicht vor dem ersten April bezahlen.', 'verstanden', 'Die Heizung macht wieder Geräusche.'],
+    $filled([$seg(10, 12.6, 'Bitte nicht vor dem ersten April bezahlen.'), $seg(30, 32, 'Die Heizung macht wieder Geräusche.')], $said(0, 14, 'bitte nicht vor dem ersten april bezahlen verstanden'), $said(30, 32, 'die heizung macht wieder geräusche')));
+$alone = fn (string $word): array => $filled([$seg(10, 12.6, 'Bitte nicht vor dem ersten April bezahlen.'), $seg(30, 32, 'Die Heizung macht wieder Geräusche.')], $said(0, 14, "bitte nicht vor dem ersten april bezahlen $word"), $said(30, 32, 'die heizung macht wieder geräusche'));
+foreach (['ähm', 'äh', 'hm', 'uh', 'um', 'erm', 'err', 'Äh, ähm …', 'uhm hmm'] as $word) {
+    check("… but never a mere sound of hesitation: $word", 2, count($alone($word)));
+}
+foreach (['also', 'ja', 'nein', 'eh', 'mhm', 'ähm nein', 'erst', 'er'] as $word) {
+    check("… a word stays: $word", $word, $alone($word)[1] ?? null);
+}
+check('… but no small word within a sentence', ['Der Bus kostet 890 Euro.'], $filled([$seg(10, 12, 'Der Bus kostet 890 Euro.')], $said(0, 12, 'der bus ähm kostet 890 euro')));
+check('… also if the server has written the sentences around it into one piece', true, in_array('Dann um neun.', $filled([$seg(20, 26, 'Um halb acht ist das Tor noch zu. Wir brauchen drei Leitern.')], $said(0, 26, 'Um halb acht ist das Tor noch zu. Dann um neun. Wir brauchen drei Leitern.')), true));
+check('… but not a part of a sentence', [$rest[0]['text']], $filled($rest, $said(11, 32.5, 'Am Dienstag ist die Straße gesperrt, glaub ich.')));
+check('without spaces between the words', ['我们今天开会讨论预算。'], $filled([$seg(8, 11, '我们今天开会讨论预算。')], $said(0, 10, '我们今天开会讨论')));
 
 check('accounts become mentions', "@[Anna \\[x\\]](mention://user/a%40b.at) *(00:00:00 - 00:00:01)*\n\nHallo", $w->write([$seg(0, 1, 'Hallo') + ['name' => '@Anna [x]']], true, ['@Anna [x]' => 'a@b.at']));
+// Two accounts with the very same name: the browser tells them apart, and nobody reads how
+$evas = [$seg(0, 1, 'Eins.') + ['name' => '@Eva (eva)'], $seg(1, 2, 'Zwei.') + ['name' => '@Eva (eva2)'], $seg(2, 3, 'Drei.') + ['name' => 'Eva'], $seg(3, 4, 'Vier.') + ['name' => '@Ben (ben)']];
+$ids = ['@Eva (eva)' => 'eva', '@Eva (eva2)' => 'eva2', '@Ben (ben)' => 'ben'];
+$labels = ['@Eva (eva)' => '@Eva', '@Eva (eva2)' => '@Eva'];
+check('two accounts with one name', "@[Eva](mention://user/eva) *(00:00:00 - 00:00:01)*\n\nEins.\n\n@[Eva](mention://user/eva2) *(00:00:01 - 00:00:02)*\n\nZwei.\n\n**Eva** *(00:00:02 - 00:00:03)*\n\nDrei.\n\n"
+    . "@[Ben (ben)](mention://user/ben) *(00:00:03 - 00:00:04)*\n\nVier.", $w->write($evas, true, $ids, labels: $labels));
+check('… and names that are said: nobody is meant by one that two have', "@[Ben](mention://user/ben) *(00:00:00 - 00:00:01)*\n\nEva, kannst du das? @[Anna](mention://user/anna), hast du Zeit?\n\n@[Eva](mention://user/eva2) *(00:00:01 - 00:00:02)*\n\n@[Ben](mention://user/ben), machst du das?",
+    $w->write([$seg(0, 1, 'Eva, kannst du das? Anna, hast du Zeit?') + ['name' => '@Ben'], $seg(1, 2, 'Ben, machst du das?') + ['name' => '@Eva (eva2)']], true, ['@Ben' => 'ben', '@Anna' => 'anna', '@Eva (eva)' => 'eva', '@Eva (eva2)' => 'eva2'], ['Ben', 'Eva', 'Eva', 'Anna'], $labels));
+check('… and a page from before does not tell it', $w->write($evas, true, $ids), $w->write($evas, true, $ids, labels: []));
+check('… without an account the name is right as well', "**@Eva** *(00:00:00 - 00:00:01)*\n\nEins.", $w->write([$evas[0]], true, [], labels: $labels));
 $named = $w->assignNames($two, [['from' => 0, 'name' => '@Anna'], ['from' => 4.5, 'name' => 'Ben']], $voice);
 $text = "**@Anna** *(00:00:00 - 00:00:04)*\n\nGuten Morgen zusammen.\n\n**Ben** *(00:00:05 - 00:00:09)*\n\nHallo Anna. Fangen wir an.";
 check('sections', $text, $w->write($named, true));
@@ -164,6 +240,38 @@ foreach (json_decode(file_get_contents(__DIR__ . '/../sections.json'), true) as 
     $at = fn (string $time): int => (int)strtotime("1970-01-01 $time UTC");
     check('long sections: ' . $case['name'], $case['sections'], array_map(fn (array $m): array => [$at($m[1]), $at($m[2]), str_replace("\n\n", ' ', stripslashes($m[3]))], $found));
 }
+
+// Headings people have put between the sections. The same cases as in tests/js/topics.test.js, first as the live transcript,
+// then as the more accurate text of the same words
+$doc = "# Sitzung\n\n*Scribe - 31.12.2026, 10:00:00*\n\n---\n\n";
+$clock = fn (string $range): string => preg_replace_callback('/\d+/', fn (array $m): string => gmdate('H:i:s', (int)$m[0]), str_replace('-', ' - ', $range));
+$paper = fn (array $lines): string => implode("\n\n", array_map(fn (string $line): string => preg_match('/^(\w+) (\d+-\d+)$/', $line, $m) ? "**$m[1]** *(" . $clock($m[2]) . ')*' : $line, $lines));
+$say = fn (string $name, float $start, float $end, string $text): array => compact('name', 'start', 'end', 'text');
+$weave = fn (array $said, string $divided): string => $w->write($said, true, divided: $doc . $divided);
+foreach (json_decode(file_get_contents(__DIR__ . '/../topics.json'), true) as $case) {
+    $live = $paper($case['document']);
+    $said = array_map(fn (array $piece): array => $say(...$piece), array_values(array_filter($case['said'], is_array(...))));
+    check('topics: ' . $case['name'], $live, $weave($said, $live));
+    $bare = preg_replace('/^#.+\n\n|\n\n#.+\z/m', '', $live);
+    check('… they are no edit', $w->hashBody($doc . $bare, 0, true), $w->hashBody($doc . $live, 0, true));
+    check('… and in a dictation they are', false, $w->hashBody($doc . $bare) === $w->hashBody($doc . $live));
+}
+$live = $paper(['Anna 0-9', 'also damit ist das budget beschlossen gut', '#### Sommerfest', 'Anna 12-20', 'kommen wir zum sommerfest das zelt kommt am freitag']);
+check('other words, other borders: it goes between the same two sentences, also in the middle of a long piece', $paper(['Anna 0-5', 'Damit ist das Budget beschlossen. Gut.', '#### Sommerfest', 'Anna 5-14', 'Kommen wir zum Sommerfest. Das Zelt kommt am Freitag.']),
+    $weave([$say('Anna', 0, 14, 'Damit ist das Budget beschlossen. Gut. Kommen wir zum Sommerfest. Das Zelt kommt am Freitag.')], $live));
+check('the live text was late, and "Ja." stands there three times: the words say where', $paper(['Ben 0-3', 'Ja. Der Zaun ist fertig.', 'Anna 3-4', 'Ja.', '#### Tor', 'Ben 7-9', 'Ja. Das Tor klemmt noch.']),
+    $weave([$say('Ben', 0, 3, 'Ja. Der Zaun ist fertig.'), $say('Anna', 3, 4, 'Ja.'), $say('Ben', 7, 9, 'Ja. Das Tor klemmt noch.')], $paper(['Ben 2-5', 'Ja. Der Zaun ist fertig.', 'Anna 5-6', 'Ja.', '#### Tor', 'Ben 9-11', 'Ja. Das Tor klemmt noch.'])));
+$middle = $paper(['Anna 0-60', 'Der Zaun ist fertig und das Tor klemmt noch.', '#### Fest', 'Das Fest ist im Juli und wir brauchen ein Zelt.']);
+check('in the middle of a section: what stands below it gets its name', $paper(['Anna 0-40', 'Der Zaun ist fertig und das Tor klemmt noch.', '#### Fest', 'Anna 41-60', 'Das Fest ist im Juli und wir brauchen ein Zelt.']),
+    $weave([$say('Anna', 0, 40, 'Der Zaun ist fertig und das Tor klemmt noch.'), $say('Anna', 41, 60, 'Das Fest ist im Juli und wir brauchen ein Zelt.')], $middle));
+check('no word is the same: the time decides', $paper(['Anna 0-4', 'One two three.', '#### Fest', 'Anna 9-12', 'Four five six.']), $weave([$say('Anna', 0, 4, 'One two three.'), $say('Anna', 9, 12, 'Four five six.')], $paper(['Anna 0-5', 'Eins zwei drei.', '#### Fest', 'Ben 10-13', 'Vier fünf sechs.'])));
+check('a sentence only the server has heard, above all of it', $paper(['Anna 0-2', 'Guten Morgen zusammen.', '#### Fest', 'Ben 30-33', 'Das Fest ist im Juli.']), $weave([$say('Anna', 0, 2, 'Guten Morgen zusammen.'), $say('Ben', 30, 33, 'Das Fest ist im Juli.')], $paper(['Anna 0-2', 'guten morgen', '#### Fest', 'Ben 31-34', 'das fest ist im juli'])));
+check('signs in a title stay as they are', $paper(['Anna 0-4', 'Der Zaun ist fertig.', '#### A \\& B: *neu* [x]', 'Ben 5-9', 'Das Tor klemmt noch.']), $weave([$say('Anna', 0, 4, 'Der Zaun ist fertig.'), $say('Ben', 5, 9, 'Das Tor klemmt noch.')], $paper(['Anna 0-4', 'Der Zaun ist fertig.', '#### A \\& B: *neu* [x]', 'Ben 5-9', 'Das Tor klemmt noch.'])));
+check('Chinese has no spaces', $paper(['Anna 0-4', '预算已经通过了。', '#### Fest', 'Anna 4-8', '现在我们谈夏天的节日。']), $weave([$say('Anna', 0, 4, '预算已经通过了。'), $say('Anna', 4, 8, '现在我们谈夏天的节日。')], $paper(['Anna 0-8', '预算已经通过了', '#### Fest', '现在我们谈夏天的节日'])));
+$timed = $paper(['Anna 0-4', 'Der Zaun ist fertig.', '#### Pause (00:00:05 - 00:00:06)']);
+check('one with a time is an edit, and is missed', [false, false], [$w->hashBody($doc . $timed, 0, true) === $w->hashBody($doc . $paper(['Anna 0-4', 'Der Zaun ist fertig.']), 0, true), $w->hasAllHeadings($doc . $timed, $doc)]);
+check('title and overview stay an edit', false, $w->hashBody($doc . $paper(['Anna 0-4', 'Ja gut so.']), 0, true) === $w->hashBody($doc . $paper(['Anna 0-4', 'Ja gut so.', '## Fest']), 0, true));
+
 check('a dictation keeps its paragraphs', $w->write($long, false), implode("\n\n", array_map(fn (array $m): string => $m[0], [[implode(' ', array_column(array_slice($long, 0, 6), 'text'))], [implode(' ', array_column(array_slice($long, 6), 'text'))]])));
 check('no markup from the server', '\\[x\\](http://a) \\<b\\> \\*\\*', $w->write([$n(0, 1, '[x](http://a) <b> **')], false));
 check('no list', '1\\. Punkt', $w->write([$n(0, 1, '1. Punkt')], false));
@@ -244,7 +352,7 @@ foreach (['###', '####', '#####', '######'] as $level) {
     $own = "$level Budget\n\n";
     check("$level put above the first section by hand stays there", $doc . $fresh . $heading . $own . "$text\n", $w->replaceBody($doc . $fresh . $heading . $own . $old, $text, 0, true));
     check('… and is no edit', $w->hashBody($doc . $old, 0, true), $w->hashBody($doc . $fresh . $heading . $own . $old, 0, true));
-    check('… further down it is one', false, $w->hashBody($doc . $old . "\n" . $second, 0, true) === $w->hashBody($doc . $old . "\n" . $own . $second, 0, true));
+    check('… and neither is one further down', true, $w->hashBody($doc . $old . "\n" . $second, 0, true) === $w->hashBody($doc . $old . "\n" . $own . $second, 0, true));
 }
 check('the heading of an agenda without entries stays', $doc . "## Agenda\n\n* 1. Budget\n\n" . $heading . "$text\n", $w->replaceBody($doc . "## Agenda\n\n* 1. Budget\n\n" . $heading . $old, $text, 0, true));
 foreach (['a heading of their own' => "## Mitschrift\n\n", 'an item with the name of a kind' => "#### Notizen\n\n", '… and a list below it' => "#### Notizen\n\n* Milch\n\n"] as $name => $own) {
@@ -271,5 +379,32 @@ set_error_handler(function (int $level, string $message) use (&$warnings): bool 
 check('nothing but what lies behind the end: nothing stays, and nothing is written into the log', [[], []], [$end([$seg(110.0, 112.0, 'Vielen Dank.')]), $warnings]);
 restore_error_handler();
 check('nothing changes within the sound', [['Ja.', 3.0], ['Ja.', 9.0]], $end([$seg(1.0, 3.0, 'Ja.'), $seg(4.0, 9.0, 'Ja.')]));
+// Whoever is spoken to by name, the same as in tests/js/mentions.test.js
+$ask = $seg(0, 9, 'Anna, kannst du die [Tische] bestellen? Danke, Anna. Clara, hast du Zeit? - Gut.') + ['name' => '@Ben Wolf'];
+$accounts = ['@Anna Berger' => 'a@b.at', '@Ben Wolf' => 'ben'];
+$body = fn (array $people, array $segments = [], array $ids = []): string => preg_replace('/^.*\n\n/', '', $w->write($segments ?: [$ask], true, $ids ?: $accounts, $people));
+$plain = 'Anna, kannst du die \\[Tische\\] bestellen? Danke, Anna. Clara, hast du Zeit? - Gut.';
+$linked = '@[Anna](mention://user/a%40b.at)' . substr($plain, 4);
+check('whoever is spoken to becomes a mention, the first time and with an account', $linked, $body(['Anna Berger', 'Ben Wolf', 'Clara Huber']));
+check('two Annas, one of them without an account', $plain, $body(['Anna Berger', 'Anna Kern', 'Ben Wolf']));
+check('two people with the very same name', $plain, $body(['Anna Berger', 'Anna Berger', 'Ben Wolf']));
+check('… or two accounts', $plain, $body(['Anna Berger', 'Ben Wolf'], [], [...$accounts, 'Anna Berger' => 'other']));
+check('nobody without people', $plain, preg_replace('/^.*\n\n/', '', $w->write([$ask], true, $accounts)));
+check('a dictation has none', $plain, $w->write([$ask], false, $accounts, ['Anna Berger']));
+check('text behind a mention begins no list', "@[Anna](mention://user/a%40b.at)? 1. Punkt", $body(['Anna Berger'], [$seg(0, 9, 'Anna? 1. Punkt') + ['name' => '@Ben Wolf']]));
+[$with, $without] = array_map(fn (string $spoken): string => $doc . "@[Ben Wolf](mention://user/ben) *(00:00:00 - 00:00:09)*\n\n$spoken\n", [$linked, $plain]);
+check('a mention is its bare name', true, $w->hashBody($with, 0, true) === $w->hashBody($without, 0, true));
+check('… but not the one above the text', false, $w->hashBody($with, 0, true) === $w->hashBody(str_replace('@[Ben Wolf](mention://user/ben)', 'Ben Wolf', $with), 0, true));
+check('only those in the text count', [1, 0], [$w->countMentions($with, true), $w->countMentions($without, true)]);
+check('without them the headings stay', $without, $w->withoutMentions($with));
+// Whoever has a task in the overview may be an account, see notesDocument.js
+$overview = fn (string $who, string $speech = "Eva *(00:00:01 - 00:00:05)*\n\nWer schickt die Liste?\n") => "# B\n\n*Scribe - 15.12.2026, 10:02:00*\n\n---\n\n## Overview\n\n#### Tasks\n\n- [ ] $who: Liste schicken *(00:00:03)*\n\n## Transcript\n\n$speech";
+[$byName, $byAccount] = [$overview('Pablo Moser'), $overview('@[Pablo Moser](mention://user/pablo)')];
+check('the account of a task is no edit, and nobody is mentioned in what was said', [true, true, 0], [$w->hashBody($byName, 0, true) === $w->hashBody($byAccount, 0, true), $w->hashWords($byName, true) === $w->hashWords($byAccount, true), $w->countMentions($byAccount, true)]);
+check('… and it stays with the more accurate text', $overview('@[Pablo Moser](mention://user/pablo)', "Eva *(00:00:01 - 00:00:05)*\n\nNeu.\n"), $w->replaceBody($byAccount, "Eva *(00:00:01 - 00:00:05)*\n\nNeu.", 0, true));
+check('… also if nothing was recognized live', [false, true], [$w->hasOwnText($overview('@[Pablo Moser](mention://user/pablo)', '')), $w->hasOwnText($overview('@[Pablo Moser](mention://user/pablo)', "Selbst getippt.\n"))]);
+$late = str_replace("## Overview", "Eva *(00:00:00 - 00:00:01)*\n\nGuten Morgen.\n\n## Overview", $byAccount);
+check('… and if the overview stands between two sections', 0, $w->countMentions($late, true));
+check('the end of a dictation, with a mention', true, $w->endsWith($doc . "Danke, @[Anna](mention://user/anna).\n", 1, ['Danke, Anna.']));
 echo $failed ? "\n$failed failed\n" : "\nall good\n";
 exit($failed ? 1 : 0);

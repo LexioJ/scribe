@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive } from 'vue'
+import { createApp, h, nextTick, reactive, ref } from 'vue'
 
 vi.mock('@nextcloud/l10n', () => ({ translate: (app, text, vars = {}) => text.replace(/\{(\w+)\}/g, (all, key) => vars[key] ?? all) }))
 vi.mock('@nextcloud/vue', async () => {
@@ -10,6 +10,7 @@ vi.mock('@nextcloud/vue', async () => {
         NcPopover: { props: ['shown'], emits: ['update:shown', 'afterShow'], render() { return h('div', [this.$slots.trigger(), this.shown ? this.$slots.default() : null]) } },
     }
 })
+vi.mock('../../src/utils/bringUp.js', () => ({ bringUp: vi.fn() }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showSuccess: vi.fn(), showUndo: vi.fn() }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: () => ({ uid: 'me', displayName: 'Mia Ich' }) }))
 vi.mock('@nextcloud/router', () => ({ generateFilePath: (app, type, file) => `/apps/${app}/${type}/${file}`, generateRemoteUrl: service => `${window.location.origin}/remote.php/${service}`, generateUrl: (path) => path }))
@@ -17,6 +18,8 @@ vi.mock('@nextcloud/initial-state', () => ({ loadState: (app, key, fallback) => 
 vi.mock('@nextcloud/axios', () => ({ default: { post: vi.fn(async () => ({ data: { contacts: [] } })) } }))
 
 import { showError, showSuccess, showUndo } from '@nextcloud/dialogs'
+import { bringUp } from '../../src/utils/bringUp.js'
+import { announcement } from '../../src/utils/announce.js'
 import SectionPerson from '../../src/components/SectionPerson.vue'
 import { appendSection, assignPerson, listCuts, listSections, splitSection } from '../../src/utils/transcriptDocument.js'
 import { createFakeTiptap } from './fakeTiptap.js'
@@ -31,7 +34,7 @@ let cursor // the section with the cursor
 const takeBack = vi.fn(() => true)
 const done = vi.fn()
 
-async function show(props = {}) {
+async function show(props = {}, playback = null) {
     editor = createFakeTiptap()
     TALK.forEach(([name, startTime, endTime, text]) => appendSection(editor, { startTime, endTime, text }, name))
     page = document.body.appendChild(document.createElement('div'))
@@ -49,6 +52,7 @@ async function show(props = {}) {
         onDone: done,
         ...props,
     }) })
+    if (playback) app.provide('scribePlayback', playback)
     app.mount(root)
     await nextTick()
 }
@@ -332,6 +336,30 @@ describe('without a mouse', () => {
         expect(root.querySelector('select').selectedOptions[0].textContent.trim()).toBe('Los!')
     })
 
+    it('two people with the very same name: both can be chosen, and one sees which is which', async () => {
+        app.unmount()
+        root.remove()
+        page.remove()
+        await show({ known: [{ name: 'Anna', userId: 'anna' }, { name: 'Anna', userId: 'anna2' }, { name: 'Ben', userId: null }] })
+        const offered = () => [...root.querySelectorAll('.person-form section:first-child li button')].map(labelOf)
+        await clickName(0)
+        expect(offered()).toEqual(['Anna anna', 'Anna anna2', 'Ben', 'Person 3'])
+        await choose('Anna anna2')
+        expect(listSections(editor).map(({ userId }) => userId)).toEqual(['anna2', null, null, null])
+    })
+
+    it('a name for everything says which section was clicked', async () => {
+        const namePerson = vi.fn(() => takeBack)
+        app.unmount()
+        root.remove()
+        page.remove()
+        await show({ namePerson })
+        await clickName(2)
+        await scope('Everywhere')
+        await choose('Ben')
+        expect(namePerson).toHaveBeenCalledWith('name:Anna', expect.objectContaining({ name: 'Ben' }), null, expect.objectContaining({ start: 40, end: 50 }))
+    })
+
     it('the names stay in their place from section to section, and the right one can be confirmed: otherwise the next click hits somebody else', async () => {
         const offered = () => [...root.querySelectorAll('.person-form section:first-child li button')].map(labelOf)
         goInto(0)
@@ -349,7 +377,7 @@ describe('without a mouse', () => {
         expect(offered()).toEqual(['Anna stands here now', 'Ben', 'Person 3'])
         expect(root.querySelector('.section-person--steady')).toBeTruthy()
         // Whoever clicks a single name begins anew
-        await choose('Cancel')
+        await choose('Done')
         await clickName(0)
         expect(offered()).toEqual(['Person 3'])
         expect(root.querySelector('.section-person--steady')).toBeNull()
@@ -439,7 +467,8 @@ describe('without a mouse', () => {
         expect(flat(root)).toContain('1 of 4')
         await choose('Next')
         expect(flat(root)).toContain('Hallo zusammen.')
-        expect(page.children[2].scrollIntoView).toHaveBeenCalled()
+        // At once: the form is put beside it
+        expect(bringUp.mock.lastCall).toEqual([page.children[2], expect.any(Number), { isAtOnce: true }])
         await choose('Anna')
         expect(names()).toEqual(['Anna', 'Anna', 'Anna', 'Person 3']) // nothing else has moved
         // Whoever goes through all of them goes on with the next one
@@ -449,6 +478,80 @@ describe('without a mouse', () => {
         expect(button('Next')).toBeUndefined()
         await choose('Anna')
         expect(root.querySelector('form')).toBeNull()
+    })
+})
+
+describe('whoever has come for the missing names', () => {
+    const LENGTH = TALK.length
+    afterEach(() => { TALK.length = LENGTH })
+    const begin = async (...more) => {
+        TALK.push(...more)
+        app.unmount(); root.remove(); page.remove()
+        await show()
+        component.open()
+        await nextTick()
+    }
+    it('is led to the next voice without one, also further up, and never to somebody who has a name', async () => {
+        await begin(['Ben', 80, 90, 'Und Schluss.'], ['Person 7', 100, 110, 'Ich auch.'])
+        expect(flat(root)).toContain('Bis Freitag.')
+        expect([Boolean(button('Cancel')), Boolean(button('Done'))]).toEqual([true, false])
+        await choose('Next')
+        await choose('Next')
+        expect(flat(root)).toContain('Ich auch.')
+        await choose('Anna')
+        expect(flat(root)).toContain('Bis Freitag.')
+        // Something was applied: "Cancel" sounded as if it would be lost
+        expect([Boolean(button('Cancel')), Boolean(button('Done'))]).toEqual([false, true])
+    })
+    it('a name that is only typed is not done: the button says so', async () => {
+        await begin(['Person 7', 100, 110, 'Ich auch.'])
+        await choose('Anna')
+        const field = root.querySelector('input:not([type=radio])')
+        field.value = 'Klara'
+        field.dispatchEvent(new Event('input'))
+        await nextTick()
+        expect([Boolean(button('Cancel')), Boolean(button('Done'))]).toEqual([true, false])
+        field.value = ''
+        field.dispatchEvent(new Event('input'))
+        await nextTick()
+        expect(Boolean(button('Done'))).toBe(true)
+    })
+    it('is done after the last one, and hears so', async () => {
+        await begin(['Ben', 80, 90, 'Und Schluss.'])
+        await choose('Ben')
+        expect([root.querySelector('form'), flat(root).includes('All voices have a name now.'), announcement.value]).toEqual([null, true, 'All voices have a name now.'])
+        await nextTick()
+        expect(document.activeElement).toBe(button('Done'))
+        await choose('Done')
+        expect(root.querySelector('.section-person')).toBeNull()
+        expect(names()).toEqual(['Anna', 'Ben', 'Anna', 'Ben', 'Ben'])
+        expect(done).not.toHaveBeenCalled()
+    })
+    it('can go on to all the others from there', async () => {
+        await begin()
+        await choose('Anna')
+        await choose('Check the other names')
+        expect(flat(root)).toContain('1 of 4')
+        await choose('Anna stands here now')
+        expect(flat(root)).toContain('2 of 4')
+        await choose('Done')
+        expect(root.querySelector('.section-person')).toBeNull()
+    })
+    it('where to change the name is one stop for Tab, and the arrow keys choose there', async () => {
+        await begin(['Person 3', 80, 90, 'Und Schluss.'])
+        const choices = [...root.querySelectorAll('fieldset input[type=radio]')]
+        expect(new Set(choices.map(({ name }) => name)).size).toBe(1)
+        expect(choices[0].name).not.toBe('')
+        choices[0].focus()
+        const event = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+        choices[0].dispatchEvent(event)
+        expect([event.defaultPrevented, document.activeElement]).toEqual([false, choices[0]])
+    })
+    it('names only this section: the rest of the voice still has none', async () => {
+        await begin(['Person 3', 80, 90, 'Und Schluss.'])
+        await scope('Only here')
+        await choose('Ben')
+        expect(flat(root)).toContain('Und Schluss.')
     })
 })
 
@@ -488,5 +591,67 @@ describe('"That\'s me" in the form at a name', () => {
         await clickName(3)
         expect(root.querySelector('form')).toBeTruthy()
         expect(me()).toBeNull()
+    })
+})
+
+describe('with the sound of it', () => {
+    let playback
+    const seek = vi.fn()
+    const again = async (props) => {
+        app.unmount()
+        root.remove()
+        page.remove()
+        seek.mockClear()
+        playback = { hasTimes: ref(true), position: ref(0), playPart: vi.fn(), isPart: () => false, stopPart: vi.fn(), pause: vi.fn() }
+        await show({ onSeek: seek, ...props }, playback)
+    }
+    const listen = () => [...root.querySelectorAll('button')].find(b => b.textContent.includes('Listen'))
+
+    it('"Listen" plays the section the form is about', async () => {
+        await again()
+        await clickName(2)
+        listen().click()
+        expect(playback.playPart.mock.calls.map(([{ from, to }]) => [from, to])).toEqual([[40, 50]])
+        await choose('Cancel')
+        expect(playback.stopPart).toHaveBeenCalled()
+    })
+    it('"Only from this sentence on" plays from there, and not the voice before it', async () => {
+        await again({ getCuts: () => [{ rest: 'Los!', isAtCursor: true, from: 47 }] })
+        await clickName(2)
+        await scope('From “Los!” on')
+        listen().click()
+        expect(playback.playPart.mock.calls.map(([{ from, to }]) => [from, to])).toEqual([[47, 50]])
+    })
+    it('not during a recording: the microphone would hear it', async () => {
+        await again({ canUndo: false })
+        await clickName(2)
+        expect([Boolean(root.querySelector('form')), listen()]).toEqual([true, undefined])
+    })
+    it('going from section to section moves the sound along, and stops it first: "Listen" would play on without an end', async () => {
+        await again()
+        const order = []
+        playback.pause.mockImplementation(() => order.push('stop'))
+        seek.mockImplementation((start, index) => order.push([start, index]))
+        goInto(0)
+        component.open()
+        await nextTick()
+        await choose('Next')
+        expect(order.filter(one => one === 'stop').length).toBe(order.filter(Array.isArray).length)
+        expect([order.length > 2, order[0]]).toEqual([true, 'stop'])
+        seek.mockReset()
+    })
+    it('a click on the times goes there, without a form and without the cursor', async () => {
+        await again()
+        const times = page.querySelectorAll('em')[1]
+        const pressed = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+        times.dispatchEvent(pressed)
+        times.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        await nextTick()
+        expect([seek.mock.calls, pressed.defaultPrevented, root.querySelector('form')]).toEqual([[[11, 1]], true, null])
+        playback.hasTimes.value = false
+        const other = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+        times.dispatchEvent(other)
+        times.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        expect([seek.mock.calls.length, other.defaultPrevented]).toEqual([1, false])
     })
 })
